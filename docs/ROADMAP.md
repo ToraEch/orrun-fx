@@ -1,0 +1,51 @@
+# Roadmap
+
+Each phase ends with a **gate**: a test shot that must pass before the next phase starts. Every gate shot becomes a coupling regression test that all later phases re-run, so new solvers can't silently break old interactions. Durations are left open.
+
+## Phase 1: Coupling framework and agent API
+
+Build the shared scene, unified time-stepping and standard collider / force / field interfaces, with a rigid-body solver and a simple fluid wired through them. MCP server and Blender add-on at a minimum level.
+
+**Gate:** rigid bodies dropped into a simple fluid tank. Bodies splash, float or sink by density, and the fluid flows around them, all through the coupler. Details in [PHASE1_SPEC.md](PHASE1_SPEC.md).
+
+## Phase 2: Cloth and destruction (first effect)
+
+- **Soft garments:** NeDO (learned cloth optimizer, Apache 2.0, being added to Newton as `SolverNeDO`).
+- **Stiff gear** (leather straps, tethers, pouches): VBD with high bending, and Stable Cosserat Rods via YarnBall (GPL-3.0). Solver chosen per object.
+- **Pattern-and-sewing node:** garments need flat sewing patterns as rest shapes (lesson from the NeDO tests: draped rest shapes overstretch).
+- **Rigid destruction:** Voronoi pre-fracture + AVBD rigid bodies; Mixed MPM for concrete and crumbling soil.
+- Optional: ZOZO contact solver for offline hero cloth; cloth-fit for garment retargeting.
+
+**Gate:** the cryo pod hull breaks apart on impact while a pilot in a cryosuit with straps is thrown around inside; cloth collides with debris through the coupler.
+
+## Phase 3: Smoke and fire
+
+- Sparse Eulerian grid on dynamic NanoVDB; classic fuel-temperature pyro.
+- Leapfrog Flow Maps (MIT) as the first smoke reference; Vortex Particle Flow Maps for long-lasting swirls.
+- Debris and cloth sample the smoke velocity field; smoke sees rigid colliders.
+
+**Gate:** burning wreckage of the pod trails smoke; debris pushes the smoke and wind pushes cloth.
+
+## Phase 4: Liquids, grains and scale
+
+- FLIP/APIC in Warp, then Adaptive Phase-Field-FLIP for spray and air; MPM Lite for sand, snow and mud.
+- MPM as the shared medium where materials mix.
+- CPU and tiled paths (MSBG) for shots beyond 24 GB GPU memory.
+
+**Gate:** the pod skids through mud and shallow water, throwing spray and debris.
+
+## Phase 5: Storm, lightning and presets
+
+- Storm: large-scale wind fields, rain particles, cloud volumes.
+- Lightning: procedural branching bolts with emission and flash lighting.
+- **Spell preset library:** ready-made node networks for common magic and VFX effects, built from the solvers above.
+- Differentiable art direction (`optimize_params`) using Warp autodiff.
+- Standalone Qt 6 front end begins.
+
+**Gate:** the full Orrun crash shot: impact, fire, smoke, storm and lightning, rendered in Cycles.
+
+## Front-end track (runs alongside)
+
+1. Phase 1: Blender add-on with the minimum controls to run gate shots; Gaffer evaluation report.
+2. Phases 2 to 4: grow the Blender add-on; decide Gaffer vs own UI.
+3. Phase 5+: standalone Qt 6 app with own node editor and Slang viewport.

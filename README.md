@@ -1,2 +1,61 @@
 # orrun-fx
-Open-source node-based simulation and VFX engine on NVIDIA Warp and Newton
+
+An original, open-source, node-based simulation and VFX engine for film work, built on NVIDIA Warp and Newton.
+
+> **Status: planning.** This repository holds the project outline and an empty package skeleton. No solver code yet.
+
+## What it is
+
+orrun-fx is a GPU simulation engine with a node graph on top. Artists build effects as graphs of nodes; AI agents build and run the same graphs through an MCP API. Cloth, rigid bodies, destruction, smoke, fire, liquids and storms all run in **one shared scene** and interact through a common coupling layer.
+
+The first target shot is a **cryo pod crashing on the planet Orrun**: a rigid hull tearing through terrain, debris, a pilot's cryosuit and straps, then fire, smoke, lightning and a storm.
+
+## Key decisions
+
+| Area | Decision |
+| --- | --- |
+| Platform | Windows 10/11 first |
+| GPU | NVIDIA RTX (Turing or newer) is the primary path; the same Warp code runs on CPU as a fallback for shots that outgrow GPU memory |
+| Engine | Python + [NVIDIA Warp](https://github.com/NVIDIA/warp) kernels + [Newton](https://github.com/newton-physics/newton) solvers, shipped as its own library (`orrunfx`) |
+| Agent API | MCP server over the same command API the UI uses |
+| Front end | Blender first (add-on driving the engine); [Gaffer](https://github.com/GafferHQ/gaffer) to be evaluated; standalone Qt 6 app later |
+| Formats | OpenUSD scenes, OpenVDB / NanoVDB volumes, Alembic and OpenEXR caches |
+| License | GPL-3.0-or-later |
+
+## Clean-room policy
+
+orrun-fx is an original work. It is built from published papers, public documentation and permissively or GPL-compatibly licensed open-source code. **No Houdini code, binaries, decompiled or reverse-engineered material** may be used or referenced in this repository.
+
+## Documents
+
+- [Architecture](docs/ARCHITECTURE.md): layers, coupling framework, command and MCP API
+- [Roadmap](docs/ROADMAP.md): phases and the test shot that gates each one
+- [Phase 1 spec](docs/PHASE1_SPEC.md): the multi-solver coupling framework
+
+## Layout
+
+```
+src/orrunfx/
+  core/       command API, node graph, parameters
+  scene/      shared scene state, clock, USD I/O
+  coupling/   collider, force and field interfaces; coupler and scheduler
+  solvers/    solver adapters (Newton and others)
+  mcp/        MCP server exposing the command API
+frontends/
+  blender/    Blender add-on (phase 1+)
+tests/        unit tests and coupling regression shots
+```
+
+## Requirements (planned)
+
+- Windows 10/11 x64, Python 3.11+
+- NVIDIA RTX GPU with a recent driver (CPU-only works, slower)
+- Blender 4.x for the first front end and final renders
+
+## License
+
+Copyright (C) 2026 the orrun-fx contributors.
+
+This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE).
+
+NVIDIA CUDA redistributables are not part of this repository and follow NVIDIA's own terms.

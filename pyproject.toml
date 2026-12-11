@@ -1,0 +1,19 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "orrunfx"
+version = "0.0.0"
+description = "Node-based simulation and VFX engine built on NVIDIA Warp and Newton"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+license-files = ["LICENSE"]
+requires-python = ">=3.11"
+dependencies = []  # warp-lang, newton, mcp added in phase 1
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orrunfx"]
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
