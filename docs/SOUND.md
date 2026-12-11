@@ -79,10 +79,23 @@ third as long as steel.
 - No fracture bursts yet: Orrun FX has no fracture solver to drive them. They land with destruction.
 - Mode cache is `.npz` files by content hash; moving it into USD comes with the Blender bridge.
 
+## Liquids (phase 3)
+
+Water sounds come from bubbles. Each frame, `bubbles.BubbleRecorder` scores every SPH particle near
+the free surface for trapped air (a GPU kernel on the fluid's hash grid: how much neighbours move
+towards each other, how fast, and how close to the surface). Particles past the thresholds spawn
+bubbles whose radii follow the Deane-Stokes split (r^-1.5 below 1 mm, r^-10/3 above). An object that
+plunges through the surface also opens an entry cavity whose pinch-off makes one large bubble.
+
+Each bubble rings at its Minnaert frequency (with surface tension), decays with the van den Doel
+damping law, and its pitch rises slightly as it nears the surface. All bubbles are rendered on the
+GPU, one thread per bubble, into a `water` stem, scaled by the water-to-air transfer
+(`SoundSettings.water_to_air`, 0.03). `bubbles.json` lists every bubble for foley.
+
 ## Next phases
 
-3. Liquids (bubbles). 4. Metal shells and polish
-(nodes, OTIO handoff to DaVinci Resolve free, Steam Audio reverb). 5. Tuning against recordings.
+4. Metal shells and polish
+(nodes, OTIO handoff to DaVinci Resolve free, Steam Audio reverb). 5. Tuning by ear.
 6. Blender bridge add-on.
 
 ## Tuning against real recordings
