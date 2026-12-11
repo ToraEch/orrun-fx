@@ -63,7 +63,7 @@ def test_quat_identity():
 
 def test_scene_loads_into_outliner_and_viewport(window):
     top = [window.outliner.topLevelItem(i).text(0) for i in range(window.outliner.topLevelItemCount())]
-    assert top == ["RIGID BODIES", "FLUIDS", "COLLIDERS"]
+    assert top == ["Rigid Bodies", "Fluids", "Colliders"]
     assert window.outliner.topLevelItem(0).childCount() == 3
     assert window.coupling_list.count() == 1
     assert window.viewport.snapshot is not None and window.viewport.snapshot.points is not None
@@ -156,8 +156,8 @@ def test_view_rails(window):
 
 
 def test_preset_strip_loads_presets(app, window):
-    assert window.preset_buttons["fluid_tank_gate"].isChecked()
-    window.preset_buttons["dam_break"].click()
+    assert window.preset_actions["fluid_tank_gate"].isChecked()
+    window.preset_actions["dam_break"].trigger()
     wait(app, lambda: not window.busy and window.engine.sim is not None)
     assert window.engine.scene.object_names() == ["water"]
     assert window.scene_label.text() == "Dam break"
