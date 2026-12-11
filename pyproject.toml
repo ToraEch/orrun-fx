@@ -20,7 +20,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov", "usd-core"]
+dev = ["pytest", "pytest-cov", "usd-core", "hypothesis>=6.100", "psutil"]
 cloud = ["boto3"]
 
 [project.scripts]
@@ -36,4 +36,8 @@ packages = ["src/orrunfx"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
-markers = ["slow: runs a simulation for several seconds (deselect with -m 'not slow')"]
+markers = [
+  "slow: runs a simulation for several seconds (deselect with -m 'not slow')",
+  "nightly: heavy test (soak, huge scene, long fuzz, AI agent); runs with --nightly",
+  "gpu: needs CUDA; runs with --gpu",
+]

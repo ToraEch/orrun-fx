@@ -9,6 +9,8 @@ fixed (the order they were registered) so runs are repeatable.
 
 from __future__ import annotations
 
+import math
+
 from .coupler import Coupler
 
 
@@ -30,9 +32,22 @@ class Scheduler:
     def frame_dt(self) -> float:
         return 1.0 / self.fps
 
+    def frame_splits(self) -> int:
+        """How many times each frame's substeps are repeated so no solver steps past its stable limit.
+
+        1 at normal frame rates; more when the frame is long (low fps) or a solver needs
+        small steps (fine fluid spacing)."""
+        k = 1
+        for s in self.solvers.values():
+            max_dt = getattr(s, "max_dt", None)
+            if max_dt:
+                k = max(k, math.ceil(self.frame_dt / s.substeps / max_dt - 1e-9))
+        return k
+
     def step_frame(self) -> None:
-        sync_dt = self.frame_dt / self.sync_steps
-        for _ in range(self.sync_steps):
+        syncs = self.sync_steps * self.frame_splits()
+        sync_dt = self.frame_dt / syncs
+        for _ in range(syncs):
             self.coupler.push_colliders()
             for s in self.solvers.values():
                 n = s.substeps // self.sync_steps

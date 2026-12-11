@@ -12,7 +12,9 @@ Phase 1 stores scenes as JSON; USD comes later.
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, dataclass, field
+import os
+import tempfile
+from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any
 
@@ -103,7 +105,7 @@ class Scene:
 
     # -- serialization ----------------------------------------------------
     def to_dict(self) -> dict[str, Any]:
-        return asdict(self)
+        return _plain(self)
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Scene:
@@ -124,8 +126,53 @@ class Scene:
         )
 
     def save(self, path: str | Path) -> None:
-        Path(path).write_text(json.dumps(self.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
+        """Write the scene as JSON, atomically: a crash or kill mid-save leaves the previous file intact."""
+        text = json.dumps(self.to_dict(), indent=2, ensure_ascii=False, allow_nan=False)
+        atomic_write_text(Path(path), text)
 
     @classmethod
     def load(cls, path: str | Path) -> Scene:
         return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+
+
+_FIELDS: dict[type, tuple[str, ...]] = {}
+
+
+def _plain(v):
+    """dataclasses.asdict, several times faster: tuples of numbers are immutable and shared, not copied."""
+    t = type(v)
+    if t in (int, float, str, bool, type(None)):
+        return v
+    if t is tuple:
+        for x in v:
+            if type(x) not in (int, float):
+                return tuple(_plain(x) for x in v)
+        return v
+    if t is list:
+        return [_plain(x) for x in v]
+    if t is dict:
+        return {k: _plain(x) for k, x in v.items()}
+    names = _FIELDS.get(t)
+    if names is None:
+        if not is_dataclass(v):
+            return v
+        names = _FIELDS[t] = tuple(f.name for f in fields(v))
+    return {n: _plain(getattr(v, n)) for n in names}
+
+
+def atomic_write_text(path: Path, text: str) -> None:
+    """Write to a temporary file next to ``path``, flush it to disk, then rename it over ``path``."""
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=f".{path.name}.", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as f:
+            f.write(text)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise

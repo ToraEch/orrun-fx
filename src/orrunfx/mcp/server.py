@@ -11,8 +11,9 @@ import functools
 import inspect
 
 from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver.exceptions import ToolError
 
-from ..core.commands import COMMANDS, Engine
+from ..core.commands import COMMANDS, CommandError, Engine
 
 INSTRUCTIONS = (
     "orrun-fx simulation engine. Build a scene (new_scene with a preset, or set_tank + "
@@ -45,7 +46,14 @@ def _wrap(method):
     @functools.wraps(method)
     def tool(**kwargs):
         extra = kwargs.pop("params", None) or {}
-        return method(**kwargs, **extra)
+        try:
+            return method(**kwargs, **extra)
+        except CommandError as e:
+            # The MCP SDK hides the text of unexpected exceptions; the agent needs to read why
+            # its call was refused (and an internal error must be visible to testers too).
+            raise ToolError(str(e)) from e
+        except TypeError as e:  # unknown or missing keyword in "params"
+            raise ToolError(f"bad arguments: {e}") from e
 
     if has_var_kw:
         params.append(inspect.Parameter("params", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=dict | None))

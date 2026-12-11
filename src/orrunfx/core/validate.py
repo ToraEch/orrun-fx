@@ -1,0 +1,165 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Input checks shared by the command API and scene loading.
+
+Everything that reaches the engine from outside (an MCP agent, a scene file,
+the UI) passes through here, so bad input becomes a clear ValueError instead
+of a crash, a NaN or a scene that cannot be saved. The fuzz tests in
+tests/fuzz hammer these functions.
+"""
+
+from __future__ import annotations
+
+import math
+import os
+import re
+from dataclasses import fields
+from typing import Any
+
+from . import params as P
+
+SOLVERS = ("rigid", "fluid")
+COUPLING_MODES = ("one_way", "lagged", "strong")
+MAX_NAME = 128
+MAX_SEED = 2**32 - 1
+MAX_STEP_FRAMES = 100_000
+# Fluid particle budget per scene: tens of millions fit a 24 GB RTX 4090.
+MAX_PARTICLES = int(os.environ.get("ORRUNFX_MAX_PARTICLES", 50_000_000))
+_DEVICE = re.compile(r"^(cpu|cuda(:\d{1,2})?)$")
+
+
+def is_number(v: Any) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def check_choice(value: Any, options, what: str) -> Any:
+    if not isinstance(value, str) or value not in options:
+        raise ValueError(f"unknown {what} {value!r}; choose from {sorted(options)}")
+    return value
+
+
+def check_name(name: Any) -> str:
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError(f"a name must be non-empty text, got {name!r}")
+    if len(name) > MAX_NAME:
+        raise ValueError(f"a name can be at most {MAX_NAME} characters")
+    if any(ord(c) < 32 or ord(c) == 127 for c in name):
+        raise ValueError("a name cannot contain control characters")
+    return name
+
+
+def check_int(value: Any, what: str, lo: int, hi: int) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or not lo <= value <= hi:
+        raise ValueError(f"{what} must be a whole number from {lo} to {hi}, got {value!r}")
+    return value
+
+
+def check_device(device: Any) -> str | None:
+    if device is None:
+        return None
+    if not isinstance(device, str) or not _DEVICE.match(device):
+        raise ValueError(f"device must be 'cpu', 'cuda', 'cuda:N' or null, got {device!r}")
+    return device
+
+
+def check_vec(value: Any, what: str, n: int = 3) -> tuple[float, ...]:
+    if not isinstance(value, (list, tuple)) or len(value) != n or not all(is_number(v) for v in value):
+        raise ValueError(f"{what} needs {n} finite numbers, got {value!r}")
+    return tuple(float(v) for v in value)
+
+
+def check_box(lo: Any, hi: Any, what: str) -> None:
+    P.validate("fluid_block", "lo", lo)
+    P.validate("fluid_block", "hi", hi)
+    if any(a >= b for a, b in zip(lo, hi, strict=True)):
+        raise ValueError(f"{what}: hi {list(hi)} must be above lo {list(lo)} on every axis")
+
+
+def check_object_params(kind: str, values: dict) -> None:
+    allowed = P.SPECS[kind]
+    for k, v in values.items():
+        if k not in allowed:
+            raise ValueError(f"{kind} has no parameter {k!r}; valid: {sorted(allowed)}")
+        P.validate(kind, k, v)
+
+
+def particle_estimate(fluid) -> int:
+    """Particles a fluid block will be filled with (same lattice as the SPH solver)."""
+    n = 1
+    for a, b in zip(fluid.lo, fluid.hi, strict=True):
+        n *= max(0, math.floor((b - a - fluid.spacing) / fluid.spacing + 1e-9) + 1)
+    return n
+
+
+def validate_scene(scene, known: set | None = None) -> None:
+    """Raise ValueError if anything in the scene is out of limits or malformed.
+
+    ``known`` caches objects already checked (by their values), so revalidating a
+    10k-object scene after one edit only checks the object that changed."""
+    from ..scene.scene import FluidBlock, RigidBox
+
+    s = scene.settings
+    P.validate("settings", "fps", s.fps)
+    P.validate("settings", "gravity", s.gravity)
+    check_int(s.seed, "seed", 0, MAX_SEED)
+    check_device(s.device)
+    if scene.tank is not None:
+        check_box(scene.tank.lo, scene.tank.hi, "tank")
+    seen: set[str] = set()
+    for objs, cls, kind in ((scene.rigid_boxes, RigidBox, "rigid_box"), (scene.fluids, FluidBlock, "fluid_block")):
+        for o in objs:
+            if not isinstance(o, cls):
+                raise ValueError(f"{kind} entry is not a {cls.__name__}")
+            if not isinstance(o.name, str):
+                check_name(o.name)  # raises
+            if o.name in seen:
+                raise ValueError(f"object {o.name!r} appears twice")
+            seen.add(o.name)
+            key = None
+            if known is not None:
+                key = (cls, *vars(o).values())
+                try:
+                    if key in known:
+                        continue
+                except TypeError:  # unhashable junk inside: check it the slow way
+                    key = None
+            check_name(o.name)
+            check_object_params(kind, {f.name: getattr(o, f.name) for f in fields(o) if f.name in P.SPECS[kind]})
+            check_choice(o.solver, SOLVERS, "solver")
+            if kind == "fluid_block":
+                check_box(o.lo, o.hi, f"fluid {o.name!r}")
+                n = particle_estimate(o)
+                if n > MAX_PARTICLES:
+                    raise ValueError(f"fluid {o.name!r} would have ~{n:,} particles; the limit is {MAX_PARTICLES:,}"
+                                     " (raise spacing or shrink the block)")
+            if key is not None:
+                if len(known) > 200_000:
+                    known.clear()
+                known.add(key)
+    for r in scene.coupling:
+        if not isinstance(r, dict) or set(r) != {"source", "target", "mode"}:
+            raise ValueError(f"a coupling rule is {{source, target, mode}}, got {r!r}")
+        check_choice(r["source"], SOLVERS, "solver")
+        check_choice(r["target"], SOLVERS, "solver")
+        check_choice(r["mode"], COUPLING_MODES, "coupling mode")
+        if r["source"] == r["target"]:
+            raise ValueError("a solver cannot be coupled to itself")
+    frames = set()
+    for m in scene.markers:
+        if not isinstance(m, dict) or set(m) != {"frame", "name", "note"}:
+            raise ValueError(f"a marker is {{frame, name, note}}, got {m!r}")
+        check_int(m["frame"], "marker frame", 0, 10**9)
+        if not isinstance(m["name"], str) or not isinstance(m["note"], str):
+            raise ValueError("marker name and note must be text")
+        if m["frame"] in frames:
+            raise ValueError(f"two markers at frame {m['frame']}")
+        frames.add(m["frame"])
+    for k, v in scene.node_layout.items():
+        if not isinstance(k, str):
+            raise ValueError("node ids are text")
+        check_vec(v, f"position of node {k!r}", 2)
+
+
+__all__ = [
+    "COUPLING_MODES", "MAX_STEP_FRAMES", "SOLVERS", "check_box", "check_choice", "check_device", "check_int",
+    "check_name", "check_object_params", "check_vec", "is_number", "particle_estimate", "validate_scene",
+]  # fmt: skip

@@ -5,11 +5,15 @@
 # 2. Otherwise a short-lived RunPod pod (RTX 4090 by default) is started as a
 #    one-job ephemeral runner and terminated afterwards.
 #
-# Runs on pushes to main, on PRs labelled "gpu", and by hand (Actions tab ->
-# gpu-tests -> Run workflow). Secrets:
+# Runs on pushes to main, on PRs labelled "gpu", by hand (Actions tab ->
+# gpu-tests -> Run workflow), and nightly with the heavy extreme tests (long
+# fuzzing, multi-hour soak, huge scenes, crash safety, AI agent tester; see
+# docs/TESTING.md). Nightly on RunPod (only when the PC is unreachable) is cut
+# down to fit a 45-minute pod. Secrets:
 #   GH_RUNNER_PAT   fine-grained GitHub token for this repo only,
 #                   permission "Administration: Read and write" (required)
 #   RUNPOD_API_KEY  RunPod API key with pods:write (needed for the fallback)
+#   ANTHROPIC_API_KEY  optional: lets the nightly AI agent tester run
 name: gpu-tests
 
 on:
@@ -17,8 +21,14 @@ on:
     branches: [main]
   pull_request:
     types: [labeled, synchronize, opened, reopened]
+  schedule:
+    - cron: "0 9 * * *"  # nightly extreme tests, 09:00 UTC
   workflow_dispatch:
     inputs:
+      nightly:
+        description: Run the heavy nightly extreme tests
+        type: boolean
+        default: false
       gpu:
         description: RunPod GPU type
         default: NVIDIA GeForce RTX 4090
@@ -39,6 +49,7 @@ concurrency:
 
 env:
   RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
+  NIGHTLY: ${{ github.event_name == 'schedule' || inputs.nightly == true }}
 
 jobs:
   start:
@@ -81,7 +92,7 @@ jobs:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           GPU: ${{ inputs.gpu || 'NVIDIA GeForce RTX 4090' }}
-          MINUTES: ${{ inputs.minutes || '60' }}
+          MINUTES: ${{ inputs.minutes || (github.event_name == 'schedule' && '45') || '60' }}
           PYTHONPATH: src
         run: |
           resp=$(curl -sS -w '\n%{http_code}' -X POST \
@@ -109,7 +120,7 @@ jobs:
     needs: start
     if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
     runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
-    timeout-minutes: 45
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly == true) && 330 || 45 }}
     defaults:
       run:
         shell: bash
@@ -131,10 +142,41 @@ jobs:
           "$VPY" -c "import warp as wp; wp.init(); assert wp.is_cuda_available(), 'no CUDA device'; print(wp.get_cuda_device())"
       - name: Full test suite (CPU + CUDA)
         run: |
-          "$VPY" -m pytest -q
+          "$VPY" -m pytest -q --gpu
       - name: Phase-1 gate on CUDA
         run: |
           "$VPY" -m orrunfx.gate --device cuda:0
+      - name: Nightly extreme tests
+        if: env.NIGHTLY == 'true'
+        env:
+          ORRUNFX_FUZZ_SCALE: ${{ needs.start.outputs.target == 'local' && '100' || '10' }}
+          ORRUNFX_SOAK_MINUTES: ${{ needs.start.outputs.target == 'local' && '120' || '10' }}
+          ORRUNFX_CRASH_ROUNDS: "40"
+          # keeps failing examples between nights so they are retried first (the local runner keeps this folder)
+          ORRUNFX_HYPOTHESIS_DB: ${{ runner.tool_cache }}/orrunfx-hypothesis
+        run: |
+          "$VPY" -m pytest -q --nightly --gpu -p no:cacheprovider --durations=25 \
+            tests/fuzz tests/property tests/physics tests/golden tests/huge tests/crash tests/soak
+      - name: AI agent exploratory tester
+        if: env.NIGHTLY == 'true' && always()
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+        run: |
+          if [ -z "$ANTHROPIC_API_KEY" ]; then
+            echo "::notice::AI agent tester skipped: add the ANTHROPIC_API_KEY repository secret to enable it."
+            exit 0
+          fi
+          "$VPY" -m pip install -q anthropic
+          "$VPY" tests/agent/agent_tester.py --turns 40 --out agent-report
+      - name: Reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: gpu-test-reports
+          if-no-files-found: ignore
+          path: |
+            tests/golden/_out/
+            agent-report/
 
   cleanup:
     needs: [start, test]

@@ -52,9 +52,10 @@ class CacheRecorder:
             "{",
         ]
         boxes = [b for b in scene.rigid_boxes if b.solver == "rigid"]
+        idents = _unique_idents([b.name for b in boxes] + [f.name for f in scene.fluids[:1]])
         for i, b in enumerate(boxes):
             out += [
-                f'    def Xform "{_ident(b.name)}"',
+                f'    def Xform "{idents[i]}"',
                 "    {",
                 "        double3 xformOp:translate.timeSamples = {",
                 *[f"            {f['frame']}: ({_v(f['bodies'][i, :3])})," for f in self.frames],
@@ -75,7 +76,7 @@ class CacheRecorder:
             fluid = scene.fluids[0]
             width = fluid.spacing
             out += [
-                f'    def Points "{_ident(fluid.name)}"',
+                f'    def Points "{idents[len(boxes)]}"',
                 "    {",
                 "        point3f[] points.timeSamples = {",
                 *[f"            {f['frame']}: [{', '.join(f'({_v(x)})' for x in f['points'])}]," for f in self.frames],
@@ -100,8 +101,23 @@ def _q(xyzw) -> str:
 
 
 def _ident(name: str) -> str:
-    s = "".join(c if c.isalnum() or c == "_" else "_" for c in name)
+    # USD prim names: ASCII letters, digits and _ only, not starting with a digit
+    s = "".join(c if (c.isascii() and c.isalnum()) or c == "_" else "_" for c in name)
     return s if s and not s[0].isdigit() else f"_{s}"
+
+
+def _unique_idents(names: list[str]) -> list[str]:
+    """Prim names for objects; names that clean up the same ("a b", "a_b") get _2, _3..."""
+    out: list[str] = []
+    used: set[str] = set()
+    for n in names:
+        base = ident = _ident(n)
+        k = 2
+        while ident in used:
+            ident, k = f"{base}_{k}", k + 1
+        used.add(ident)
+        out.append(ident)
+    return out
 
 
 __all__ = ["CacheRecorder", "np"]

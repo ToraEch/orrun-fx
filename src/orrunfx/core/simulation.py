@@ -19,6 +19,24 @@ def default_device(requested: str | None = None) -> str:
     return "cuda:0" if wp.is_cuda_available() else "cpu"
 
 
+@wp.kernel
+def _count_bad(x: wp.array[float], bad: wp.array[wp.int32]):
+    i = wp.tid()
+    if not wp.isfinite(x[i]):
+        wp.atomic_add(bad, 0, 1)
+
+
+def nonfinite_count(arrays, device) -> int:
+    """How many NaN/inf numbers the Warp arrays hold, counted on the device (one int copied back)."""
+    bad = wp.zeros(1, dtype=wp.int32, device=device)
+    for a in arrays:
+        if a is None or a.size == 0:
+            continue
+        flat = a.view(dtype=float).flatten()
+        wp.launch(_count_bad, flat.size, [flat, bad], device=device)
+    return int(bad.numpy()[0])
+
+
 class Simulation:
     def __init__(self, scene: Scene, substeps: int = 48, sync_steps: int | None = None):
         from ..solvers.rigid_newton import NewtonRigidSolver
@@ -53,6 +71,15 @@ class Simulation:
 
     def reset(self) -> None:
         self.scheduler.reset()
+
+    def unstable_solvers(self) -> list[str]:
+        """Solvers whose state holds NaN or inf (cheap: counted on the device)."""
+        out = []
+        for name, s in self.solvers.items():
+            arrays = s.state_arrays() if hasattr(s, "state_arrays") else []
+            if arrays and nonfinite_count(arrays, self.device):
+                out.append(name)
+        return out
 
     def stats(self) -> dict:
         out = {"frame": self.frame, "time": self.time, "device": self.device}
