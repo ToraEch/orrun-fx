@@ -13,6 +13,11 @@ import warp as wp
 from ..coupling.interfaces import BoxColliders, ForceBatch
 from ..scene.scene import Scene
 
+# Bit-exact re-runs on GPU: float atomics (the per-body reaction sums) are
+# reduced in a fixed order. Set per module, because module options are fixed
+# when the module is imported, before any global config change could apply.
+wp.set_module_options({"deterministic": wp.DeterministicMode.RUN_TO_RUN})
+
 WALL = 0.1  # half-thickness of the static tank walls [m]
 
 
