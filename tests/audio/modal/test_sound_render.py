@@ -137,3 +137,15 @@ def test_sound_gate_cli(tmp_path, capsys):
     assert out["impacts"] >= 1 and out["gain"] > 0
     x, rate = wav.read(tmp_path / "steel_bar.wav")
     assert rate == 48_000 and np.abs(x).max() == pytest.approx(10 ** (-1 / 20), rel=1e-3)
+
+
+@pytest.mark.skipif(not __import__("warp").is_cuda_available(), reason="needs a CUDA device")
+def test_full_sound_gate_on_the_gpu(tmp_path):
+    from orrunfx.audio.modal import gate
+
+    report = gate.run(str(tmp_path), seconds=1.5, device="cuda:0")
+    assert report["device"].startswith("cuda") and report["dropped_records"] == 0
+    hit = {e.a for e in EventList.from_json(tmp_path / "events.json").of_kind("impact")}
+    assert hit == set(gate.OBJECTS), "every gate object should hit the floor and ring"
+    assert all(m["count"] > 0 for m in report["modes"].values())
+    assert all(p > 0 for p in report["peak_pa"].values())
