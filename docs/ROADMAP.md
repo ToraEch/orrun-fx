@@ -15,6 +15,13 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 - **Pattern-and-sewing node:** garments need flat sewing patterns as rest shapes (lesson from the NeDO tests: draped rest shapes overstretch).
 - **Rigid destruction:** Voronoi pre-fracture + AVBD rigid bodies; Mixed MPM for concrete and crumbling soil.
 - Optional: ZOZO contact solver for offline hero cloth; cloth-fit for garment retargeting.
+- **Hardware on garments:** import modeled pieces (buckles, clasps, rings, rivets, armour plates, zips) from FBX, OBJ, USD or glTF and attach them to cloth. Each piece carries physical properties (mass or density, stiffness, how it bends or stays rigid, friction, collision thickness). Rigid parts ride on the cloth through pinned attachments; flexible parts (leather straps, rubber) use rods or stiff VBD. Parts couple both ways: a heavy buckle drags the strap down, and the cloth wraps around it.
+- **Physical material library:** reusable presets that pair how a material behaves with how it looks (an OpenPBR / MaterialX shader): steel, brass, aluminium, leather, nylon webbing, rubber, cotton, silk and more. Drag a preset onto any part, tweak it, and save your own.
+- **Straps through buckles:** the attachment system is designed from the start for straps that thread through buckles, fold back, latch, and get adjusted on camera. It is built in stages:
+  1. Fixed attachments: a strap end pinned to a buckle or plate (phase 2).
+  2. Sliding attachments: a strap (as a rod) slides through a loop or buckle frame with friction, so it can be tightened or loosened by pulling (phase 2).
+  3. Switchable constraints: latches, snaps and pins that engage or release at a chosen frame or when parts touch, keyframable or triggered by a character's hand (stretch goal).
+  4. Interactive adjustment: a character tightens or unbuckles a strap in a shot, driven by animation contacts (stretch goal). Until then, animate the adjustment with a rig and let the sim handle the loose parts.
 
 **Gate:** the cryo pod hull breaks apart on impact while a pilot in a cryosuit with straps is thrown around inside; cloth collides with debris through the coupler.
 
@@ -42,6 +49,26 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 - Differentiable art direction (`optimize_params`) using Warp autodiff.
 
 **Gate:** the full Orrun crash shot: impact, fire, smoke, storm and lightning, rendered in Cycles.
+
+## Windows app track (runs alongside every phase)
+
+orrun-fx installs and runs like any Windows program: an installer, a Start menu entry, a desktop icon, double-click to open `.orrun` scene files. Users never see Python.
+
+- **Bundling:** the app ships with its own embedded Python, Warp, Newton and Qt, built into a native `orrunfx.exe` (Nuitka, with PyInstaller as the fallback). No separate Python install needed.
+- **Installer:** a signed Windows installer (Inno Setup first, MSIX later) that adds Start menu and desktop shortcuts, the `.orrun` file association and an uninstaller.
+- **GPU:** uses the NVIDIA driver already on the PC; no CUDA toolkit install needed. A clear message if no RTX card is found, then CPU mode.
+- **Updates:** versioned releases on GitHub with an in-app "new version available" check.
+- **From phase 1:** every merged PR builds an installer in CI, so the app is always installable and packaging problems surface early, not at the end.
+
+## Agent track (runs alongside every phase)
+
+Any AI model can drive orrun-fx through MCP, which is model-neutral: Claude, local models such as a Hermes agent (for example Qwen 4 35B-A3B with a 128k context), or anything else that speaks MCP.
+
+- **Verified clients:** each release is tested end to end with Claude and with a local Hermes agent: build the gate scene, run it, and read the results through MCP alone.
+- **Full API by default:** the MCP server always exposes everything the app can do; nothing is held back for any model.
+- **Optional small-context mode:** a client can choose to load tools in groups (scene, run, cache, and later nodes, presets, render) and ask for compact results. This is only a loading option for models with small context windows, never a cap on what the API can do.
+- **Shipped agent skill:** a guide that ships with the app and is readable by any agent. It covers what each node and tool does, step-by-step recipes (fluid tank, cryo pod crash, spell presets) and best practices (units, substeps, coupling choices). The same text is served as an MCP resource and installed as a Claude skill.
+- **Agent panel in the UI:** shows every call any agent makes, with one-click undo (see UI_DESIGN.md).
 
 ## UI track (runs alongside every phase)
 
