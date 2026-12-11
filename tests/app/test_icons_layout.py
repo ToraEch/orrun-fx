@@ -120,3 +120,52 @@ def test_object_properties_use_panels(app, window):
     app.processEvents()
     titles = [w.toggle.text() for w in window.params.findChildren(PropPanel) if w.isVisibleTo(window.params)]
     assert titles[:2] == ["Transform", "Rigid Body"] and "Live" in titles
+
+
+def test_maximize_a_dock_and_back(window):
+    window.toggle_maximize(window.node_dock)
+    assert window.maximized is window.node_dock
+    assert window.node_dock.isVisible() and not window.centralWidget().isVisible()
+    assert not window.params_dock.isVisible() and not window.timeline.isVisible()
+    window.node_dock.max_btn.click()  # the same button restores
+    assert window.maximized is None and window.centralWidget().isVisible() and window.params_dock.isVisible()
+
+
+def test_ctrl_space_maximizes_the_area_under_the_mouse(window, monkeypatch):
+    monkeypatch.setattr(window, "area_under_cursor", lambda: window.params_dock)
+    window.act_max.trigger()
+    assert window.maximized is window.params_dock
+    window.act_max.trigger()
+    assert window.maximized is None
+    monkeypatch.setattr(window, "area_under_cursor", lambda: None)
+    window.act_max.trigger()
+    assert window.maximized == "viewport" and window.centralWidget().isVisible()
+    window.act_max.trigger()
+
+
+def test_area_under_cursor_finds_the_dock(window, monkeypatch):
+    from orrunfx.app import main_window as mw
+
+    inner = window.outliner
+    monkeypatch.setattr(mw.QApplication, "widgetAt", staticmethod(lambda pos: inner))
+    assert window.area_under_cursor() is window.outliner_dock
+    monkeypatch.setattr(mw.QApplication, "widgetAt", staticmethod(lambda pos: window.viewport))
+    assert window.area_under_cursor() is None
+
+
+def test_pinned_area_stays_open_in_every_workspace(window):
+    window.log_dock.pin_btn.setChecked(True)
+    window.set_workspace("Review")  # Review shows no docks
+    assert window.log_dock.isVisible() and not window.params_dock.isVisible()
+    window.set_workspace("FX")
+    assert window.log_dock.isVisible()
+    window.log_dock.pin_btn.setChecked(False)  # unpinned: each workspace keeps the layout it was left with
+    assert window.pinned_docks() == [] and not getattr(window.log_dock, "pinned")
+    window.set_workspace("Layout")
+
+
+def test_switching_workspace_leaves_maximize(window):
+    window.toggle_maximize(window.node_dock)
+    window.set_workspace("FX")
+    assert window.maximized is None and window.centralWidget().isVisible()
+    window.set_workspace("Layout")
