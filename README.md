@@ -18,7 +18,8 @@ The first target shot is a **cryo pod crashing on the planet Orrun**: a rigid hu
 | GPU | NVIDIA RTX (Turing or newer) is the primary path; the same Warp code runs on CPU as a fallback for shots that outgrow GPU memory |
 | Engine | Python + [NVIDIA Warp](https://github.com/NVIDIA/warp) kernels + [Newton](https://github.com/newton-physics/newton) solvers, shipped as its own library (`orrunfx`) |
 | Agent API | MCP server over the same command API the UI uses |
-| Front end | Blender first (add-on driving the engine); [Gaffer](https://github.com/GafferHQ/gaffer) to be evaluated; standalone Qt 6 app later |
+| Front end | Standalone Qt 6 app (PySide6) with our own node editor and GPU viewport, built to studio standard from day one. Not a Blender add-on or fork |
+| Rendering | Export USD + VDB and render in Blender Cycles; Blender code may be reused under the GPL |
 | Formats | OpenUSD scenes, OpenVDB / NanoVDB volumes, Alembic and OpenEXR caches |
 | License | GPL-3.0-or-later |
 
@@ -31,6 +32,7 @@ orrun-fx is an original work. It is built from published papers, public document
 - [Architecture](docs/ARCHITECTURE.md): layers, coupling framework, command and MCP API
 - [Roadmap](docs/ROADMAP.md): phases and the test shot that gates each one
 - [Phase 1 spec](docs/PHASE1_SPEC.md): the multi-solver coupling framework
+- [UI design](docs/UI_DESIGN.md): goals and standards for the interface
 
 ## Layout
 
@@ -41,8 +43,7 @@ src/orrunfx/
   coupling/   collider, force and field interfaces; coupler and scheduler
   solvers/    solver adapters (Newton and others)
   mcp/        MCP server exposing the command API
-frontends/
-  blender/    Blender add-on (phase 1+)
+  app/        standalone Qt 6 application (UI, node editor, viewport)
 tests/        unit tests and coupling regression shots
 ```
 
@@ -50,7 +51,7 @@ tests/        unit tests and coupling regression shots
 
 - Windows 10/11 x64, Python 3.11+
 - NVIDIA RTX GPU with a recent driver (CPU-only works, slower)
-- Blender 4.x for the first front end and final renders
+- Blender 4.x for final renders
 
 ## License
 

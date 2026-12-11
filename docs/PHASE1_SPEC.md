@@ -27,12 +27,12 @@ A working framework in which independent solvers share one scene and one clock a
    - Commands: `create_object`, `set_param`, `get_param`, `set_coupling`, `step`, `reset`, `get_scene_stats`, `export_cache`.
    - MCP server exposes the same commands (MCP Python SDK).
 7. **Caches:** per-frame export of rigid transforms and fluid particles (Alembic or USD points) readable in Blender.
-8. **Blender add-on (minimal):** load a gate scene, run it, read caches back for viewing and Cycles renders.
-9. **Gaffer evaluation:** a short written report on hosting our nodes in Gaffer on Windows vs building our own UI.
+8. **App shell (Qt 6):** the standalone app window with dockable panels, dark theme and design tokens from UI_DESIGN.md, a scene outliner, a parameter panel, a timeline with play/step/reset, and a first viewport that draws rigid bodies and fluid particles from GPU buffers. Every control calls the command API.
+9. **Blender render path:** a script that loads the exported caches into Blender for Cycles renders.
 
 ## Out of scope
 
-Node editor UI, cloth, fracture, smoke, fire, production-quality liquids, strong two-way coupling, differentiable optimization.
+Full node editor (phase 2), cloth, fracture, smoke, fire, production-quality liquids, strong two-way coupling, differentiable optimization.
 
 ## Gate test: rigid bodies in a fluid tank
 
@@ -46,6 +46,7 @@ Pass criteria:
 - [ ] Identical output on two runs with the same seed (bit-exact on GPU in deterministic mode).
 - [ ] Runs on RTX GPU and on CPU fallback with matching qualitative results.
 - [ ] Whole scene built, run and exported through MCP calls alone, with no hand-written Python.
+- [ ] The gate scene can be loaded, played, scrubbed and reset from the app UI, at interactive speed on an RTX 4090.
 - [ ] Caches open and render in Blender.
 
 The gate scene is saved under `tests/coupling/` and becomes the first coupling regression test.
@@ -78,4 +79,5 @@ These signatures are a starting point and will change during phase 1.
 - AVBD (Newton `SolverVBD`) or MuJoCo Warp for phase-1 rigid bodies?
 - SPH or PIC/FLIP for the placeholder fluid?
 - JSON or USD as the phase-1 scene format?
-- How the Blender add-on talks to the engine: in-process Python, or a local server over MCP?
+- Does the app run the engine in-process, with MCP served from the same process, or talk to a separate engine process?
+- Phase-1 viewport: start straight in Slang, or ship a simpler OpenGL/Qt RHI viewport first and swap it later?

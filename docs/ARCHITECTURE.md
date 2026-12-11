@@ -4,7 +4,7 @@ This is the target architecture. Sections marked *later* are not part of phase 1
 
 ## Principles
 
-1. **One command API.** Every action, from the Blender add-on, a future Qt app, a script or an AI agent, goes through the same command API. Anything an artist can do, an agent can do over MCP.
+1. **One command API.** Every action, from the Qt app, a script or an AI agent, goes through the same command API. Anything an artist can do, an agent can do over MCP.
 2. **Coupling first.** Solvers plug into a shared coupling layer that exists before any single effect is polished. A new solver joins an interaction system that already works.
 3. **Data stays on the GPU.** Heavy data lives in Warp arrays from start to finish. Python schedules kernels; it never loops over points.
 4. **Repeatable shots.** Fixed seeds, Warp's deterministic mode and versioned caches, so a re-run gives the same frames.
@@ -14,7 +14,7 @@ This is the target architecture. Sections marked *later* are not part of phase 1
 
 ```
  ┌───────────────────────────────────────────────────────────┐
- │ Front ends: Blender add-on │ Gaffer (eval) │ Qt 6 (later) │
+ │ Standalone Qt 6 app: node editor, viewport, panels        │
  ├───────────────────────────────────────────────────────────┤
  │ MCP server            │ Python scripting │ CLI batch cook  │
  ├───────────────────────────────────────────────────────────┤
@@ -70,11 +70,15 @@ The MCP tools mirror the command API one-to-one. Initial set:
 
 *Later:* `optimize_params` for differentiable art direction using Warp's autodiff.
 
-## Front ends
+## Front end
 
-- **Blender (first):** an add-on that starts or connects to the engine, syncs selected objects into the shared scene, runs sims, and reads caches back for viewport and Cycles renders.
-- **Gaffer (evaluate):** a BSD-3, film-proven node framework with Python, a viewer and renderer hookups. Evaluate in phase 1 whether to host our nodes inside it.
-- **Standalone Qt 6 (later):** PySide6, own node editor, Slang viewport drawing straight from GPU buffers, OpenColorIO/ACES.
+One standalone desktop app, `orrunfx.app`, built on Qt 6 (PySide6). It is a client of the command API like any agent, so the UI can never do something an agent can't. The UI is a first-class goal, not an afterthought: see [UI_DESIGN.md](UI_DESIGN.md).
+
+- Own node editor on Qt's graphics scene, moving to GPU drawing for large graphs.
+- Viewport written in Slang (Vulkan / D3D12), drawing simulation buffers straight from GPU memory, embedded in a Qt window.
+- OpenColorIO 2.5 with ACES so the viewport matches final renders.
+- Blender is not a front end. It stays a render and export target, and Blender code may be borrowed piece by piece under the GPL.
+- Gaffer (BSD-3) is a reference for node-graph and pipeline design, not a host.
 
 ## Rendering
 

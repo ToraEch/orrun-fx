@@ -4,7 +4,7 @@ Each phase ends with a **gate**: a test shot that must pass before the next phas
 
 ## Phase 1: Coupling framework and agent API
 
-Build the shared scene, unified time-stepping and standard collider / force / field interfaces, with a rigid-body solver and a simple fluid wired through them. MCP server and Blender add-on at a minimum level.
+Build the shared scene, unified time-stepping and standard collider / force / field interfaces, with a rigid-body solver and a simple fluid wired through them. MCP server and the first Qt app shell (panels, timeline, viewport).
 
 **Gate:** rigid bodies dropped into a simple fluid tank. Bodies splash, float or sink by density, and the fluid flows around them, all through the coupler. Details in [PHASE1_SPEC.md](PHASE1_SPEC.md).
 
@@ -40,12 +40,15 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 - Lightning: procedural branching bolts with emission and flash lighting.
 - **Spell preset library:** ready-made node networks for common magic and VFX effects, built from the solvers above.
 - Differentiable art direction (`optimize_params`) using Warp autodiff.
-- Standalone Qt 6 front end begins.
 
 **Gate:** the full Orrun crash shot: impact, fire, smoke, storm and lightning, rendered in Cycles.
 
-## Front-end track (runs alongside)
+## UI track (runs alongside every phase)
 
-1. Phase 1: Blender add-on with the minimum controls to run gate shots; Gaffer evaluation report.
-2. Phases 2 to 4: grow the Blender add-on; decide Gaffer vs own UI.
-3. Phase 5+: standalone Qt 6 app with own node editor and Slang viewport.
+The standalone Qt 6 app grows with the engine, and each gate is run from the app, not only from scripts.
+
+1. Phase 1: app shell, design system, timeline, parameter panel, first GPU viewport.
+2. Phase 2: full node editor (network boxes, sticky notes, subnets, colour-coded wires, cook-time badges); cloth and fracture tools in the viewport.
+3. Phase 3: volume rendering in the viewport (NanoVDB ray-march), colour management.
+4. Phase 4: large-scene performance (GPU-drawn graphs, level of detail for billions of particles).
+5. Phase 5: preset browser for the spell library, agent panel showing MCP activity live.
