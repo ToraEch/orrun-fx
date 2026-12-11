@@ -79,8 +79,22 @@ def self_test(report_path: str) -> int:
         app.processEvents()
         return {"window": True, "nodes": n}
 
+    def simulate_gpu():
+        """The same two frames on the GPU, when there is one (the CPU check above always runs)."""
+        import warp as wp
+
+        from ..core.commands import Engine
+
+        if not wp.is_cuda_available():
+            return {"skipped": "no CUDA device"}
+        e = Engine()
+        e.new_scene(preset="fluid_tank_gate", spacing=0.1, device="cuda:0")
+        stats = e.step(2)
+        return {"frame": stats["frame"], "device": str(e.sim.device)}
+
     check("warp", warp)
     check("simulate", simulate)
+    check("simulate_gpu", simulate_gpu)
     check("window", window)
     report["ok"] = ok
     Path(report_path).write_text(json.dumps(report, indent=2), encoding="utf-8")

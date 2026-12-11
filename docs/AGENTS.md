@@ -15,14 +15,16 @@ Groups: `scene`, `nodes`, `run`, `cache`, `history`, `markers`. Together they ar
 
 - **Claude Desktop**: add it under `mcpServers` in `claude_desktop_config.json`.
 - **Claude Code**: `claude mcp add orrun-fx -- orrunfx-mcp`.
-- **Hermes Agent**: add it under `mcp_servers` in `~/.hermes/config.yaml` (command `orrunfx-mcp`, no arguments). Check Hermes' own MCP docs for the exact layout of your version.
+- **Hermes Agent**: `orrunfx-skill mcp-config --hermes` prints the block for `mcp_servers:` in Hermes' `config.yaml`. On Windows that file is `%LOCALAPPDATA%\hermes\config.yaml` (or `$HERMES_HOME`), elsewhere `~/.hermes/config.yaml`. Back it up first, then run `hermes gateway restart` so chat gateways (Discord and others) pick the tools up; `hermes -z` sees them at once.
+
+Verified 2026-12-11 on Tora's PC: Hermes Agent 0.23.6 with Qwen 4 35B-A3B (llama.cpp) read the skill, built the gate scene, stepped 48 frames and reported light floating, neutral hovering and heavy on the floor, in 7 tool turns. If your chat template rejects `reasoning_effort: medium`, set Hermes' reasoning effort to one the template supports (low or high).
 
 ## 2. Give the agent the skill
 
 The skill is a guide written for agents: units, how the node graph works, the rules that save time, recipes, and a reference of every tool and node generated from the code.
 
 ```
-orrunfx-skill install            # ~/.claude/skills/orrun-fx/SKILL.md and ~/.hermes/skills/orrun-fx/SKILL.md
+orrunfx-skill install            # ~/.claude/skills/orrun-fx and Hermes' skills folder (see below)
 orrunfx-skill install --dir D    # D/orrun-fx/SKILL.md
 orrunfx-skill print              # read it
 ```
@@ -44,4 +46,4 @@ An agent that does not load skills can read the same text from the MCP resource 
 - **every recipe in the guide runs**, call by call, through an MCP client;
 - an agent builds and runs the gate scene through MCP alone, and the light box ends up above the neutral one, which is above the heavy one.
 
-Checking against Claude and a local Hermes agent end to end is the next step in the agent track. It needs the agent running on a machine with the app, such as Obelisk.
+End-to-end runs with a real local agent (Hermes above) are done by hand on Obelisk for now.
