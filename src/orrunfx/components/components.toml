@@ -187,6 +187,7 @@ path = "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
 # modules; anything else that downloads must be listed under a component's `modules`.
 [network]
 "orrunfx.cloud.runpod" = "RunPod's REST API (starts and stops cloud GPU pods); downloads nothing"
+"orrunfx.audio.modal.objectfolder" = "developer tool: streams Stanford ObjectFolder recordings to tune sound materials; nothing is kept or shipped to users"
 "orrunfx.cloud.render" = "installs Blender on a rented cloud GPU pod for renders, never on the user's PC"
 "orrunfx.components.fetch" = "the component downloader itself"
 "orrunfx.components.store" = "resolves GitHub release assets for components"
