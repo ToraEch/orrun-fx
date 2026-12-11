@@ -1,0 +1,94 @@
+# orrun-fx agent guide
+
+orrun-fx is a GPU simulation engine for film VFX with a node graph on top. You drive it through its MCP tools; anything an artist can do in the app, you can do here. This guide says how to work with it well. The reference at the end lists every tool and node, generated from the code, so it is always current.
+
+## Units and axes
+
+- Metres, kilograms, seconds. **Z is up.** Gravity defaults to (0, 0, -9.81).
+- Density in kg/m³: water is 1000. A rigid box lighter than the fluid floats, heavier sinks.
+- Frame rate defaults to 24 fps. `step(frames)` advances whole frames; solvers substep inside.
+
+## How a scene is made
+
+A scene is **cooked from a node graph**:
+
+```
+source nodes (Rigid Box, Fluid Block, Tank)  →  modifiers (Array, Transform, Randomize, Merge, Set Density)
+    →  solver nodes (Rigid Solver, Fluid Solver)  →  Output
+```
+
+- Wires carry typed data. `objects` wires carry bodies, fluids and tanks. `solver` wires go from a solver's `state` to the Output's `solvers`. `coupling` wires go from one solver's `coupled out` to another's `coupled in`.
+- A node does nothing until a path of wires reaches the Output.
+- A source node's id is the name of the object it makes. Array copies are named `name.001`, `name.002`, …
+- Coupling between solvers is what makes bodies float, sink and splash. Without a `rigid_solver → fluid_solver` coupling wire, boxes fall through the water as if it were not there.
+
+Two ways to build, and you can mix them:
+
+1. **Object tools** (quick): `new_scene`, `set_tank`, `create_object`, `set_param`, `translate_object`, `set_coupling`. These edit the matching nodes and wire new objects to their solver for you.
+2. **Node tools** (procedural): `describe_node_types`, `create_node`, `connect`, `disconnect`, `set_node_param`, `delete_node`, `describe_graph`.
+
+## Rules that save time
+
+- **Read before you write.** Call `describe_graph` (or `describe_scene`) before editing an unfamiliar scene, and `describe_node_types` or `describe_params` before guessing a parameter name or range.
+- **Every edit is checked.** If an edit cannot work (wrong socket type, a loop, a value past its limits, a node left with nothing wired into it), it is refused with the reason and **nothing changes**. Read the message and fix that one thing.
+- **Insert a node in two steps, input first.** Wire the source into the new node, then wire the new node onward, then `disconnect` the old direct wire. Wiring the output first is refused, because the new node would have nothing wired into it.
+- **Objects made by a node are edited on that node.** `set_param` on `box.002` is refused and names the Array that made it; change the Array (or the source box) instead.
+- **Undo is cheap.** `undo` and `redo` step through every change; `get_history` lists them.
+- **Layout is free.** `set_node_layout` never re-runs the simulation.
+- **Check what the cook did.** `graph_status` lists the nodes that re-cooked and any warnings (for example a solver ignoring objects that are not its kind).
+
+## Running and reading results
+
+- `build` makes the simulation at frame 0; `step(frames=N)` advances it and returns stats. Editing the scene resets the simulation; step again afterwards.
+- `get_scene_stats` returns, per rigid body, its `position` and velocity, and for the fluid its particle count and `surface_height`.
+- Particle spacing sets detail and cost: 0.1 m is a fast preview, 0.04 m is the default, 0.02 m is detailed and much slower. Preview coarse, then refine.
+- To keep results: `start_recording`, step, then `export_cache(path)` writes USD (`.usda`): rigid bodies as transforms, fluid as points.
+- `save_scene(path)` writes a `.orrun` file the app opens; `load_scene(path)` reads one.
+
+## Recipes
+
+### The gate scene: boxes of three densities in a tank
+
+```
+new_scene(preset="fluid_tank_gate", params={"spacing": 0.06})
+step(frames=48)
+get_scene_stats()        # light floats near the surface, neutral hovers, heavy rests on the floor
+```
+
+### A tank from scratch
+
+```
+new_scene()
+set_tank(lo=[0,0,0], hi=[1.2,0.6,1.0])
+create_object(kind="fluid_block", name="water", params={"lo":[0,0,0], "hi":[1.2,0.6,0.4], "spacing":0.06})
+create_object(kind="rigid_box", name="crate", params={"position":[0.6,0.3,0.7], "half_extents":[0.08,0.08,0.08], "density":600})
+set_coupling(source="rigid", target="fluid", mode="lagged")
+step(frames=48)
+```
+
+### A row of floating boxes, procedurally
+
+```
+create_node(type="array", name="row", params={"count": 5, "offset": [0.2, 0, 0]})
+connect(source="crate", output="objects", target="row", input="objects")
+connect(source="row", output="objects", target="rigid_solver", input="objects")
+disconnect(source="crate", output="objects", target="rigid_solver", input="objects")
+```
+
+Add variety with a Randomize node after the Array (`seed`, `position` jitter, `density` spread as a fraction). The same seed always gives the same result, and adding more copies never moves the ones already there.
+
+### Change how two solvers interact
+
+```
+set_coupling(source="rigid", target="fluid", mode="lagged")   # two-way, one substep late: cheap and stable
+set_coupling(source="rigid", target="fluid", mode="one_way")  # boxes push water; water never pushes back
+remove_coupling(source="rigid", target="fluid")
+```
+
+## Good practice
+
+- Keep objects inside the tank and above its floor at frame 0; overlapping starts explode.
+- Prefer `lagged` coupling. `strong` is reserved for heavy bodies in deep water and is not implemented yet.
+- A box with a half size under about the particle spacing barely interacts with the fluid; make it larger or the spacing smaller.
+- Use a fixed `seed` in settings and on Randomize nodes for repeatable shots.
+- When something looks wrong, read `describe_graph` warnings and `graph_status` before changing numbers.

@@ -103,6 +103,7 @@ Any AI model can drive orrun-fx through MCP, which is model-neutral: Claude, loc
 - **Verified clients:** each release is tested end to end with Claude and with a local Hermes agent: build the gate scene, run it, and read the results through MCP alone.
 - **Full API by default:** the MCP server always exposes everything the app can do; nothing is held back for any model.
 - **Optional small-context mode:** a client can choose to load tools in groups (scene, run, cache, and later nodes, presets, render) and ask for compact results. This is only a loading option for models with small context windows, never a cap on what the API can do.
+- **Done (phase 1):** skill, MCP resource, tool groups and in-process MCP tests; see [AGENTS.md](AGENTS.md).
 - **Shipped agent skill:** a guide that ships with the app and is readable by any agent. It covers what each node and tool does, step-by-step recipes (fluid tank, cryo pod crash, spell presets) and best practices (units, substeps, coupling choices). The same text is served as an MCP resource and installed as a Claude skill.
 - **Agent panel in the UI:** shows every call any agent makes, with one-click undo (see UI_DESIGN.md).
 

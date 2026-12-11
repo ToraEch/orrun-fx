@@ -87,3 +87,4 @@ NVIDIA CUDA redistributables are not part of this repository and follow NVIDIA's
 
 Testing, including the UI stress tests: [docs/TESTING.md](docs/TESTING.md).
 Windows installer, built and tested on every PR: [docs/WINDOWS_APP.md](docs/WINDOWS_APP.md).
+Driving it from Claude, Hermes or any MCP agent: [docs/AGENTS.md](docs/AGENTS.md).
