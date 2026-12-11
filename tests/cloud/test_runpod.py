@@ -91,3 +91,40 @@ def test_cli_requires_api_key(monkeypatch):
     monkeypatch.delenv("RUNPOD_API_KEY", raising=False)
     with pytest.raises(SystemExit):
         runpod.main(["terminate", "x"])
+
+
+def _runners(*rs):
+    return (200, {"runners": list(rs)})
+
+
+def test_local_runner_free_checks_label_online_and_busy():
+    free = {"name": "obelisk", "status": "online", "busy": False, "labels": [{"name": "self-hosted"}, {"name": "local-gpu"}]}
+    busy = dict(free, busy=True)
+    offline = dict(free, status="offline")
+    other = dict(free, labels=[{"name": "self-hosted"}])
+    assert runpod.local_runner_free("o/r", "local-gpu", "p", FakeTransport(_runners(free)))
+    for r in (busy, offline, other):
+        assert not runpod.local_runner_free("o/r", "local-gpu", "p", FakeTransport(_runners(r)))
+
+
+@pytest.mark.parametrize("local,cloud,gpus,expected", [
+    (True, True, 1, "local"),
+    (True, False, 1, "local"),
+    (False, True, 1, "cloud"),
+    (True, True, 2, "cloud"),
+    (False, False, 1, "none"),
+    (True, False, 4, "none"),
+])
+def test_pick_target_prefers_local(local, cloud, gpus, expected):
+    assert runpod.pick_target(local_free=local, cloud_ready=cloud, gpus_needed=gpus) == expected
+
+
+def test_cli_pick(monkeypatch, capsys):
+    monkeypatch.setenv("GH_RUNNER_PAT", "p")
+    monkeypatch.delenv("RUNPOD_API_KEY", raising=False)
+    monkeypatch.setattr(runpod, "local_runner_free", lambda repo, label, pat: False)
+    assert runpod.main(["pick", "--repo", "o/r"]) == 0
+    assert capsys.readouterr().out.strip() == "none"
+    monkeypatch.setattr(runpod, "local_runner_free", lambda repo, label, pat: True)
+    runpod.main(["pick", "--repo", "o/r"])
+    assert capsys.readouterr().out.strip() == "local"

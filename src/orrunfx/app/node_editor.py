@@ -1,10 +1,10 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Node editor: the scene drawn as a graph (see core/graph.py), styled after
+"""Node editor for the procedural graph (see core/nodegraph.py), styled after
 Blender's node editor (GPL theme values in theme.py).
 
-Object and collider wires follow the scene and cannot be drawn by hand;
-coupling wires between solvers can be drawn and deleted, which edits the
-scene's coupling rules through the command API.
+The editor only draws what ``describe_graph`` returns and reports what the
+user did (wire drawn, wire or node deleted, node moved, node asked for); the
+window turns those into commands, so an agent can do everything the editor can.
 """
 
 from __future__ import annotations
@@ -25,13 +25,9 @@ NODE_W = 170.0
 HEADER_H = 24.0
 ROW_H = 20.0
 SOCKET_R = 5.0
-# socket colours follow Blender's data-type colours
-SOCKET_COLOUR = {
-    "body": "#00d6a3", "fluid": "#00d6a3", "objects": "#00d6a3",
-    "collider": "#a1a1a1", "colliders": "#a1a1a1",
-    "state": "#6363c7", "solvers": "#6363c7",
-    "coupled out": "#c7a363", "coupled in": "#c7a363",
-}  # fmt: skip
+# socket colours by data type, following Blender's data-type colours
+SOCKET_COLOUR = {"objects": "#00d6a3", "solver": "#6363c7", "coupling": "#c7a363"}
+WIRE_HELP = {"objects": "objects", "solver": "a solver's result", "coupling": "a coupling"}
 
 
 class NodeItem(QGraphicsItem):
@@ -44,10 +40,10 @@ class NodeItem(QGraphicsItem):
         self.setPos(*node["pos"])
         rows = max(len(node["inputs"]), len(node["outputs"]), 1)
         self.h = HEADER_H + rows * ROW_H + 8
-        tip = {"object": f"{node['title']}: simulated by the {node.get('solver')} solver",
-               "collider": "Static collider for every solver", "solver": "Steps its objects every substep",
-               "output": "Everything the solvers produce: viewport, caches and renders"}
-        self.setToolTip(tip.get(node["kind"], node["title"]))
+        self.setToolTip(node.get("help") or node["title"])
+
+    def socket_type(self, name: str) -> str:
+        return self.node.get("socket_types", {}).get(name, "objects")
 
     def boundingRect(self) -> QRectF:
         return QRectF(-SOCKET_R - 2, -2, NODE_W + 2 * SOCKET_R + 4, self.h + 4)
@@ -94,7 +90,7 @@ class NodeItem(QGraphicsItem):
                 y = HEADER_H + (i + 0.5) * ROW_H + 4
                 x = 0.0 if is_input else NODE_W
                 p.setPen(QPen(QColor(0, 0, 0, 160), 1))
-                p.setBrush(QColor(SOCKET_COLOUR.get(n, "#a1a1a1")))
+                p.setBrush(QColor(SOCKET_COLOUR.get(self.socket_type(n), "#a1a1a1")))
                 p.drawEllipse(QPointF(x, y), SOCKET_R, SOCKET_R)
                 p.setPen(QColor(t["text.dim"]))
                 r = QRectF(12, y - ROW_H / 2, NODE_W - 24, ROW_H)
@@ -114,20 +110,25 @@ class EdgeItem(QGraphicsPathItem):
         a.edges.append(self)
         b.edges.append(self)
         self.setZValue(-1)
-        self.fixed = edge["fixed"]
+        self.fixed = edge.get("fixed", False)
+        self.type = a.socket_type(edge["out"])
         self.setFlag(QGraphicsItem.ItemIsSelectable, not self.fixed)
-        if not self.fixed:
-            self.setToolTip(f"Coupling: {edge['from'][7:]} → {edge['to'][7:]} ({edge.get('mode', '')}). "
-                            "Select and press X to remove")
+        mode = f" ({edge['mode']} coupling)" if edge.get("mode") else ""
+        self.setToolTip(f"{edge['from']} → {edge['to']}{mode}. Select and press X to remove")
         self.update_path()
+
+    def shape(self):  # a wider target than the 2 px line
+        from PySide6.QtGui import QPainterPathStroker
+
+        stroker = QPainterPathStroker()
+        stroker.setWidth(10)
+        return stroker.createStroke(self.path())
 
     def update_path(self):
         self.setPath(wire(self.a.socket_pos(self.edge["out"], False), self.b.socket_pos(self.edge["in"], True)))
 
     def paint(self, p, option, widget=None):
-        colour = QColor(SOCKET_COLOUR.get(self.edge["out"], "#a1a1a1"))
-        if self.fixed:
-            colour.setAlpha(110)
+        colour = QColor(SOCKET_COLOUR.get(self.type, "#a1a1a1"))
         if self.isSelected():
             colour = QColor(TOKENS["text.hi"])
         p.setRenderHint(QPainter.Antialiasing)
@@ -147,9 +148,9 @@ def wire(a: QPointF, b: QPointF) -> QPainterPath:
 class NodeView(QGraphicsView):
     objectSelected = Signal(object)  # object name, or None
     nodesMoved = Signal(dict)  # node id -> [x, y]
-    couplingAdded = Signal(str, str)  # source solver, target solver
-    couplingRemoved = Signal(str, str)
-    addRequested = Signal(str)  # "rigid_box" | "fluid_block"
+    nodeSelected = Signal(object)  # node id, or None
+    linkAdded = Signal(str, str, str, str)  # source node, output, target node, input
+    addRequested = Signal(str, list)  # node type, [x, y] in the graph
     message = Signal(str)
 
     def __init__(self, parent=None):
@@ -165,7 +166,9 @@ class NodeView(QGraphicsView):
         self.items_by_id: dict[str, NodeItem] = {}
         self.edges: list[EdgeItem] = []
         self._pan = None
-        self._wire = None  # (node, socket name, temp path item) while drawing a coupling
+        self._wire = None  # (node, socket name, temp path item) while drawing a wire
+        self.node_types: dict = {}  # from describe_node_types; fills the add menu
+        self._menu_pos = [0.0, 0.0]
         self._press_pos: dict[str, QPointF] = {}
         self._syncing = False
         self.user_view = False  # until the user zooms or pans, the view keeps everything framed
@@ -205,11 +208,20 @@ class NodeView(QGraphicsView):
             item.setSelected(name is not None and item.node.get("object") == name)
         self._syncing = False
 
-    def selected_coupling(self) -> tuple[str, str] | None:
+    def select_node(self, node_id: str | None) -> None:
+        self._syncing = True
+        for k, item in self.items_by_id.items():
+            item.setSelected(k == node_id)
+        self._syncing = False
+
+    def selected_link(self) -> dict | None:
         for e in self.edges:
-            if e.isSelected() and not e.fixed:
-                return e.edge["from"][7:], e.edge["to"][7:]
+            if e.isSelected():
+                return e.edge
         return None
+
+    def selected_nodes(self) -> list[str]:
+        return [k for k, i in self.items_by_id.items() if i.isSelected()]
 
     def frame_all(self) -> None:
         r = self.scene().itemsBoundingRect().adjusted(-40, -40, 40, 40)
@@ -225,7 +237,9 @@ class NodeView(QGraphicsView):
     def _on_selection(self) -> None:
         if self._syncing:
             return
-        objs = [i.node["object"] for i in self.items_by_id.values() if i.isSelected() and "object" in i.node]
+        picked = [i.node for i in self.items_by_id.values() if i.isSelected()]
+        objs = [n["object"] for n in picked if "object" in n]
+        self.nodeSelected.emit(picked[0]["id"] if picked else None)
         self.objectSelected.emit(objs[0] if objs else None)
 
     # -- drawing ---------------------------------------------------------------------------------
@@ -251,12 +265,12 @@ class NodeView(QGraphicsView):
                 hit = item.socket_at(sp)
                 if hit:
                     name, is_input = hit
-                    if is_input or name != "coupled out":
-                        self.message.emit("Only coupling wires (Coupled out → Coupled in) are drawn by hand; "
-                                          "the others follow the scene")
+                    if is_input:
+                        self.message.emit("Drag from an output (right side) to an input. To remove a wire, "
+                                          "select it and press X")
                         return
                     tmp = QGraphicsPathItem()
-                    tmp.setPen(QPen(QColor(SOCKET_COLOUR[name]), 2, Qt.DashLine))
+                    tmp.setPen(QPen(QColor(SOCKET_COLOUR.get(item.socket_type(name), "#a1a1a1")), 2, Qt.DashLine))
                     self.scene().addItem(tmp)
                     self._wire = (item, name, tmp)
                     return
@@ -286,12 +300,17 @@ class NodeView(QGraphicsView):
             self._wire = None
             self.scene().removeItem(tmp)
             sp = self.mapToScene(e.position().toPoint())
+            kind = item.socket_type(name)
             for other in self.items_by_id.values():
                 hit = other.socket_at(sp)
-                if hit and hit == ("coupled in", True) and other is not item:
-                    self.couplingAdded.emit(item.node["solver"], other.node["solver"])
+                if hit and hit[1] and other is not item:
+                    if other.socket_type(hit[0]) != kind:
+                        self.message.emit(f"{name.capitalize()} carries {WIRE_HELP.get(kind, kind)}; "
+                                          f"{hit[0].capitalize()} takes {WIRE_HELP.get(other.socket_type(hit[0]), '?')}")
+                        return
+                    self.linkAdded.emit(item.node["id"], name, other.node["id"], hit[0])
                     return
-            self.message.emit("Drop the wire on another solver's Coupled in socket")
+            self.message.emit(f"Drop the wire on an input of the same colour ({WIRE_HELP.get(kind, kind)})")
             return
         super().mouseReleaseEvent(e)
         moved = {k: [i.pos().x(), i.pos().y()] for k, i in self.items_by_id.items()
@@ -312,18 +331,27 @@ class NodeView(QGraphicsView):
             self.user_view = False
             self.frame_all()
         elif e.key() == Qt.Key_Tab or (e.key() == Qt.Key_A and e.modifiers() & Qt.ShiftModifier):
-            self.add_menu().popup(self.mapToGlobal(self.mapFromGlobal(self.cursor().pos())))
+            self.add_menu(self.mapToScene(self.mapFromGlobal(self.cursor().pos()))).popup(self.cursor().pos())
         else:
             super().keyPressEvent(e)
 
     def focusNextPrevChild(self, _next: bool) -> bool:
         return False  # Tab opens the add menu instead of moving focus
 
-    def add_menu(self) -> QMenu:
+    def add_menu(self, at: QPointF | None = None) -> QMenu:
+        """Every node type, grouped by what it does. The new node lands at ``at`` (graph coordinates)."""
+        if at is None:
+            at = self.mapToScene(self.viewport().rect().center())
+        pos = [round(at.x()), round(at.y())]
         m = QMenu(self)
-        m.addSection("Add")
-        m.addAction("Rigid Box", lambda: self.addRequested.emit("rigid_box"))
-        m.addAction("Fluid Block", lambda: self.addRequested.emit("fluid_block"))
+        types = self.node_types or {"rigid_box": {"label": "Rigid Box", "category": "source"},
+                                    "fluid_block": {"label": "Fluid Block", "category": "source"}}
+        for category, title in (("source", "Objects"), ("modify", "Modify"), ("solver", "Solvers"), ("output", "Output")):
+            group = [(k, t) for k, t in types.items() if t["category"] == category]
+            if group:
+                m.addSection(title)
+            for k, t in group:
+                a = m.addAction(t["label"], lambda k=k: self.addRequested.emit(k, pos))
+                a.setToolTip(t.get("help", ""))
+        m.setToolTipsVisible(True)
         return m
-
-

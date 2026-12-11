@@ -26,6 +26,7 @@ class ParamSpec:
     decimals: int = 3
     vector: bool = False
     help: str = ""
+    integer: bool = False
 
     def check(self, name: str, value) -> None:
         values = list(value) if self.vector else [value]
@@ -34,6 +35,8 @@ class ParamSpec:
         for v in values:
             if not isinstance(v, (int, float)) or isinstance(v, bool):
                 raise ValueError(f"{name} must be a number, got {v!r}")
+            if self.integer and not isinstance(v, int):
+                raise ValueError(f"{name} must be a whole number, got {v!r}")
             if not (self.min <= v <= self.max):
                 raise ValueError(f"{name} = {v} is outside its limits [{_fmt(self.min)}, {_fmt(self.max)}] {self.unit}".rstrip())
 
