@@ -152,8 +152,9 @@ jobs:
           ORRUNFX_ZOZO_ROOT="$ZROOT" "$VPY" -m orrunfx.solvers.cloth_zozo check
       - name: ZOZO tests and cloth gate on the GPU
         run: |
-          "$VPY" -m pytest -q -m zozo tests/solvers/test_cloth_zozo.py
+          "$VPY" -m pytest -q -m zozo tests/solvers/test_cloth_zozo.py tests/cloth/test_outfit_zozo.py
           "$VPY" -m orrunfx.cloth.gate --backend zozo
+          "$VPY" -m orrunfx.cloth.outfit_gate --backend zozo
 
   cleanup:
     needs: [start, test]

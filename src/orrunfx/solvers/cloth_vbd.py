@@ -379,6 +379,9 @@ class ClothSolver:
 
     def _add_garment(self, b, g: Garment) -> None:
         gm = build_garment(g.panels, g.seams, g.resolution)
+        if g.shrink_weft != 1.0 or g.shrink_warp != 1.0:
+            # VBD's rest shape is fixed at build: the garment starts already shrunk (ZOZO shrinks it while sewing)
+            gm.rest = gm.rest * np.array([g.shrink_weft, g.shrink_warp])
         flat = np.zeros_like(gm.positions)
         ranges = {}
         offs = gm.panel_offset + [len(gm.rest)]

@@ -404,6 +404,54 @@ class Engine:
         self._invalidate()
         return [asdict(a) for a in self.scene.attachments]
 
+    def plan_outfit(self, description: str, name: str = "character") -> dict:
+        """Turn a plain-English outfit description into an outfit spec without changing the scene.
+        Returns {outfit, used, ignored, notes}: edit the outfit and pass it to dress, or dress the description."""
+        from ..cloth.describe import parse_outfit
+
+        try:
+            o, report = parse_outfit(description, name)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
+        return {"outfit": o.to_dict(), **report}
+
+    def dress(self, description: str = "", outfit: dict | None = None, name: str | None = None,
+              motion: str | None = None, resolution: float | None = None, replace: bool = True) -> dict:  # fmt: skip
+        """Dress a box mannequin in an outfit drafted as real sewing patterns: tops (shirt, tunic, dress, robe;
+        length waist|hip|thigh|knee|calf|ankle, sleeves none|short|elbow|long, neckline round|v|boat,
+        fit fitted|regular|loose), skirts, capes, belts (buckle material) and belt items (pouch, sheath, canteen).
+        Give a plain-English description, or an outfit spec ({name, body: {height, chest, waist, hips, arm_angle,
+        position}, pieces: [{kind, material, length, sleeves, neckline, fit, flare, buckle, items: [{kind, material,
+        side}]}], resolution, motion: still|sway}; see plan_outfit). Adds the mannequin (animated boxes named
+        <name>_torso ...), the garments, hardware and attachments; replaces an outfit of the same name."""
+        from ..cloth.describe import parse_outfit
+        from ..cloth.outfit import Outfit, OutfitError
+        from ..cloth.outfit import dress as dress_scene
+
+        report: dict = {"used": [], "ignored": [], "notes": []}
+        try:
+            if outfit is not None:
+                o = Outfit.from_dict(outfit)
+            elif description.strip():
+                o, report = parse_outfit(description, name or "character")
+            else:
+                raise CommandError("give a description or an outfit spec")
+            if name:
+                o.name = name
+            if motion:
+                o.motion = motion
+            if resolution:
+                o.resolution = float(resolution)
+            trial = Scene.from_dict(self.scene.to_dict())  # dress a copy first: a bad spec leaves the scene alone
+            dress_scene(trial, o, replace=replace)
+            self._checkpoint(f"dress {o.name}")
+            summary = dress_scene(self.scene, o, replace=replace)
+        except (OutfitError, ValueError, TypeError) as e:
+            raise CommandError(str(e)) from None
+        self._invalidate()
+        summary["notes"] = report["notes"] + summary["notes"]
+        return {**summary, "used": report["used"], "ignored": report["ignored"]}
+
     def list_materials(self) -> dict:
         """The physical material library: sheet materials (cloth, leather, webbing) and rigid ones (metals)."""
         return materials.library()
@@ -647,7 +695,8 @@ def _check_materials(obj) -> None:
 # Commands exposed to front ends and agents, in display order.
 COMMANDS = [
     "new_scene", "list_presets", "describe_presets", "set_settings", "set_tank", "create_object", "delete_object",
-    "get_object", "set_param", "translate_object", "get_param", "attach", "detach", "list_materials", "set_coupling", "describe_scene", "save_scene",
+    "get_object", "set_param", "translate_object", "get_param", "attach", "detach", "list_materials", "plan_outfit",
+    "dress", "set_coupling", "describe_scene", "save_scene",
     "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout",

@@ -127,3 +127,22 @@ def test_install_and_config(tmp_path, capsys):
     assert "orrun-fx" in cfg["mcpServers"]
     skill_cli(["print"])
     assert capsys.readouterr().out == skill_md()
+
+
+def test_hermes_home_follows_hermes(monkeypatch, tmp_path):
+    from orrunfx.agent import cli
+
+    monkeypatch.setenv("HERMES_HOME", str(tmp_path / "hh"))
+    assert cli.targets()["hermes"] == tmp_path / "hh" / "skills"
+    monkeypatch.delenv("HERMES_HOME")
+    monkeypatch.setattr(cli, "_windows", lambda: True)
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path / "local"))
+    assert cli.targets()["hermes"] == tmp_path / "local" / "hermes" / "skills"
+
+
+def test_hermes_config_is_yaml_for_mcp_servers(capsys):
+    skill_cli(["mcp-config", "--hermes"])
+    out = capsys.readouterr().out
+    lines = out.splitlines()
+    assert lines[0] == "mcp_servers:" and lines[1] == "  orrun-fx:" and lines[2].startswith("    command: ")
+    assert "\\" not in lines[2] and "timeout: 600" in out

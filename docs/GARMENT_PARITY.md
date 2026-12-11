@@ -21,7 +21,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Darts | Shaping by taking in a wedge | **Add**: dart tool (cut wedge plus auto seam) | 2 |
 | Symmetric patterns and unfold | Edit one side, mirror the other | **Add**: linked symmetric panels | 2 |
 | Pattern trace and flatten | Draw on the 3D garment or avatar, get a flat pattern | **Covered** ("scan and photo to garment" is phase 4). **Add**: flatten a selected 3D area into a pattern (LSCM / ARAP flattening) | 3 |
-| Pattern Drafter, Pattern Archive (2025.1, 2026.0) | Parametric pattern blocks from measurements; library of patterns | **Add**: parametric pattern blocks (shirt, trousers, jacket, suit) driven by avatar measurements, as nodes | 3 |
+| Pattern Drafter, Pattern Archive (2025.1, 2026.0) | Parametric pattern blocks from measurements; library of patterns | **Built** in part: measurement-driven blocks for tops (shirt to robe, sleeves, necklines), skirts, capes and belts (`cloth/outfit.py`). **Add**: trousers, jackets with open fronts, hoods and collars, as nodes | 2 |
 | Offset internal lines, seam allowance | Parallel lines inside or outside a panel | **Add** with internal lines | 2 |
 | Grading and sizes | One pattern, many sizes | **Add**: grade rules as parameters on pattern nodes | 4 |
 | Preserve 3D shape when scaling in 2D (2026.0) | Resize a pattern and keep the draped look | **Better**: pattern parameters are live inputs, so changing one re-sews from the previous drape (checkpoints) instead of restarting | 2 to 3 |
@@ -41,7 +41,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 
 | MD feature | What it does | Orrun FX | Phase |
 | --- | --- | --- | --- |
-| Arrangement points and bounding volumes | Snap panels around the body before sewing | **Built** in part: `Panel.position / rotation / wrap_radius` roll panels around the body. **Add**: arrangement slots attached to the avatar's bones (front torso, back, sleeves, legs) | 2 |
+| Arrangement points and bounding volumes | Snap panels around the body before sewing | **Built** in part: `Panel.position / rotation / wrap_radius / cone_apex` roll panels onto cylinders or cones around the body, and outfits place every piece in layers, clear of the one under it. **Add**: arrangement slots attached to the avatar's bones (front torso, back, sleeves, legs) | 2 |
 | Sewing simulation | Seams pull panels together | **Built**: sewing phase with gravity and friction off, damping and steady seam closing. **Better**: deterministic, frame-accurate, scriptable | 2 |
 | Layers (inner / outer garment) | Layered clothing without fighting | **Add**: layer order per garment, with contact offset between layers | 2 |
 | Freeze, deactivate, solidify, strengthen | Lock parts in place, or stiffen them while setting up | **Add**: per-part simulation state (frozen, inactive, stiffened), keyframable | 2 |
@@ -57,7 +57,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Bending weft / warp / bias | Anisotropic bending | **Add** with grain direction | 2 |
 | Buckling ratio and buckling stiffness | Softer bending once fabric starts to fold, for fine wrinkles | **Add**: buckling model (reduced compression and bending past a threshold). Key for realistic small wrinkles | 2 |
 | Internal damping, density, friction, thickness | Motion and contact feel | **Built**: damping, areal density, friction, thickness per material | 2 |
-| Shrinkage weft / warp, keyframable (2025.2) | Shrink or grow fabric, often animated | **Add**: rest-shape scale per panel, keyframable | 2 |
+| Shrinkage weft / warp, keyframable (2025.2) | Shrink or grow fabric, often animated | **Built** per garment: `shrink_weft` / `shrink_warp`, applied while sewing on ZOZO (a belt cinches a tunic). **Add**: per panel and keyframed over the shot | 2 |
 | Pressure (inflation) | Puffer jackets, pillows | **Add**: pressure on closed garments (volume constraint) | 2 |
 | Physical Property Creator / measured fabrics | Fit parameters to fabric test data | **Better**: fit material parameters from standard drape and stretch tests with Warp autodiff (the `optimize_params` plan) | 3 |
 | Fabric-aware strain maps (2026.0) | Show stretch against the fabric's limits | **Add**: strain, stress and fit maps in the viewport | 2 (UI) |
@@ -118,10 +118,10 @@ MD has no way to turn words or a picture into a garment. We add one, approved by
 
 | Feature | What it does | Orrun FX | Phase |
 | --- | --- | --- | --- |
-| Text to outfit | "Kestrel's worn leather jacket with a high collar" becomes flat sewing patterns, seams and a fabric choice | **Add**: an outfit description is turned into a parametric pattern program (in the style of GarmentCode, MIT), then into our `Panel` / `Seam` / `Garment` objects and sewn by the existing sewing step. Runs through MCP, so Claude or the local Hermes agent can drive it | 2 |
-| Image to outfit | A concept painting or photo becomes patterns | **Add**: image-to-pattern models such as ChatGarment (Apache 2.0 code; model weights' licence to check) and AIpparel (licence to check), run locally on the 4090 | 2 |
-| Edit by conversation | "Make the sleeves longer, add a hood" | **Add**: edits change the pattern program's parameters, so the result stays clean and re-sewable | 2 |
-| Accessories and tools | Belts, buckles, holsters, pouches, a spell focus | **Add**: the description also names accessories; each comes from the hardware library or an imported model and is placed with the strap, hardware and attachment system (`attach`), with real masses from the material library | 2 |
+| Text to outfit | "Kestrel's worn leather jacket with a high collar" becomes flat sewing patterns, seams and a fabric choice | **Built** (first milestone): `dress` / `plan_outfit` turn a sentence into an outfit spec and the spec into measurement-driven sewing patterns (in the spirit of GarmentCode), sewn in layers onto a box mannequin, checked by the outfit gate. Reports what it could not use. **Add**: trousers, jackets, hoods, collars | 2 |
+| Image to outfit | A concept painting or photo becomes patterns | **Built** through agents: an agent that can see (Claude) writes the outfit spec from the picture. **Add**: image-to-pattern models such as ChatGarment (Apache 2.0 code; model weights' licence to check) and AIpparel (licence to check), run locally on the 4090 | 2 |
+| Edit by conversation | "Make the sleeves longer, add a hood" | **Built** in part: `plan_outfit` returns the spec, the agent edits it and calls `dress` again, which replaces the outfit with a clean re-sew. **Add**: hoods | 2 |
+| Accessories and tools | Belts, buckles, holsters, pouches, a spell focus | **Built** in part: belts with buckles, and pouches, sheaths (knife, tool) and canteens hung from the belt with real masses. **Add**: more items and imported models. The description also names accessories; each comes from the hardware library or an imported model and is placed with the strap, hardware and attachment system (`attach`), with real masses from the material library | 2 |
 | Outfit presets per character | Save a character's whole outfit | **Add**: outfit files (patterns, fabrics, accessories, attachments) that load onto any body | 2 |
 
 ## Top gaps to build next (in order)
@@ -133,7 +133,7 @@ MD has no way to turn words or a picture into a garment. We add one, approved by
 5. Garment layers, tacks, freeze and stiffen, plus keyframable cloth properties (shrinkage, pressure, pins).
 6. Cloth in the USD cache and viewport, strain and stress maps, and the 2D pattern window (UI thread).
 7. Quality presets (draft, production, hero) and self-collision on by default on GPU.
-8. Describe an outfit: text or image to sewing patterns, plus accessories placed through the attachment system.
+8. Describe an outfit, next steps: trousers, jackets with open fronts, hoods and collars, and a local image-to-pattern model (the first milestone is built: text and agent-written specs to sewn outfits).
 
 ## Sources
 
