@@ -65,7 +65,7 @@ Spread across the phases so each lands when the parts it needs exist.
 | Batch caching and render farm | Queue sim and render jobs, split frame ranges across machines on your network, run overnight, resume after a crash | Phase 3 |
 | AI-assisted look dev | Describe an effect in words; an agent builds the node setup, runs wedges, and you refine by hand | Phase 3, growing every phase |
 
-Further additions proposed:
+Also approved (proposed by Claude):
 
 | Feature | What it does | Lands |
 | --- | --- | --- |

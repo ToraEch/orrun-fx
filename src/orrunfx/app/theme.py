@@ -9,12 +9,13 @@ from __future__ import annotations
 
 TOKENS = {
     # neutral base: near-black with a slight cool tint, never pure black or white
-    "bg.app": "#111318",
+    "bg.app": "#08090c",
     "bg.panel": "#171a21",
     "bg.raised": "#1f232c",
     "bg.input": "#0d0f13",
     "bg.hover": "#272c37",
-    "border": "#2a2f3a",
+    "border": "#2c323e",
+    "border.strong": "#3a4150",
     "border.focus": "#ff8a3d",
     "text": "#e6e8ee",
     "text.dim": "#9aa1b2",
@@ -57,14 +58,19 @@ def stylesheet(t: dict = TOKENS) -> str:
     return f"""
 * {{ font-family: {t["font.ui"]}; font-size: {t["size.md"]}px; color: {t["text"]}; }}
 QMainWindow, QWidget#central {{ background: {t["bg.app"]}; }}
-QMainWindow::separator {{ background: {t["bg.app"]}; width: 4px; height: 4px; }}
+QMainWindow::separator {{ background: {t["bg.app"]}; width: 6px; height: 6px; }}
+QMainWindow::separator:hover {{ background: {t["accent.soft"]}; }}
 QDockWidget {{ titlebar-close-icon: none; }}
 QDockWidget::title {{
-    background: {t["bg.panel"]}; color: {t["text.dim"]}; padding: 6px 10px;
+    background: {t["bg.raised"]}; color: {t["text.dim"]}; padding: 7px 10px;
+    border: 1px solid {t["border"]}; border-top-left-radius: {t["radius"]}px; border-top-right-radius: {t["radius"]}px;
     font-size: {t["size.xs"]}px; font-weight: 600; letter-spacing: 1px; text-transform: uppercase;
     border-bottom: 1px solid {t["border"]};
 }}
-QDockWidget > QWidget, QFrame#panel {{ background: {t["bg.panel"]}; border: none; }}
+QDockWidget > QWidget {{ background: {t["bg.panel"]}; border: 1px solid {t["border"]}; border-top: none;
+    border-bottom-left-radius: {t["radius"]}px; border-bottom-right-radius: {t["radius"]}px; }}
+QFrame#panel {{ background: {t["bg.panel"]}; border: none; }}
+QFrame#viewportFrame {{ border: 1px solid {t["border.strong"]}; border-radius: {t["radius"]}px; background: {t["vp.bottom"]}; }}
 QTreeWidget, QListWidget {{
     background: {t["bg.panel"]}; border: none; outline: 0; padding: 4px;
 }}
@@ -103,8 +109,8 @@ QToolButton#ghost:hover {{ background: {t["bg.hover"]}; color: {t["text"]}; }}
 QToolButton#tab {{ background: transparent; border: none; border-radius: 0; color: {t["text.dim"]};
     padding: 8px 12px; border-bottom: 2px solid transparent; }}
 QToolButton#tab:checked {{ color: {t["text"]}; border-bottom: 2px solid {t["accent"]}; }}
-QFrame#header {{ background: {t["bg.panel"]}; border-bottom: 1px solid {t["border"]}; }}
-QFrame#timeline {{ background: {t["bg.panel"]}; border-top: 1px solid {t["border"]}; }}
+QFrame#header {{ background: {t["bg.panel"]}; border: 1px solid {t["border"]}; border-radius: {t["radius"]}px; }}
+QFrame#timeline {{ background: {t["bg.panel"]}; border: 1px solid {t["border"]}; border-radius: {t["radius"]}px; }}
 QFrame#palette {{ background: {t["bg.input"]}; border: 1px solid {t["border"]}; border-radius: {t["radius"]}px; }}
 QStatusBar {{ background: {t["bg.app"]}; color: {t["text.faint"]}; font-size: {t["size.xs"]}px; }}
 QStatusBar::item {{ border: none; }}
