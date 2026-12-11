@@ -13,12 +13,20 @@ The interface is a core feature, not a wrapper. The bar is a tool a film artist 
 
 ## Visual language
 
-- **Dark, neutral base.** Near-black greys with a slight cool tint so colour-critical work isn't skewed. No pure black or pure white.
-- **One accent colour** for selection and focus; semantic colours only for state (cooking, error, warning, cached).
+**Decision (Tora, December 2026): the look and window layout are based on Blender's open-source UI**, then adapted to orrun-fx as it grows. Blender is GPL-2.0-or-later, which is compatible with our GPL-3.0-or-later, so we reuse:
+
+- **Theme values** from Blender's default theme (`release/datafiles/userdef/userdef_default_theme.c`, commit `065ab41f`). Each token in `src/orrunfx/app/theme.py` names the theme field it comes from. We change a value only where it fails our WCAG contrast checks (secondary and hint text, the error red).
+- **Icons**: Blender's SVG icon set, unmodified, in `src/orrunfx/app/icons/blender/` with a README giving source, commit, copyright (Blender Authors) and licence. They are tinted at run time with theme colours.
+- **Layout**: Blender's Layout workspace, rebuilt in Qt (Blender draws its own UI, so no Blender UI code is used): a top bar with menus and workspace tabs; rounded areas split by thin dark gaps, each with its own header; the viewport with the timeline below; the outliner top-right (tabbed with our Activity log, Blender's Info editor); the properties editor bottom-right with vertical tabs and collapsible panels; a status bar with job progress.
+- **Widgets**: grey rounded buttons and number fields, blue (#4772b3) for selection, toggled state and the playhead, orange for the active object, aligned button rows, stacked X/Y/Z fields with right-aligned labels.
+
+**Not used:** the Blender name and logo (trademarks of the Blender Foundation). orrun-fx keeps its own name and wordmark and says it is not affiliated with the Blender Foundation (Help, About).
+
+Other rules still hold:
+
 - **Design tokens.** All colours, spacing, radii, font sizes and motion timings live in one token file used by every widget, so the whole app can be re-themed and stays consistent.
-- **Typography.** One clean UI sans-serif and one monospace for values and code, with a strict type scale. Numbers in parameter fields use tabular figures so they don't jitter while scrubbing.
-- **Motion.** Short, purposeful transitions (100 to 200 ms) for panel changes and node creation; never on data the artist is scrubbing.
-- **Icons.** One consistent original icon set drawn on a shared grid.
+- **Typography.** Inter (as Blender 4 uses) and one monospace for values and code, with a strict type scale.
+- **Motion.** Short, purposeful transitions (100 to 200 ms); never on data the artist is scrubbing.
 
 ## Main surfaces
 
@@ -119,6 +127,21 @@ Each UI milestone ends with a written review against Nielsen's ten usability heu
 | Aesthetic and minimalist design | The viewport dominates and panels are quiet. The empty space under the parameters is wasted | Fill it with per-object sections (materials, coupling) as they arrive |
 | Help users recover from errors | Errors show in the status bar and the Activity log | Add inline field errors |
 | Help and documentation | Tooltips on the timeline only | Tooltips on every control, and a link to the docs from each node |
+
+**Milestone 3: rich timeline and Blender-based look (December 2026)**
+
+| Heuristic | Finding | Action |
+| --- | --- | --- |
+| Visibility of system status | Per-solver cache lanes, cooking overlay, playback fps, job progress in the status bar | Keep |
+| Match with the real world | Layout and controls match Blender, which most artists already know | Keep |
+| User control and freedom | Undo covers markers and scene settings too; Ctrl+Space maximize is reversible | Keep |
+| Consistency and standards | One icon set, one selection colour, Blender's shortcuts where they exist (Space, Ctrl+Space, Shift+arrows, M) | Keep |
+| Error prevention | Start/end fields are clamped; impossible ranges are corrected | Keep |
+| Recognition over recall | Menus (File, Edit, Presets, Window, Help) list every command with its shortcut | Keep |
+| Flexibility and efficiency | Workspaces, palette, menus and shortcuts reach the same actions | Remappable hotkeys still to do |
+| Aesthetic and minimalist design | The viewport has no tool shelf yet because there are no tools (move, pin, cut) | Add Blender's left toolbar with the first tools |
+| Help users recover from errors | Refused edits leave the scene untouched | Inline field errors next |
+| Help and documentation | Tooltips on every control and menu item | Docs links from nodes later |
 
 **Milestone 2: workspaces, presets, palette, undo, cooking (December 2026)**
 
