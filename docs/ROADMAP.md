@@ -17,6 +17,11 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 - Optional: ZOZO contact solver for offline hero cloth; cloth-fit for garment retargeting.
 - **Hardware on garments:** import modeled pieces (buckles, clasps, rings, rivets, armour plates, zips) from FBX, OBJ, USD or glTF and attach them to cloth. Each piece carries physical properties (mass or density, stiffness, how it bends or stays rigid, friction, collision thickness). Rigid parts ride on the cloth through pinned attachments; flexible parts (leather straps, rubber) use rods or stiff VBD. Parts couple both ways: a heavy buckle drags the strap down, and the cloth wraps around it.
 - **Physical material library:** reusable presets that pair how a material behaves with how it looks (an OpenPBR / MaterialX shader): steel, brass, aluminium, leather, nylon webbing, rubber, cotton, silk and more. Drag a preset onto any part, tweak it, and save your own.
+- **Straps through buckles:** the attachment system is designed from the start for straps that thread through buckles, fold back, latch, and get adjusted on camera. It is built in stages:
+  1. Fixed attachments: a strap end pinned to a buckle or plate (phase 2).
+  2. Sliding attachments: a strap (as a rod) slides through a loop or buckle frame with friction, so it can be tightened or loosened by pulling (phase 2).
+  3. Switchable constraints: latches, snaps and pins that engage or release at a chosen frame or when parts touch, keyframable or triggered by a character's hand (stretch goal).
+  4. Interactive adjustment: a character tightens or unbuckles a strap in a shot, driven by animation contacts (stretch goal). Until then, animate the adjustment with a rig and let the sim handle the loose parts.
 
 **Gate:** the cryo pod hull breaks apart on impact while a pilot in a cryosuit with straps is thrown around inside; cloth collides with debris through the coupler.
 
