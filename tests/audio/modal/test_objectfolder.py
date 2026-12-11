@@ -98,3 +98,10 @@ def test_read_wav_refuses_other_widths():
         w.writeframes(b"\x80" * 10)
     with pytest.raises(ValueError):
         objectfolder.read_wav(buf.getvalue())
+
+
+def test_extract_stops_at_its_time_limit_and_keeps_what_it_read():
+    stream = archive([(6, "glass", [700.0, 1900.0]), (5, "wood", [400.0, 1100.0])])
+    ticks = iter(range(0, 10_000, 10))  # every look at the clock is 10 s later
+    rows = objectfolder.extract(stream, per_object=3, max_seconds=35, clock=lambda: next(ticks))
+    assert 0 < len({(r["object"], r["point"]) for r in rows}) < 6

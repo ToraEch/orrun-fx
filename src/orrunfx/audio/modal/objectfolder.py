@@ -23,6 +23,7 @@ import json
 import re
 import sys
 import tarfile
+import time
 import urllib.request
 import wave
 from collections import defaultdict
@@ -78,12 +79,21 @@ def rows_from_recording(obj: int, point: int, x: np.ndarray, rate: int) -> list[
             for p in reference.partials(x, rate, max_partials=10, window=0.2)]  # fmt: skip
 
 
-def extract(stream, per_object: int = 12, log=None) -> list[dict]:
-    """Rows from a (streamed) ObjectFolder Real audio archive, at most ``per_object`` points per object."""
+def extract(stream, per_object: int = 12, log=None, max_seconds: float = 0.0, clock=time.monotonic) -> list[dict]:
+    """Rows from a (streamed) ObjectFolder Real audio archive, at most ``per_object`` points per object.
+
+    With ``max_seconds`` the read stops after that long and returns what it has: the archives are tens of
+    gigabytes and a time-limited job should report a partial result, not none.
+    """
     rows: list[dict] = []
     taken: dict[int, int] = defaultdict(int)
+    start = clock()
     with tarfile.open(fileobj=stream, mode="r|*") as tar:
         for m in tar:
+            if max_seconds > 0 and clock() - start > max_seconds:
+                if log:
+                    log(f"stopping after {max_seconds:.0f} s with {len(rows)} partials")
+                break
             hit = _MIC.search(m.name)
             if not (m.isfile() and hit):
                 continue
@@ -95,9 +105,7 @@ def extract(stream, per_object: int = 12, log=None) -> list[dict]:
             new = rows_from_recording(obj, point, x, rate)
             rows += new
             if log:
-                log(
-                    f"object {obj} ({OBJECT_MATERIAL.get(obj, '?')}) point {point}: {len(new)} partials"
-                )
+                log(f"object {obj} ({OBJECT_MATERIAL.get(obj, '?')}) point {point}: {len(new)} partials")
     return rows
 
 
@@ -145,6 +153,7 @@ def main(argv: list[str] | None = None) -> int:
     e.add_argument("--out", required=True)
     e.add_argument("--per-object", type=int, default=12)
     e.add_argument("--url", default=None, help="archive URL (default: the dataset's)")
+    e.add_argument("--max-seconds", type=float, default=0.0, help="stop reading after this long and keep what was read")
     f = sub.add_parser("fit", help="fit damping per material from row files")
     f.add_argument("rows", nargs="+")
     f.add_argument(
@@ -154,7 +163,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "extract":
         url = a.url or f"{BASE}/audio/audio_data_{a.batch}.tar.gz"
         with urllib.request.urlopen(url, timeout=120) as resp:
-            rows = extract(resp, a.per_object, log=lambda s: print(s, flush=True))
+            rows = extract(resp, a.per_object, log=lambda s: print(s, flush=True), max_seconds=a.max_seconds)
         Path(a.out).write_text(json.dumps(rows), encoding="utf-8")
         print(f"{len(rows)} partials from batch {a.batch}")
         return 0

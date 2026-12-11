@@ -54,7 +54,7 @@ jobs:
         run: python -m pip install -e ".[dev]"
       # Streams the archive (tens of GB, mostly camera frames) and keeps only pitch/decay numbers.
       - name: Measure partials of the microphone recordings
-        run: python -m orrunfx.audio.modal.objectfolder extract --batch ${{ matrix.batch }} --out rows_${{ matrix.batch }}.json
+        run: python -m orrunfx.audio.modal.objectfolder extract --batch ${{ matrix.batch }} --out rows_${{ matrix.batch }}.json --max-seconds 4200
       - uses: actions/upload-artifact@v4
         with:
           name: rows-${{ matrix.batch }}
