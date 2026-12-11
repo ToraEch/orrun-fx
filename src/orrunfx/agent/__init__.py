@@ -37,6 +37,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
                   "acoustics_box", "acoustics_add_box", "acoustics_place", "acoustics_remove",
                   "acoustics_set_material", "acoustics_materials", "acoustics_estimate", "acoustics_bake",
                   "acoustics_convolve"),
+    "foley": ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan"),
 }  # fmt: skip
 
 

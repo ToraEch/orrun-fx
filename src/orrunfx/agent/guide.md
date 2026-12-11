@@ -145,6 +145,10 @@ acoustics_estimate()
 
 Baking needs Steam Audio (Apache 2.0, downloaded once by `acoustics_fetch_steam_audio`). Ray tracing is stochastic, so tails differ slightly run to run; reverb times agree with the Eyring estimate within about 25 % in closed rooms (very live rooms come out shorter).
 
+### Foley from sim events
+
+`foley_spot` turns a shot's sound events (hits, scrapes, splashes from the events export) into a cue sheet; `foley_render` makes every sound with Stable Audio 3 Small SFX (or a folder of recordings with `generator="library"`), places each on its exact sample and writes stems, a mix and `foley.otio` for DaVinci Resolve. Pass `room_ir` (a WAV from `acoustics_bake`) to put the foley in the set. `foley_build_dataset` and `foley_train_plan` prepare the foley LoRA; source folders need a licence.json allowing commercial use and AI training.
+
 ## Good practice
 
 - Keep objects inside the tank and above its floor at frame 0; overlapping starts explode.

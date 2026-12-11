@@ -1,6 +1,6 @@
 # Film audio tools
 
-`orrunfx.audio` holds the film's audio tools. This page covers **set acoustics**: how a set sounds, baked from the same Blender scene the shot is rendered from. Foley from sim events and the creature voice kit come next (see the roadmap); the physical sound engine lives in `orrunfx.audio.modal`.
+`orrunfx.audio` holds the film's audio tools: **set acoustics** (how a set sounds, baked from the same Blender scene the shot is rendered from) and **foley from sim events** (below). The creature voice kit comes next (see the roadmap); the physical sound engine lives in `orrunfx.audio.modal`. Everything here is free software or free-to-use models; the editor hand-off targets DaVinci Resolve's free edition.
 
 ## Set acoustics in one minute
 
@@ -65,3 +65,29 @@ An 8 x 6 x 3 m room bakes in about 0.2 s per listener on 4 CPU cores (16k rays, 
 ## Licences
 
 Steam Audio is Apache 2.0 (its Intel IPP part is under the Intel Simplified Software License, use and redistribution allowed). It is downloaded at setup, not stored in this repository, with its SHA-256 pinned in `steam.py`.
+
+# Foley from sim events
+
+Every hit, scrape, roll, splash and tear the simulation makes is a sound event (`orrunfx.audio.events`). Foley turns those into sound that lands on the exact sample of the contact.
+
+```
+orrunfx-audio foley-spot sh010_events.json                          # the cue sheet: what will sound, when, how loud
+orrunfx-audio foley-render sh010_events.json sh010_foley/           # Stable Audio 3 Small SFX makes each sound
+orrunfx-audio foley-render sh010_events.json sh010_foley/ --room-ir sh010_irs/Speaker__Camera.stereo.wav
+```
+
+MCP group `foley`: `foley_spot`, `foley_render`, `foley_build_dataset`, `foley_train_plan`.
+
+**Spotting** (`foley/spotting.py`) reads events as JSON, JSON lines or CSV (`time`, `kind`, `materials`, `objects`, `impulse`, speeds, `duration`). Inaudible contacts (impulse under 0.005 N*s) are dropped, bounces of the same pair within 30 ms merge into one cue, continuous contacts (scrape, slide, roll, cloth) become one cue of their real length, and at most 40 cues sound per second (loudest win). Each cue gets a prompt in a fixed vocabulary built from the physical presets (`hard, metal impact on stone, close perspective, dry studio foley, single sound`), a level from the impulse (20 dB per decade, a 2 N*s hit is 0 dB), and a seed from its time and prompt, so a re-render gives the same sounds.
+
+**Placement does not trust the model.** Each generated clip's onset is detected and put on `round(time x 48000)`, so a hit is on its frame whatever the generator does (tests check within 3 samples). Continuous cues are cut or looped with crossfades to their exact length.
+
+**Generators**: `sa3` is Stable Audio 3 Small SFX (Stability AI Community Licence: free for commercial use under US$1M annual revenue; its training data is licensed), optionally with a foley LoRA (`--lora`). `library` picks the best-matching recording from a folder of one-shots by caption words: no AI, for temp tracks and tests.
+
+**Output** in the folder: `stem_<group>.wav` per sound group (metal+stone, glass+stone, fabric, water ...), `foley_mix.wav`, `cues.json` (cue sheet with timecode), `clips/`, and `foley.otio`, an OpenTimelineIO timeline for **DaVinci Resolve (free)**: File > Import > Timeline. Every cue is its own clip on its group's track (overlapping cues spill onto `... 2` tracks), every cue is a marker, and the stems come along on disabled tracks. Editors snap clips to frames, so each clip file starts on the frame at or before its hit with silence up to the hit: snapped, it is still sample exact. Any other editor or DAW (Ardour, Audacity) can simply take the stems, which all start at 0.
+
+## Training the foley LoRA
+
+`foley-dataset` slices recordings into one-shots at their onsets, captions them in the same vocabulary (from a sidecar `.txt` or the file name; UCS names work), resamples to 44.1 kHz and writes Stable Audio 3's `clip.wav` + `clip.txt` pairs with a `manifest.json` of where every clip came from. **Every source folder needs a `licence.json`** with `commercial` and `ai_training` both true, or it is refused: most commercial sound libraries forbid AI training. Good sources: your own foley sessions, CC0 recordings, and sounds made by the physical sound engine.
+
+`foley-train-plan` prints the `scripts/train_lora.py` command (Small SFX base, DoRA rank 16, 2000 steps, 3 s clips, `seconds_total` excluded so a small dataset does not hijack the length conditioner) with a time and cost estimate. Small SFX trains in about 2.5 GB of VRAM, so the local 4090 does it in minutes; a 4090 pod costs well under US$1.

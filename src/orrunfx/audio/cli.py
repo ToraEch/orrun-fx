@@ -7,6 +7,10 @@
     orrunfx-audio bake set.npz out/ [--sources actor] [--listeners Camera] [--formats mono,stereo] [--rays 16384]
     orrunfx-audio place dry_line.wav out/actor__Camera.stereo.wav placed.wav [--normalise]
     orrunfx-audio materials
+    orrunfx-audio foley-spot events.json [--fps 24]
+    orrunfx-audio foley-render events.json out/ [--generator sa3|library] [--library dir] [--lora foley.safetensors]
+    orrunfx-audio foley-dataset ours/ licensed/ --out ds/
+    orrunfx-audio foley-train-plan ds/ lora_out/ [--steps 2000]
 """
 
 from __future__ import annotations
@@ -52,6 +56,27 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--dry-mix", type=float, default=0.0)
     pl.add_argument("--normalise", action="store_true")
     sub.add_parser("materials", help="list acoustic materials")
+    fs = sub.add_parser("foley-spot", help="cue sheet from sim sound events")
+    fs.add_argument("events")
+    fs.add_argument("--fps", type=float, default=24.0)
+    fr = sub.add_parser("foley-render", help="generate, place and write foley stems + a Resolve timeline")
+    fr.add_argument("events")
+    fr.add_argument("out_dir")
+    fr.add_argument("--generator", default="sa3", choices=["sa3", "library"])
+    fr.add_argument("--library")
+    fr.add_argument("--lora", action="append")
+    fr.add_argument("--length", type=float)
+    fr.add_argument("--fps", type=float, default=24.0)
+    fr.add_argument("--room-ir")
+    fd = sub.add_parser("foley-dataset", help="build a LoRA dataset from licensed recordings")
+    fd.add_argument("sources", nargs="+")
+    fd.add_argument("--out", required=True)
+    fd.add_argument("--max-len", type=float, default=3.0)
+    ft = sub.add_parser("foley-train-plan", help="the LoRA training command and estimate")
+    ft.add_argument("data_dir")
+    ft.add_argument("save_dir")
+    ft.add_argument("--steps", type=int, default=2000)
+    ft.add_argument("--rank", type=int, default=16)
     a = p.parse_args(argv)
 
     from .acoustics.geometry import SceneError
@@ -77,6 +102,20 @@ def _run(a):
         return pipeline.export_blend(a.blend, a.out, a.frame)
     if a.cmd == "materials":
         return materials.library()
+    if a.cmd.startswith("foley"):
+        from ..core.commands import CommandError, Engine
+
+        e = Engine()
+        try:
+            if a.cmd == "foley-spot":
+                return e.foley_spot(a.events, fps=a.fps)
+            if a.cmd == "foley-render":
+                return e.foley_render(a.events, a.out_dir, a.generator, a.library, a.lora, a.length, a.fps, a.room_ir)
+            if a.cmd == "foley-dataset":
+                return e.foley_build_dataset(a.sources, a.out, a.max_len)
+            return e.foley_train_plan(a.data_dir, a.save_dir, a.steps, a.rank)
+        except CommandError as err:
+            raise ValueError(str(err)) from None
     if a.cmd == "place":
         return pipeline.place(a.dry, a.ir, a.out, a.wet, a.dry_mix, a.normalise)
     scene = AcousticScene.load(a.scene)

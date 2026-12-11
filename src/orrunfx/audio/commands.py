@@ -21,10 +21,14 @@ def _guard(fn):
         from ..core.commands import CommandError
         from .acoustics.geometry import SceneError
         from .acoustics.steam import SteamAudioError
+        from .foley.dataset import DatasetError
+        from .foley.render import RenderError
+        from .foley.spotting import SpottingError
 
         try:
             return fn(self, *a, **kw)
-        except (SceneError, SteamAudioError, KeyError, FileNotFoundError) as e:
+        except (SceneError, SteamAudioError, SpottingError, RenderError, DatasetError, KeyError,
+                FileNotFoundError) as e:
             raise CommandError(str(e).strip("'\"")) from None
 
     return wrapper
@@ -172,9 +176,70 @@ class AudioCommands:
                 raise FileNotFoundError(f"no such file: {p}")
         return place(dry, ir, out, wet, dry_mix, normalise)
 
+    # -- foley ------------------------------------------------------------------------------------------------
+    @_guard
+    def foley_spot(self, events: str, fps: float = 24.0, min_impulse: float = 0.005, merge_window: float = 0.03,
+                   tracks: str = "family") -> dict:
+        """Read sim sound events (JSON or CSV from the events export) and return the foley cue sheet: one cue per
+        audible hit or continuous contact, with timecode, track, prompt and level."""
+        from .foley.spotting import SpotSettings, cue_sheet, load_events, spot
+
+        cues = spot(load_events(events), SpotSettings(min_impulse=min_impulse, merge_window=merge_window,
+                                                      tracks=tracks))
+        return {"cues": cue_sheet(cues, fps), "count": len(cues), "tracks": sorted({c.track for c in cues})}
+
+    @_guard
+    def foley_render(self, events: str, out_dir: str, generator: str = "sa3", library: str | None = None,
+                     lora: list[str] | None = None, length: float | None = None, fps: float = 24.0,
+                     room_ir: str | None = None) -> dict:
+        """Make the foley for a shot: spot the events, generate each sound (generator "sa3" = Stable Audio 3 Small
+        SFX with optional LoRA files, or "library" = best match from a folder of recordings), place every sound
+        on its exact sample, and write stems, a mix, cues.json and foley.otio (import into DaVinci Resolve). room_ir: a baked
+        IR WAV from acoustics_bake to put the foley in the set."""
+        from .foley.render import LibraryGenerator, StableAudioGenerator, render, write_outputs
+        from .foley.spotting import SpotSettings, load_events, spot
+
+        if generator == "library":
+            if not library:
+                raise FileNotFoundError("generator library needs library= a folder of .wav one-shots")
+            gen = LibraryGenerator(library)
+        elif generator == "sa3":
+            gen = StableAudioGenerator(lora=lora)
+        else:
+            raise KeyError('generator must be "sa3" or "library"')
+        cues = spot(load_events(events), SpotSettings())
+        out = Path(out_dir)
+        res = render(cues, gen, length, clip_dir=out / "clips", cache_dir=out / ".cache")
+        if room_ir:
+            from .acoustics.bake import convolve
+            from .acoustics.pipeline import read_wav
+
+            ir, sr = read_wav(room_ir)
+            if sr != res.sample_rate:
+                raise FileNotFoundError(f"room_ir is {sr} Hz; foley is {res.sample_rate} Hz")
+            n = next(iter(res.stems.values())).shape[1] if res.stems else 0
+            res.stems = {k: convolve(v, ir if ir.shape[0] == 2 else ir[:1])[:, :n] for k, v in res.stems.items()}
+        return write_outputs(res, cues, out, fps, gen.name)
+
+    @_guard
+    def foley_build_dataset(self, sources: list[str], out_dir: str, max_len: float = 3.0) -> dict:
+        """Slice and caption recordings into a Stable Audio 3 LoRA dataset. Every source folder needs a licence.json
+        allowing commercial use and AI training; others are refused and listed."""
+        from .foley.dataset import build
+
+        return build(sources, out_dir, max_len=max_len)
+
+    @_guard
+    def foley_train_plan(self, data_dir: str, save_dir: str, steps: int = 2000, rank: int = 16) -> dict:
+        """The LoRA training command for Stable Audio 3 Small SFX on a foley dataset, with time and cost estimates."""
+        from .foley.train import LoraSettings, plan
+
+        return plan(data_dir, save_dir, LoraSettings(steps=steps, rank=rank))
+
 
 ACOUSTICS_COMMANDS = (
     "acoustics_status", "acoustics_fetch_steam_audio", "acoustics_load", "acoustics_export_blend", "acoustics_box",
     "acoustics_add_box", "acoustics_place", "acoustics_remove", "acoustics_set_material", "acoustics_materials",
     "acoustics_estimate", "acoustics_bake", "acoustics_convolve",
 )  # fmt: skip
+FOLEY_COMMANDS = ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan")
