@@ -100,10 +100,11 @@ def k_density(
     for k in range(5):
         if wd[k] < h:
             s += table(wall_w, wd[k], h)
-            # edges where two walls meet: the ghost region behind both walls
+            # where two walls meet, both half-space ghost layers cover the quarter-space
+            # behind the edge, so it was counted twice: remove it once (inclusion-exclusion)
             for l in range(k + 1, 5):
                 if wd[l] < h and (k / 2 != l / 2 or l == 4):
-                    s += table2(edge_w, wd[k], wd[l], h)
+                    s -= table2(edge_w, wd[k], wd[l], h)
     q = wp.hash_grid_query(grid, xi, h)
     for j in q:
         d = xi - x[j]
@@ -132,8 +133,8 @@ def k_forces(
             acc += pw * table(wall_g, wd[k], h) * wall_normal(k)
             for l in range(k + 1, 5):
                 if wd[l] < h and (k / 2 != l / 2 or l == 4):
-                    acc += pw * table2(edge_g, wd[k], wd[l], h) * wall_normal(k)
-                    acc += pw * table2(edge_g, wd[l], wd[k], h) * wall_normal(l)
+                    acc -= pw * table2(edge_g, wd[k], wd[l], h) * wall_normal(k)
+                    acc -= pw * table2(edge_g, wd[l], wd[k], h) * wall_normal(l)
     q = wp.hash_grid_query(grid, xi, h)
     for j in q:
         if j != i:

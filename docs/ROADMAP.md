@@ -43,6 +43,16 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 
 **Gate:** the full Orrun crash shot: impact, fire, smoke, storm and lightning, rendered in Cycles.
 
+## Windows app track (runs alongside every phase)
+
+orrun-fx installs and runs like any Windows program: an installer, a Start menu entry, a desktop icon, double-click to open `.orrun` scene files. Users never see Python.
+
+- **Bundling:** the app ships with its own embedded Python, Warp, Newton and Qt, built into a native `orrunfx.exe` (Nuitka, with PyInstaller as the fallback). No separate Python install needed.
+- **Installer:** a signed Windows installer (Inno Setup first, MSIX later) that adds Start menu and desktop shortcuts, the `.orrun` file association and an uninstaller.
+- **GPU:** uses the NVIDIA driver already on the PC; no CUDA toolkit install needed. A clear message if no RTX card is found, then CPU mode.
+- **Updates:** versioned releases on GitHub with an in-app "new version available" check.
+- **From phase 1:** every merged PR builds an installer in CI, so the app is always installable and packaging problems surface early, not at the end.
+
 ## UI track (runs alongside every phase)
 
 The standalone Qt 6 app grows with the engine, and each gate is run from the app, not only from scripts.
