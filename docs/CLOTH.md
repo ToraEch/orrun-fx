@@ -42,7 +42,7 @@ separate process held between frames; Orrun FX advances it one frame at a time a
 | Shrinkage and gathering | `Garment.shrink_weft / shrink_warp`, `Attachment.gather` | A garment's rest shape shrinks across (weft) or along (warp) during sewing, as Marvelous Designer's shrinkage: a belt cut loose enough to start clear of the layers under it cinches them. A gathered pin pulls a waistband or drawstring in towards its collider while sewing. ZOZO does both while sewing; VBD starts the garment already shrunk and ignores gathering. |
 | Describe an outfit | `orrunfx/cloth/outfit.py`, `describe.py`, `dress` and `plan_outfit` commands | See below. |
 | Straps | `Strap` | A strip of sheet material between two points; `across` sets which way its width faces. |
-| Hardware | `Hardware` | Rigid pieces (box-shaped for now) with density from their material; solved in the same implicit solve as the cloth, so a heavy buckle drags its strap and the strap holds it, with no lag. |
+| Hardware | `Hardware` | Rigid pieces with density from their material; solved in the same implicit solve as the cloth, so a heavy buckle drags its strap and the strap holds it, with no lag. `shape` "box" (solid) or "frame" (a buckle frame a strap passes through: a rectangular ring `bar` wide, opening along local z, `slots` 1 or 2 as on a slide). `fixed` holds a piece where it is (riveted to something solid). |
 | Attachments | `Attachment`, `attach` command | Pin a strap end or a garment edge (or one point of it) to the world, a hardware piece, or a collider. `length` pins a patch (riveted or stitched, holds bending) instead of one row (a hinge, like a strap looped over a buckle bar). Hard or with a stiffness. |
 | Animated colliders | `AnimatedBox`, `solvers/animated.py` | Keyframed boxes (position, rotation) standing in for characters and props until animated meshes and mocap land. Driven by the clock, they push every solver coupled to them. |
 | Coupling | `solvers/cloth_vbd.py` | Colliders of other solvers are mirrored as kinematic bodies that keep moving between sync points. Contact forces the cloth puts on them are averaged over the sync interval and sent back (lagged two-way), so cloth weighs on a rigid crate. A body coupled to several solvers gets the sum of their reactions. |
@@ -133,6 +133,27 @@ Last CPU runs (resolution 0.04 m):
 | Brass buckle strap tension (weight 1.33 N) | about 10 N (under-converged) | 1.52 N (buckle plus strap) |
 | Pins | within 0.06 mm | exact |
 
+## Straps through buckles
+
+A buckle frame is `Hardware(shape="frame")`: a rectangular ring in its local xy plane, `bar` wide, with the strap's way
+through along local z (`slots=2` adds a centre bar, as on a slide). A strap goes through it by being laid through
+it: `Strap.path` lists points the strap passes on its way from `start` to `end`, so it can start threaded and
+folded back. A laid strap is not stretched (each row sits at its arc length along the path) and rests straight and
+flat, so it bends back towards straight as it would. On ZOZO the strap then slides through the frame by contact
+with the frame's friction; nothing else holds it, so it can be pulled through, tightened or let out.
+
+```python
+Hardware("buckle", (0, 0, 1.0), (0.022, 0.01, 0.003), material="steel", shape="frame", bar=0.005, fixed=True)
+Strap("strap", (0, -0.02, 1.0), (0, 0, 1.15), width=0.025, across=(1, 0, 0),
+      path=((0, -0.05, 0.95), (0, -0.05, 0.80), (0, 0.05, 0.80), (0, 0.05, 0.95), (0, 0, 0.985), (0, 0, 1.03)))
+```
+
+That strap is stitched beside the buckle, loops down round a post, and comes back up through the slot; a hand pulls
+the tail 16 cm and the loop cinches up snug under the post (`tests/cloth/test_buckles.py`). A strap pulled through a
+fixed buckle carries the pull to a weight on its other end, straight or from the side, and stays in the slot.
+Rules: the strap must not start touching the frame or a box it is tied to (ZOZO refuses a scene that starts
+intersecting), and the slot must be wider than the strap and taller than its thickness.
+
 ## Known limits (next milestones)
 
 1. **Stiff leather in VBD.** At 48 substeps and 10 iterations VBD does not fully converge on stiff, light strips: a
@@ -143,12 +164,13 @@ Last CPU runs (resolution 0.04 m):
    leather strap keeps whipping around after the body stops instead of settling, so the gate only asks the heavy
    brass buckle to settle below its root. **Fixed by the `zozo` backend**, which holds the real stiffness.
 2. **Box colliders only.** Characters are boxes; animated meshes with SDFs, FBX/USD/Alembic/BVH import come next.
-3. **Hardware is box-shaped.** Mesh import (FBX, OBJ, USD, glTF) with convex decomposition comes next.
+3. **Hardware is boxes and buckle frames.** Mesh import (FBX, OBJ, USD, glTF) with convex decomposition comes next.
 4. **Seams are springs.** After sewing they stay as stiff springs rather than being welded into one mesh; welding and
    seam-line bending (seam allowance stiffness) come with the pattern editor.
 5. **No cloth self-contact by default in VBD** (`self_contact=True` turns it on; it is slower on CPU). ZOZO always
    has full contact, including cloth on cloth.
-6. **Strap through buckle** (sliding attachments) is roadmap stage 2 and not started.
+6. **Straps through buckles** slide by contact on ZOZO (see below). VBD builds frames but its strap contact is too
+   loose to thread reliably. Latches (a prong through a hole) and on-camera adjustment are the next stages.
 7. Cloth is not yet written to the USD cache or drawn in the viewport (UI thread).
 8. **Outfits:** tops (with a stand collar or a hood), skirts, trousers, capes and belts with box-shaped items; one of
    each per outfit; no jackets with open fronts, cuffs, pockets or pleats yet; no hood on a cape yet. Seams where
@@ -156,7 +178,7 @@ Last CPU runs (resolution 0.04 m):
    shoulder seam to about 2.5 cm at 3 to 4 cm resolution (fabric elsewhere closes to a few mm). Trousers close to
    about 1 cm in cotton, denim and canvas (ZOZO's stitches get stronger with the fabric's stiffness, see
    `cloth_zozo.stitch_stiffness`: with the default stitch, canvas crotch seams stayed 3.5 cm open). The belt's leather takes its load at the buckle ties (local
-   stretch up to about 10 %) until straps slide through buckles; images go through an agent that writes the spec
+   stretch up to about 10 %) until outfit belts are threaded through their buckles (frames are built; the belt builder does not use them yet); images go through an agent that writes the spec
    (no local image-to-pattern model yet).
 9. **ZOZO limits for now:** one material per garment (the first panel's), colliders must be keyframed (no two-way
    coupling with simulated rigid bodies), and one ZOZO simulation per machine at a time.

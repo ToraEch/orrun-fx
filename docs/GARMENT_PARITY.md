@@ -75,7 +75,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Lacing tool (2026.0) | Laces through eyelets | **Covered**: rods through eyelets use the sliding attachments in the roadmap (straps through buckles, stage 2) | 2 |
 | Pattern to trim, register accessories (2025.2, 2026.0) | Turn a piece into a rigid accessory | **Built** in part: `Hardware`. **Add**: mesh import (FBX, OBJ, USD, glTF) with convex decomposition | 2 |
 | GPU trim simulation (2026.0) | Fast rigid trims | **Better**: hardware is solved together with the cloth on GPU and couples to every other solver | 2 |
-| Straps through buckles, latches | (MD has no equivalent) | **Better**: staged plan in the roadmap: pin (built), slide, switchable latches, on-camera adjustment | 2+ |
+| Straps through buckles, latches | (MD has no equivalent) | **Better**: staged plan in the roadmap: pin (built), slide (built: buckle frames, straps threaded through a path, a pulled tail cinches a loop), switchable latches, on-camera adjustment | 2+ |
 
 ## 6. Avatars and characters
 
@@ -96,7 +96,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Animation recording and caching | Sim over a shot | **Built**: frame stepping, USD caches (cloth export to add). **Covered**: checkpoints, wedging | 2 |
 | Sculpt and steam / press tools (2025.0, 2026.0) | Hand-shape the drape, iron creases | **Add**: viewport cloth brushes (grab, smooth, press), which write rest-angle changes for creases | 3 |
 | 3D pen, 3D pencil (2025.1, 2026.0) | Draw lines on the garment | **Add** with viewport tools | 3 |
-| Stiff materials (leather, webbing) | (MD struggles; Blender won Tora's strap tests) | **Better**, built: the ZOZO backend holds leather at its real bending stiffness (matches the elastica at 1x to 100x); next, straps that slide through buckles | 2 |
+| Stiff materials (leather, webbing) | (MD struggles; Blender won Tora's strap tests) | **Better**, built: the ZOZO backend holds leather at its real bending stiffness (matches the elastica at 1x to 100x); and straps slide through buckle frames | 2 |
 | Collision robustness | MD can let layers pass through under fast motion | **Built**: the ZOZO contact solver (st-tech `ppf-contact-solver`, Apache 2.0, CUDA) is a core cloth backend (`cloth_backend="zozo"`, the default where installed): intersection-free contact for hero garments, layers and stiff straps. VBD stays the fast interactive backend | 2 |
 
 ## 8. Output
@@ -126,7 +126,7 @@ MD has no way to turn words or a picture into a garment. We add one, approved by
 
 ## Top gaps to build next (in order)
 
-1. Straps that slide through buckles and loops, on the ZOZO backend (stiff leather itself is done), plus per-panel materials in ZOZO.
+1. Per-panel materials in ZOZO, and outfit belts threaded through their buckle frames (straps already slide through buckles on ZOZO).
 2. Mesh colliders and animated characters (FBX / USD / Alembic), plus mesh hardware import.
 3. Anisotropic fabric (weft, warp, shear, bias) with grain direction, plus buckling for fine wrinkles.
 4. Curved outlines, internal lines (folds, darts, pleats), seam types and welding.

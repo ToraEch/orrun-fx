@@ -44,7 +44,8 @@ import weakref
 import numpy as np
 
 from ..cloth import materials as mats
-from ..cloth.pattern import build_garment, euler_matrix, place, strip_mesh
+from ..cloth.hardware import volume as hardware_volume
+from ..cloth.pattern import build_garment, euler_matrix, lay_strap, place, strap_length, strip_mesh
 from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Scene, Strap
 
 BEND_SCALE = 1.2e5  # ZOZO "bend" per (N m of rigidity / kg m^-2 of areal density)
@@ -104,6 +105,62 @@ def box_mesh(half_extents) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Vertices, outward surface triangles and tetrahedra of a box centred at the origin."""
     v = _BOX_CORNERS * np.asarray(half_extents, float)
     return v, _BOX_FACES.copy(), _BOX_TETS.copy()
+
+
+def frame_mesh(half_extents, bar: float, slots: int = 1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vertices, outward surface triangles and tetrahedra of a buckle frame centred at the origin.
+
+    The frame is a rectangular ring in the xy plane, ``bar`` wide, as deep as ``2 * half_extents[2]``
+    along z, the way a strap passes through it. With two slots a centre bar runs along x between them
+    (a slide or tri-glide). Built from boxes on one grid, split the same way, so neighbours share faces.
+    """
+    hx, hy, hz = map(float, half_extents)
+    if slots not in (1, 2):
+        raise ValueError("a buckle frame has one or two slots")
+    if not (0 < bar < hx and (2 if slots == 1 else 3) * bar < 2 * hy):
+        raise ValueError("buckle frame: the bars leave no opening")
+    xs = [-hx, -hx + bar, hx - bar, hx]
+    ys = [-hy, -hy + bar, hy - bar, hy] if slots == 1 else [-hy, -hy + bar, -bar / 2, bar / 2, hy - bar, hy]
+    zs = [-hz, hz]
+    open_rows = {1} if slots == 1 else {1, 3}  # cells inside the frame, in the middle column
+    index: dict[tuple[int, int, int], int] = {}
+    verts: list[tuple[float, float, float]] = []
+    tets = []
+    for i in range(len(xs) - 1):
+        for j in range(len(ys) - 1):
+            if i == 1 and j in open_rows:
+                continue
+            ids = []
+            for c in _BOX_CORNERS.astype(int):  # corner order 4x + 2y + z, as in _BOX_TETS
+                key = (i + (c[0] > 0), j + (c[1] > 0), int(c[2] > 0))
+                if key not in index:
+                    index[key] = len(verts)
+                    verts.append((xs[key[0]], ys[key[1]], zs[key[2]]))
+                ids.append(index[key])
+            tets += [[ids[k] for k in t] for t in _BOX_TETS]
+    v, t = np.array(verts), np.array(tets)
+    count: dict[tuple, list] = {}
+    for tet in t:
+        for k in range(4):
+            face = [tet[m] for m in range(4) if m != k]
+            count.setdefault(tuple(sorted(face)), []).append((face, tet[k]))
+    faces = []
+    for entries in count.values():
+        if len(entries) != 1:
+            continue
+        (a, b, c), opp = entries[0]
+        n = np.cross(v[b] - v[a], v[c] - v[a])
+        faces.append([a, b, c] if np.dot(n, v[opp] - v[a]) < 0 else [a, c, b])
+    return v, np.array(faces), t
+
+
+def hardware_mesh(h: Hardware) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    from ..cloth.hardware import check
+
+    check(h)
+    if h.shape == "frame":
+        return frame_mesh(h.half_extents, h.bar, h.slots)
+    return box_mesh(h.half_extents)
 
 
 def _quat_to_matrix(q) -> np.ndarray:
@@ -237,7 +294,7 @@ class ZozoClothSolver:
             n_total += len(local)
 
         for h in self.hardware:
-            v, f, t = box_mesh(h.half_extents)
+            v, f, t = hardware_mesh(h)
             app.asset.add.tet(h.name, v, f, t)
             m = mats.rigid(h.material)
             o = zs.add(h.name)
@@ -249,8 +306,10 @@ class ZozoClothSolver:
             o.mat4x4(mat)
             if any(h.velocity):
                 o.velocity(*h.velocity)
+            if h.fixed:
+                o.pin()  # held where it is, like a buckle riveted to something solid
             self._zobj[h.name] = o
-            self.objects[h.name] = {"kind": "hardware", "start": n_total, "count": len(v), "local": v}
+            self.objects[h.name] = {"kind": "hardware", "start": n_total, "count": len(v), "local": v, "fixed": h.fixed}
             self.order.append((h.name, len(v)))
             n_total += len(v)
 
@@ -329,7 +388,7 @@ class ZozoClothSolver:
     def _locate(self, raw: np.ndarray) -> None:
         """Map ZOZO's output vertex order to ours: it may reorder objects and the vertices inside them.
 
-        A collider that never moves is built as a static mesh and is not in the output at all;
+        A collider that never moves, and fixed hardware, are built as static and are not in the output at all;
         its vertices are appended after the output, at their fixed positions.
         """
         from scipy.spatial import cKDTree
@@ -338,7 +397,9 @@ class ZozoClothSolver:
         for name, _ in self.order:
             x = np.asarray(self._zobj[name].vertex(True), float)
             parts.append(x)
-            is_static = self.objects[name]["kind"] == "collider" and len(self._key_times(self.colliders[name])) < 2
+            o = self.objects[name]
+            # ZOZO also drops fully pinned hardware that never moves from its output
+            is_static = (o["kind"] == "collider" and len(self._key_times(self.colliders[name])) < 2) or o.get("fixed", False)
             static.append(np.full(len(x), is_static))
         mine = np.concatenate(parts)
         static = np.concatenate(static)
@@ -471,22 +532,15 @@ class ZozoClothSolver:
         return len(gm.positions)
 
     def _add_strap(self, app, zs, s: Strap, start: int) -> int:
-        m = strip_mesh(s.width, float(np.linalg.norm(np.subtract(s.end, s.start))), s.resolution)
-        start_p, end_p = np.array(s.start, float), np.array(s.end, float)
-        d = (end_p - start_p) / np.linalg.norm(end_p - start_p)
-        if s.across is not None:
-            across = np.array(s.across, float)
-            across = across - d * np.dot(across, d)
-        else:
-            across = np.cross(d, (0.0, 0.0, 1.0))
-            if np.linalg.norm(across) < 1e-6:
-                across = np.cross(d, (0.0, 1.0, 0.0))
-        across /= np.linalg.norm(across)
-        pos = start_p + np.outer(m.uv[:, 0], across) + np.outer(m.uv[:, 1], d)
+        m = strip_mesh(s.width, strap_length(s), s.resolution)
+        pos = lay_strap(s, m.uv)
         app.asset.add.tri(s.name, pos, m.triangles)
         o = zs.add(s.name)
         mat = mats.sheet(s.material)
         self._sheet_params(o, mat, s.resolution)
+        if s.path:
+            # laid along a path it is bent but not stretched: it rests straight and flat
+            o.set_bend_rest_vert(np.column_stack([m.uv, np.zeros(len(m.uv))]))
         edges = {"start": m.edges[0], "end": m.edges[2], "right": m.edges[1], "left": m.edges[3]}
         self.objects[s.name] = {
             "kind": "strap", "start": start, "count": len(pos), "triangles": m.triangles, "flat": pos,
@@ -681,7 +735,7 @@ class ZozoClothSolver:
 
     def hardware_mass(self, name: str) -> float:
         h = next(h for h in self.hardware if h.name == name)
-        return float((h.density or mats.rigid(h.material).density) * 8.0 * np.prod(h.half_extents))
+        return float((h.density or mats.rigid(h.material).density) * hardware_volume(h))
 
     def body_transforms(self) -> np.ndarray:
         return np.array([self.hardware_transform(h.name) for h in self.hardware]).reshape(-1, 7)
