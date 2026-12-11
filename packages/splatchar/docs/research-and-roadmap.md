@@ -8,10 +8,10 @@ The pipeline is worth building as a sister tool to InsideOut and Orrun FX. It is
 
 The character is five layers, each driven by the one below it:
 
-1. **Bones**: rigid parts posed by a rig, on an anatomical template.
+1. **Bones**: rigid parts posed by a rig, on an anatomical template, with organ volumes in the chest and belly.
 2. **Muscles**: distance-field "clay" volumes attached bone to bone, which bulge with contraction and blend at joints.
 3. **Fat and skin**: a simulated layer that slides over muscle and jiggles.
-4. **Skin surface**: an explicit surface that gives normals, stretch and shadowing.
+4. **Skin surface**: a sheet of simulated skin particles held to the outer surface of the combined field, with no mesh underneath. It gives normals, stretch and shadowing.
 5. **Splats**: Gaussians bound to the skin in rest space, carrying albedo and material, with no UVs.
 
 The main risks are relighting quality under heavy deformation, the lack of a file standard for skinned splats, and licenses on the best anatomical data.
@@ -31,17 +31,17 @@ The main risks are relighting quality under heavy deformation, the lack of a fil
 
 | Area | Decision | Why |
 | --- | --- | --- |
-| Body source | Meta MHR (Momentum Human Rig) | Apache-2.0; 7 mesh LODs for dense splat binding; differentiable in PyTorch; skeleton separate from shape; SAM 3D Body fits it from one image; converts to SMPL so research code can be reused |
+| Body source | Meta MHR (Momentum Human Rig) for skeleton and target body shape | Apache-2.0; 7 mesh LODs for dense splat binding; differentiable in PyTorch; skeleton separate from shape; SAM 3D Body fits it from one image; converts to SMPL so research code can be reused |
 | Host | Own Warp core plus Blender add-on; no Houdini dependency | Free tools only, same as the sister projects; Houdini 22 stays a reference |
-| Muscles | Distance-field volumes by origin and insertion joint, constant volume, smooth union at joints | Fast and art-directable; this project owns all its simulation, with a slower hero tier later |
+| Muscles | Distance-field volumes by origin and insertion joint, constant volume, smooth union at joints | Fast and art-directable; this project owns all its simulation, with a slower hero tier later; muscle sizes and fat thickness are fitted so the outer shell matches a target body shape |
 | Appearance | Per-splat albedo, roughness and InsideOut's layered skin parameters (melanin, blood), lit at render time | Relights correctly; borrows the idea of InsideOut's NIST-fitted skin model |
-| Splat binding | 2D Gaussian surfels on skin triangles storing rest triangle, barycentric coordinates, normal offset and tangent-frame rotation; 3D Gaussians only for hair and fuzz | Surfels give exact normals for relighting (as in GTAvatar); no UVs; follows skinning and skin sliding; fitted and rendered with gsplat (Apache-2.0, supports 2DGS and 3DGUT) |
+| Splat binding | 2D Gaussian surfels riding a skin particle sheet held to the field's outer surface (particle ids, weights, local frame, offset); 3D Gaussians for hair and fuzz; binding to the MHR mesh is kept as a comparison spike | Field gradients give exact normals for relighting; skin slides freely over muscle; any creature shape works without remeshing; a mesh is extracted from the field only for export and cloth; fitted and rendered with gsplat (Apache-2.0, supports 2DGS and 3DGUT) |
 | Agents | MCP over the full command API, with `render` and `validate` returning images and structured errors | Agents check their own work like a person |
 
 **Formats and coordinate conventions** (matching InsideOut's package so files stay interchangeable)
 
 - Metres, Z up, -Y front, character's left on +X, A-pose rest. Skeleton is MHR's, written as UsdSkel and converted to this frame on load.
-- Our package adds layers: `anatomy.usda` (muscle prims naming origin and insertion joint paths, profile, volume; fat thickness as a primvar on the body), `splats.usda` (an OpenUSD 26.03 `ParticleField3DGaussianSplat` prim plus binding primvars), `proxy` mesh tagged `insideout:collider=true` so Orrun FX can collide cloth with a splat character.
+- Our package adds layers: `anatomy.usda` (muscle prims naming origin and insertion joint paths, profile, volume; fat thickness as a primvar on the body), `splats.usda` (an OpenUSD 26.03 `ParticleField3DGaussianSplat` prim plus binding primvars), `proxy` mesh extracted from the field and tagged `insideout:collider=true` so Orrun FX can collide cloth with a splat character.
 - `versions.json` fingerprint in the same style versions each package.
 - PLY and SPZ import and export for research tools; static export to glTF `KHR_gaussian_splatting`; neither glTF nor USD defines skinned splats yet, so skinning stays in our binding primvars.
 
@@ -81,7 +81,7 @@ Research covers each layer separately; the gap is the stack, and the muscle tool
 Splats should carry material, not photographs: albedo, roughness and specular per splat, with lighting computed at render time. Our explicit skin layer is the advantage here. Pure splat avatars must estimate normals and shadowing, which is why Houdini's relighting is still a prototype and breaks under heavy deformation; we get normals, curvature and occlusion from the skin surface itself.
 
 - **Capture in flat light.** Use cross-polarized, evenly lit multi-view capture (or a light stage) so the photos are close to albedo. Fit splats in the rest pose, then remove the remaining shading with the known skin normals. Meta's codec avatars show the split works: albedo per Gaussian, light transport learned separately.
-- **No UVs.** Each splat stores where it sits on the rest-pose skin (a triangle and barycentric coordinates, or a rest-space point). Color lives in a rest-space 3D field (sparse voxels or a small neural field), so density can change without reprojecting anything.
+- **No UVs.** Each splat stores which skin particles it rides on and its rest-space position, so it keeps its identity with no UVs and no mesh. Color lives in a rest-space 3D field (sparse voxels or a small neural field), so density can change without reprojecting anything.
 - **Density tied to stretch.** Each frame, take the skin's deformation gradient per region. Scale and rotate each splat's covariance by it, as PhysGaussian does, so splats stretch with skin. Where expected stretch is large (elbows, knees, mouth), add splats at build time sized for the maximum stretch, and fade overlaps on compression.
 - **Wrinkles and pores.** Drive fine normal detail from compression maps on the skin, not from extra splats.
 - **Relighting check.** A character is "done" when it renders correctly under several HDRIs in extreme poses, with no lighting baked into the albedo.
@@ -101,6 +101,18 @@ Anatomy should be a set of rules the body is generated from, not a mesh people s
 - Muscles are distance-field primitives defined by origin and insertion on bones, with a profile and volume. Contraction shortens and thickens them at constant volume; smooth unions blend neighbors at joints.
 - Artists edit parameters (bone lengths, muscle mass, fat distribution), each clamped to ranges from population data, not free vertices.
 - A validator runs after every edit: joint limits, every degree of freedom has an opposing muscle pair, volumes plausible, no interpenetration, symmetry where expected.
+
+**Fitting the body to a target shape**
+
+- Building purely from the inside out gives a believable body but not a precise one. Instead, an optimizer adjusts muscle sizes and fat thickness until the field's outer shell matches a target MHR body shape, so the inside stays anatomical and the outside lands where the artist wants.
+- [HIT](https://hit.is.tue.mpg.de/) (CVPR 2024) shows that bone, lean tissue and fat can be predicted inside a body from its surface, learned from MRI. Its licence is research-only, so we use the idea, not the model.
+
+**Organs**
+
+- Organs are simple field volumes under the muscle wall: lungs and diaphragm, heart, liver, stomach and gut.
+- They matter on the outside. Breathing moves the ribcage and belly. Fat around the organs (visceral) makes a firm, round belly, while fat under the skin hangs and jiggles. Gut volume adds belly jiggle.
+- Splats can also cover organ surfaces for cutaway and medical shots.
+- Shapes come from Z-Anatomy (CC BY-SA), leaving out its non-commercial parts (inner ear, kidney).
 
 **How aliens stay correct**
 
@@ -143,9 +155,9 @@ Yes, for a defined group, if it lives inside the tools they already use and can 
 
 Build on PyTorch (gsplat for splats, Warp for simulation) with USD packages and a Blender viewer, with the command API and MCP server from the first phase so agents can drive every step. Each phase ends at a gate that must pass before the next starts.
 
-1. **Spike: splats on a skinned body.** Bind splats to an MHR body in rest space as 2D surfels, color them from a skin texture, and stretch covariance with the skin. Gate: no holes or smearing at 1.5x local stretch.
-2. **Anatomy core.** Bone template, distance-field muscles with origin, insertion and constant volume, parameter ranges, and the validator. MCP commands for each. Gate: elbow and shoulder bulge read as believable; the validator rejects deliberately broken bodies.
-3. **Fat and skin.** Simulated fat layer and sliding skin over the muscle field, with jiggle. Gate: skin slides instead of stretching over a flexing biceps; jiggle settles without jitter.
+1. **Spike: splats on a skinned body.** Bind splats to the body as 2D surfels in two side-by-side spikes, one on the MHR mesh and one riding a skin particle sheet on the field. Color them from a skin texture, and stretch covariance with the skin. Gate: no holes or smearing at 1.5x local stretch.
+2. **Anatomy core.** Bone template, distance-field muscles with origin, insertion and constant volume, parameter ranges, fitting of muscle and fat to a target body shape, and the validator. MCP commands for each. Gate: elbow and shoulder bulge read as believable; the validator rejects deliberately broken bodies.
+3. **Fat and skin.** Simulated fat layer and the sliding skin particle sheet over the muscle field, with jiggle. Then organ volumes: lungs and diaphragm for breathing, gut and visceral fat for the belly. Gate: skin slides instead of stretching over a flexing biceps; jiggle settles without jitter; breathing visibly moves ribcage and belly.
 4. **Appearance.** Rest-space albedo field, relighting with skin normals, density tied to stretch, compression wrinkles. Gate: one character renders correctly under three HDRIs in extreme poses.
 5. **Authoring with no photo.** Synthetic capture from polygon characters, rest-space painting, AI concept to texture, image-to-avatar transfer. Gate: an artist builds a character from one concept image in a day.
 6. **Aliens.** Body-plan graph and limb modules. Gate: a six-limbed creature passes the validator and animates cleanly.
@@ -222,3 +234,5 @@ Polygons lead everything today because no splat character exists yet; the scorec
 - [MHR: Momentum Human Rig](https://facebookresearch.github.io/MHR) (Meta; code and Apache-2.0 licence on [GitHub](https://github.com/facebookresearch/MHR))
 - [gsplat](https://github.com/nerfstudio-project/gsplat) (Apache-2.0)
 - [GTAvatar: relightable 2D Gaussian avatars with PBR textures](https://arxiv.org/html/2512.09162v2)
+
+* [HIT: Estimating Internal Human Implicit Tissues from the Body Surface](https://hit.is.tue.mpg.de/) (MPI, CVPR 2024)
