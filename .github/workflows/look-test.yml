@@ -1,6 +1,6 @@
 # Liquid look test: simulate a splash on an RTX 4090 and render stills in Blender Cycles.
-# A render is a long job, so it runs on the free local RTX 4090 (waiting for it if busy) and uses a
-# short-lived RunPod 4090 pod (40 min hard deadline) only when the local runner is offline or force_cloud is set.
+# Runs on the free local RTX 4090 when it is idle. When it is busy, a render expected to take over 30 minutes
+# (input render_minutes) waits for it; a shorter one starts its own RunPod 4090 pod (40 min hard deadline) at once.
 # Runs on pushes that touch examples/liquid_look, or by hand.
 name: look-test
 
@@ -15,6 +15,9 @@ on:
       frames:
         description: Frames to render, space separated
         default: "3 4 5 6 8"
+      render_minutes:
+        description: Expected minutes for sim + render (over 30 waits for the local 4090 when it is busy)
+        default: "10"
       force_cloud:
         description: Skip the local RTX 4090 and use RunPod
         type: boolean
@@ -22,6 +25,7 @@ on:
 
 permissions:
   contents: read
+  actions: read  # to see which jobs are already queued for the local 4090
 
 env:
   RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
@@ -43,6 +47,8 @@ jobs:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           FORCE_CLOUD: ${{ inputs.force_cloud || false }}
+          RENDER_MINUTES: ${{ inputs.render_minutes || '10' }}
+          GH_ACTIONS_TOKEN: ${{ github.token }}
           PYTHONPATH: src
         run: |
           if [ -z "$GH_RUNNER_PAT" ]; then
@@ -52,7 +58,7 @@ jobs:
           if [ "$FORCE_CLOUD" = "true" ]; then
             target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
           else
-            target=$(python -m orrunfx.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind long)
+            target=$(python -m orrunfx.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --render-minutes "$RENDER_MINUTES")
           fi
           echo "target=$target" >> "$GITHUB_OUTPUT"
           case "$target" in

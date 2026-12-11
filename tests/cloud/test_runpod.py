@@ -263,3 +263,19 @@ def test_cli_pick_gpu(capsys):
     assert out.out.strip() == runpod.DEFAULT_GPU and "go-ahead" in out.err
     runpod.main(["pick-gpu", "--est-minutes", "90", "--approved"])
     assert capsys.readouterr().out.strip() == runpod.FAST_GPU
+
+
+@pytest.mark.parametrize("minutes,kind", [(None, "short"), (5, "short"), (30, "short"), (31, "long"), (120, "long")])
+def test_only_renders_over_30_minutes_wait_for_the_4090(minutes, kind):
+    assert runpod.job_kind(minutes) == kind
+
+
+def test_cli_pick_render_minutes(monkeypatch, capsys):
+    monkeypatch.setenv("GH_RUNNER_PAT", "p")
+    monkeypatch.setenv("RUNPOD_API_KEY", "k")
+    monkeypatch.setattr(runpod, "local_runner_free", lambda repo, label, pat: False)
+    monkeypatch.setattr(runpod, "local_runner_online", lambda repo, label, pat: True)
+    runpod.main(["pick", "--repo", "o/r", "--render-minutes", "10"])
+    assert capsys.readouterr().out.strip() == "cloud"  # short render, 4090 busy: own pod now
+    runpod.main(["pick", "--repo", "o/r", "--render-minutes", "45"])
+    assert capsys.readouterr().out.strip() == "local"  # big render waits for the free 4090
