@@ -94,7 +94,7 @@ orrun-fx installs and runs like any Windows program: an installer, a Start menu 
 - **Installer:** a signed Windows installer (Inno Setup first, MSIX later) that adds Start menu and desktop shortcuts, the `.orrun` file association and an uninstaller.
 - **GPU:** uses the NVIDIA driver already on the PC; no CUDA toolkit install needed. A clear message if no RTX card is found, then CPU mode.
 - **Updates:** versioned releases on GitHub with an in-app "new version available" check.
-- **From phase 1:** every merged PR builds an installer in CI, so the app is always installable and packaging problems surface early, not at the end.
+- **From phase 1:** every merged PR builds an installer in CI, so the app is always installable and packaging problems surface early, not at the end. **Done:** see [WINDOWS_APP.md](WINDOWS_APP.md); PyInstaller first, Nuitka and signing later.
 
 ## Agent track (runs alongside every phase)
 
