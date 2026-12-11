@@ -6,13 +6,12 @@ from __future__ import annotations
 import warp as wp
 
 from ..coupling.coupler import Coupler, CouplingRule
+from . import determinism
 from ..coupling.scheduler import Scheduler
 from ..scene.scene import AnimatedBox, Scene
 
 
 def default_device(requested: str | None = None) -> str:
-    # Film shots must re-run identically: make atomics reproducible run to run.
-    wp.config.deterministic = wp.DeterministicMode.RUN_TO_RUN
     wp.init()
     if requested:
         return requested
@@ -64,6 +63,7 @@ class Simulation:
                 solvers["cloth"] = ZozoClothSolver(substeps=cloth_substeps)
             else:
                 solvers["cloth"] = ClothSolver(substeps=cloth_substeps, backend=cloth_backend)
+        determinism.use(scene.settings.repeatable)  # after the solver modules are imported, before they build
         for s in solvers.values():
             s.build(scene, self.device)
         rules = [CouplingRule.from_dict(r) for r in scene.coupling if r["source"] in solvers and r["target"] in solvers]

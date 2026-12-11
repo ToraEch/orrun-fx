@@ -36,6 +36,9 @@ class Settings:
     # cloth solver: "zozo" (ZOZO contact solver, the hero backend), "vbd" (Newton VBD, fast, two-way with
     # rigid bodies) or "auto" (ZOZO when it is installed and the scene suits it, else VBD)
     cloth_backend: str = "auto"
+    # repeatable: bit-identical re-runs (for caches, renders and tests); fast: up to several times quicker
+    # on the GPU while working. See core/determinism.py.
+    repeatable: bool = False
 
 
 @dataclass
