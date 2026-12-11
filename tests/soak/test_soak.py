@@ -25,8 +25,8 @@ from orrunfx.core.commands import Engine
 PRESETS = ["fluid_tank_gate", "dam_break", "heavy_splash"]
 
 
-def _cycle(e: Engine, rng: random.Random, tmp, device: str) -> float:
-    e.new_scene(rng.choice(PRESETS), spacing=0.1, device=device)
+def _cycle(e: Engine, rng: random.Random, tmp, device: str, preset: str) -> float:
+    e.new_scene(preset, spacing=0.1, device=device)
     if e.scene.rigid_boxes:
         e.set_param(e.scene.rigid_boxes[0].name, "density", rng.uniform(200, 3000))
     e.start_recording()
@@ -59,11 +59,12 @@ def _soak(seconds: float, tmp, device: str = "cpu") -> dict:
     samples = []  # (elapsed, rss MB, python objects, gpu used MB, step s)
     start = time.monotonic()
     while True:
-        step_s = _cycle(e, rng, tmp, device)
+        # Presets take turns so step times are compared like for like.
+        step_s = _cycle(e, rng, tmp, device, PRESETS[len(samples) % len(PRESETS)])
         gc.collect()
         gpu_mb = (dev.total_memory - dev.free_memory) / 2**20 if gpu else 0.0
         samples.append((time.monotonic() - start, proc.memory_info().rss / 2**20, len(gc.get_objects()), gpu_mb, step_s))
-        if samples[-1][0] > seconds and len(samples) >= 8:
+        if samples[-1][0] > seconds and len(samples) >= 5 * len(PRESETS):
             break
     a = np.array(samples)
     warm = a[len(a) // 4 :]  # ignore warm-up (kernel compiles, caches filling)
@@ -74,9 +75,19 @@ def _soak(seconds: float, tmp, device: str = "cpu") -> dict:
         "rss_slope_mb_per_h": float(np.polyfit(warm[:, 0] / 3600, warm[:, 1], 1)[0]) if len(warm) > 2 else 0.0,
         "object_growth": int(warm[-1, 2] - warm[0, 2]),
         "gpu_growth_mb": float(warm[-1, 3] - warm[0, 3]),
-        "slowdown": float(np.median(warm[-max(3, len(warm) // 10) :, 4]) / np.median(warm[:max(3, len(warm) // 10), 4])),
+        "slowdown": _slowdown(a[:, 4]),
         "hours": hours,
     }
+
+
+def _slowdown(step_s: np.ndarray) -> float:
+    """Worst ratio of late to early step time, per preset, after each preset's first run (kernel compiles)."""
+    worst = 0.0
+    for k in range(len(PRESETS)):
+        t = step_s[k :: len(PRESETS)][1:]
+        n = max(2, len(t) // 4)
+        worst = max(worst, float(np.median(t[-n:]) / np.median(t[:n])))
+    return worst
 
 
 def _check(r: dict, long: bool) -> None:
