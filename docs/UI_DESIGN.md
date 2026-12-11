@@ -33,6 +33,56 @@ The interface is a core feature, not a wrapper. The bar is a tool a film artist 
 | Agent panel | Live log of MCP calls, with the agent's intent, the diff it made, and one-click undo |
 | Preset browser | Visual thumbnails of effect presets (later the spell library), drag into the scene |
 
+## Design system
+
+The rules below are enforced in code where possible (`src/orrunfx/app/theme.py`, checked by `tests/app/test_design_system.py`), so the UI cannot drift as it grows.
+
+**Layout conventions.** These follow what artists already know from studio tools (Houdini, Nuke, Blender, Unreal public docs), with our own visual design:
+- Scene and outliner on the left, the viewport in the centre, parameters on the right, and the timeline along the bottom.
+- The node network shares the centre with the viewport as a tab or split, so the selection and its parameters are always one glance apart.
+- Panels are docks: they can be moved, tabbed, floated and saved as named layouts.
+
+**Spacing.** A 4 px grid (2, 4, 8, 12, 16, 24, 32). Related controls sit 4 to 8 px apart, groups 12 to 16, and panels 6 apart with a visible border and gap, following the Gestalt principles of proximity and common region.
+
+**Type.** One UI typeface (Inter, then Segoe UI on Windows) and one monospace face for numbers, with four sizes: 11, 12, 13 and 15 px. Section labels use 11 px semibold caps with tracking. Numbers use the monospace face so values don't jitter while you scrub.
+
+**Colour roles.**
+
+| Role | Tokens | Use |
+| --- | --- | --- |
+| Surfaces | `bg.app` < `bg.input` < `bg.panel` < `bg.raised` < `bg.hover` | Elevation by lightness, never by pure black |
+| Text | `text`, `text.dim`, `text.faint` | Primary, secondary and tertiary text |
+| Accent | `accent` | Selection, focus and the primary action only |
+| State | `state.cooking`, `state.cached`, `state.warning`, `state.error` | Status only, never decoration |
+| Solver | `solver.rigid`, `solver.fluid`, … | Identity of what owns an object, the same in every panel and in the viewport |
+
+**Contrast.** Every text colour on every surface meets WCAG 2.2 AA (4.5:1), and focus rings meet 3:1. A test fails the build if a token change breaks this. State is never shown by colour alone: icons, labels or shapes go with it, for colour-blind artists.
+
+**Interaction states.** Every control has default, hover, pressed, focused (accent ring), disabled and, where it applies, selected and error states. Targets are at least 24 px (WCAG 2.5.8, Fitts's law), and the primary action in each area is the largest and the only accent-filled one.
+
+**Feedback times.** Under 100 ms feels instant, so hover, selection and scrubbing must land there. 100 ms to 1 s shows a subtle busy hint, and over 1 s shows progress with a cancel button. Cooking never blocks input.
+
+**Icons.** One original set drawn on a 16 px grid with a 1.5 px stroke and rounded joins, with a label or tooltip on every icon. No borrowed icons from other products.
+
+## Heuristic review
+
+Each UI milestone ends with a written review against Nielsen's ten usability heuristics. Findings are fixed or logged before the milestone ships.
+
+**Milestone 1: first window + GPU viewport (December 2026)**
+
+| Heuristic | Finding | Action |
+| --- | --- | --- |
+| Visibility of system status | Frame, time, cached range, ms per frame and device are always shown. Cooking has no progress bar yet | Add a cook progress bar with cancel to the timeline |
+| Match with the real world | Units are shown on every field (m, kg/m³, m/s) | Keep |
+| User control and freedom | No undo yet; edits rebuild from frame 0 | Command-level undo/redo (planned in the command API) |
+| Consistency and standards | Solver colours match between the outliner, badges and viewport; layout follows DCC conventions | Keep |
+| Error prevention | Fields accept impossible values (negative density) | Add per-parameter ranges in the parameter schema |
+| Recognition over recall | The command palette is a placeholder | Build the palette (Ctrl+K) with fuzzy search |
+| Flexibility and efficiency | Shortcuts exist for play, step and reset; there are no saved layouts | Add layout presets and remappable hotkeys |
+| Aesthetic and minimalist design | The viewport dominates and panels are quiet. The empty space under the parameters is wasted | Fill it with per-object sections (materials, coupling) as they arrive |
+| Help users recover from errors | Errors show in the status bar and the Activity log | Add inline field errors |
+| Help and documentation | Tooltips on the timeline only | Tooltips on every control, and a link to the docs from each node |
+
 ## Engineering rules
 
 - The UI only calls the command API. No widget reaches into solver internals.

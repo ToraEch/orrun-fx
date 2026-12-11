@@ -1,0 +1,485 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""GPU viewport (OpenGL 3.3 core).
+
+Draws everything on the GPU: a gradient backdrop, an anti-aliased infinite
+ground grid that fades with distance, the tank, lit rigid boxes with
+selection outlines, and fluid particles as instanced sphere impostors
+(per-pixel normals and depth, so they intersect boxes correctly) coloured by
+speed. Millions of particles stay interactive.
+
+Data is uploaded from the latest snapshot each frame. A later step maps
+Warp's CUDA buffers straight into GL so nothing goes through the CPU.
+
+Falls back to the software Viewport when OpenGL 3.3 is not available.
+"""
+
+from __future__ import annotations
+
+import ctypes
+import math
+
+import numpy as np
+from OpenGL import GL
+from PySide6.QtCore import Qt
+from PySide6.QtGui import QColor, QSurfaceFormat
+from PySide6.QtOpenGLWidgets import QOpenGLWidget
+
+from .theme import TOKENS
+from .viewport import OrbitCamera, quat_to_matrix
+
+# --------------------------------------------------------------------------- shaders
+_BG_VS = """#version 330 core
+out vec2 uv;
+void main() {
+    vec2 p = vec2((gl_VertexID << 1) & 2, gl_VertexID & 2);
+    uv = p;
+    gl_Position = vec4(p * 2.0 - 1.0, 0.999, 1.0);
+}"""
+_BG_FS = """#version 330 core
+in vec2 uv; out vec4 color;
+uniform vec3 top; uniform vec3 bottom;
+void main() {
+    float v = clamp(uv.y, 0.0, 1.0);
+    vec3 c = mix(bottom, top, smoothstep(0.0, 1.0, v));
+    // soft vignette
+    vec2 d = uv - 0.5; c *= 1.0 - 0.35 * dot(d, d);
+    color = vec4(c, 1.0);
+}"""
+
+_GRID_VS = """#version 330 core
+uniform mat4 viewProj; uniform vec3 centre; uniform float extent;
+out vec3 world;
+void main() {
+    vec2 c[4] = vec2[](vec2(-1,-1), vec2(1,-1), vec2(-1,1), vec2(1,1));
+    world = vec3(centre.xy + c[gl_VertexID] * extent, 0.0);
+    gl_Position = viewProj * vec4(world, 1.0);
+}"""
+_GRID_FS = """#version 330 core
+in vec3 world; out vec4 color;
+uniform vec3 eye; uniform vec3 minor; uniform vec3 major; uniform float fade;
+float lines(vec2 p, float step) {
+    vec2 g = abs(fract(p / step - 0.5) - 0.5) / fwidth(p / step);
+    return 1.0 - min(min(g.x, g.y), 1.0);
+}
+void main() {
+    float a1 = lines(world.xy, 0.1);
+    float a2 = lines(world.xy, 0.5);
+    float d = length(world.xy - eye.xy);
+    float f = exp(-pow(d / fade, 2.0));
+    vec3 c = mix(minor, major, a2);
+    float a = max(a1 * 0.55, a2) * f;
+    // axis lines
+    vec2 ax = abs(world.xy) / fwidth(world.xy);
+    if (ax.y < 1.0) { c = vec3(0.85, 0.32, 0.38); a = max(a, (1.0 - ax.y) * f); }
+    if (ax.x < 1.0) { c = vec3(0.26, 0.78, 0.55); a = max(a, (1.0 - ax.x) * f); }
+    if (a < 0.01) discard;
+    color = vec4(c, a);
+}"""
+
+_LINE_VS = """#version 330 core
+layout(location = 0) in vec3 pos;
+uniform mat4 viewProj;
+void main() { gl_Position = viewProj * vec4(pos, 1.0); }"""
+_LINE_FS = """#version 330 core
+out vec4 color; uniform vec4 tint;
+void main() { color = tint; }"""
+
+_MESH_VS = """#version 330 core
+layout(location = 0) in vec3 pos;
+layout(location = 1) in vec3 nrm;
+uniform mat4 viewProj; uniform mat4 model;
+out vec3 n; out vec3 wpos;
+void main() {
+    vec4 w = model * vec4(pos, 1.0);
+    wpos = w.xyz; n = mat3(model) * nrm;
+    gl_Position = viewProj * w;
+}"""
+_MESH_FS = """#version 330 core
+in vec3 n; in vec3 wpos; out vec4 color;
+uniform vec3 base; uniform vec3 eye; uniform vec3 light;
+void main() {
+    vec3 N = normalize(n), V = normalize(eye - wpos), L = normalize(light);
+    float diff = max(dot(N, L), 0.0);
+    float hemi = 0.5 + 0.5 * N.z;
+    vec3 H = normalize(L + V);
+    float spec = pow(max(dot(N, H), 0.0), 48.0) * 0.35;
+    float rim = pow(1.0 - max(dot(N, V), 0.0), 3.0) * 0.25;
+    vec3 c = base * (0.18 + 0.32 * hemi + 0.65 * diff) + spec + rim * vec3(0.6, 0.7, 1.0);
+    color = vec4(c, 1.0);
+}"""
+
+_SPHERE_VS = """#version 330 core
+layout(location = 0) in vec3 centre;
+layout(location = 1) in float speed;
+uniform mat4 view; uniform mat4 proj; uniform float radius;
+out vec2 uv; out vec3 vcentre; out float vspeed;
+void main() {
+    vec2 c[4] = vec2[](vec2(-1,-1), vec2(1,-1), vec2(-1,1), vec2(1,1));
+    uv = c[gl_VertexID];
+    vec4 vc = view * vec4(centre, 1.0);
+    vcentre = vc.xyz; vspeed = speed;
+    gl_Position = proj * vec4(vc.xy + uv * radius, vc.z, 1.0);
+}"""
+_SPHERE_FS = """#version 330 core
+in vec2 uv; in vec3 vcentre; in float vspeed; out vec4 color;
+uniform mat4 proj; uniform float radius; uniform vec3 deep; uniform vec3 foam; uniform vec3 lightView;
+void main() {
+    float r2 = dot(uv, uv);
+    if (r2 > 1.0) discard;
+    vec3 N = vec3(uv, sqrt(1.0 - r2));
+    vec3 p = vcentre + N * radius;
+    vec4 clip = proj * vec4(p, 1.0);
+    gl_FragDepth = clip.z / clip.w * 0.5 + 0.5;
+    vec3 L = normalize(lightView);
+    float diff = max(dot(N, L), 0.0);
+    float spec = pow(max(dot(N, normalize(L + vec3(0, 0, 1))), 0.0), 64.0);
+    float t = clamp(vspeed / 1.5, 0.0, 1.0);
+    vec3 base = mix(deep, foam, t * 0.85);
+    float fres = pow(1.0 - N.z, 2.5);
+    vec3 c = base * (0.45 + 0.6 * diff) + spec * 0.5 + fres * 0.3 * vec3(0.7, 0.9, 1.0);
+    color = vec4(c, 1.0);
+}"""
+
+
+def _compile(vs: str, fs: str) -> int:
+    def shader(src, kind):
+        s = GL.glCreateShader(kind)
+        GL.glShaderSource(s, src)
+        GL.glCompileShader(s)
+        if not GL.glGetShaderiv(s, GL.GL_COMPILE_STATUS):
+            raise RuntimeError(GL.glGetShaderInfoLog(s).decode())
+        return s
+
+    prog = GL.glCreateProgram()
+    for s in (shader(vs, GL.GL_VERTEX_SHADER), shader(fs, GL.GL_FRAGMENT_SHADER)):
+        GL.glAttachShader(prog, s)
+    GL.glLinkProgram(prog)
+    if not GL.glGetProgramiv(prog, GL.GL_LINK_STATUS):
+        raise RuntimeError(GL.glGetProgramInfoLog(prog).decode())
+    return prog
+
+
+def _rgb(token: str) -> tuple[float, float, float]:
+    c = QColor(TOKENS[token])
+    return c.redF(), c.greenF(), c.blueF()
+
+
+def look_at(eye, target, up=(0.0, 0.0, 1.0)) -> np.ndarray:
+    f = np.asarray(target, float) - eye
+    f /= np.linalg.norm(f)
+    s = np.cross(f, up)
+    s /= np.linalg.norm(s)
+    u = np.cross(s, f)
+    m = np.eye(4)
+    m[0, :3], m[1, :3], m[2, :3] = s, u, -f
+    m[:3, 3] = -m[:3, :3] @ eye
+    return m
+
+
+def perspective(fov: float, aspect: float, near: float, far: float) -> np.ndarray:
+    f = 1.0 / math.tan(fov / 2)
+    m = np.zeros((4, 4))
+    m[0, 0], m[1, 1] = f / aspect, f
+    m[2, 2], m[2, 3] = (far + near) / (near - far), 2 * far * near / (near - far)
+    m[3, 2] = -1.0
+    return m
+
+
+def _cube():
+    v, n = [], []
+    for axis in range(3):
+        for sign in (-1.0, 1.0):
+            normal = [0.0, 0.0, 0.0]
+            normal[axis] = sign
+            a, b = [(axis + 1) % 3, (axis + 2) % 3]
+            quad = []
+            for i, j in ((-1, -1), (1, -1), (1, 1), (-1, -1), (1, 1), (-1, 1)):
+                p = [0.0, 0.0, 0.0]
+                p[axis], p[a], p[b] = sign, i * sign, j
+                quad.append(p)
+            v += quad
+            n += [normal] * 6
+    return np.array(v, np.float32), np.array(n, np.float32)
+
+
+_CUBE_EDGES = np.array(
+    [[x, y, z] for (a, b) in [((-1, -1, -1), (1, -1, -1)), ((-1, 1, -1), (1, 1, -1)), ((-1, -1, 1), (1, -1, 1)),
+                               ((-1, 1, 1), (1, 1, 1)), ((-1, -1, -1), (-1, 1, -1)), ((1, -1, -1), (1, 1, -1)),
+                               ((-1, -1, 1), (-1, 1, 1)), ((1, -1, 1), (1, 1, 1)), ((-1, -1, -1), (-1, -1, 1)),
+                               ((1, -1, -1), (1, -1, 1)), ((-1, 1, -1), (-1, 1, 1)), ((1, 1, -1), (1, 1, 1))]
+     for (x, y, z) in (a, b)], np.float32)  # fmt: skip
+
+
+def gl_format() -> QSurfaceFormat:
+    f = QSurfaceFormat()
+    f.setVersion(3, 3)
+    f.setProfile(QSurfaceFormat.CoreProfile)
+    f.setDepthBufferSize(24)
+    f.setSamples(4)
+    return f
+
+
+class GLViewport(QOpenGLWidget):
+    """Drop-in replacement for Viewport, drawn with OpenGL."""
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self.setFormat(gl_format())
+        self.setMinimumSize(320, 240)
+        self.setFocusPolicy(Qt.StrongFocus)
+        self.camera = OrbitCamera()
+        self.snapshot = None
+        self.scene = None
+        self.selected: str | None = None
+        self.show_grid = True
+        self.ready = False
+        self.error: str | None = None
+        self._drag = None
+
+    # same data API as the software viewport
+    def set_scene(self, scene) -> None:
+        self.scene = scene
+        if scene is not None and scene.tank is not None:
+            self.camera.frame(scene.tank.lo, scene.tank.hi)
+        self.update()
+
+    def set_snapshot(self, snap) -> None:
+        self.snapshot = snap
+        self.update()
+
+    # -- GL setup ----------------------------------------------------------------------
+    def initializeGL(self):
+        try:
+            self.p_bg = _compile(_BG_VS, _BG_FS)
+            self.p_grid = _compile(_GRID_VS, _GRID_FS)
+            self.p_line = _compile(_LINE_VS, _LINE_FS)
+            self.p_mesh = _compile(_MESH_VS, _MESH_FS)
+            self.p_sphere = _compile(_SPHERE_VS, _SPHERE_FS)
+        except Exception as e:  # noqa: BLE001 - report and let the window fall back
+            self.error = str(e)
+            return
+        self.vao_empty = GL.glGenVertexArrays(1)
+        # cube mesh
+        verts, norms = _cube()
+        self.vao_cube = GL.glGenVertexArrays(1)
+        GL.glBindVertexArray(self.vao_cube)
+        for loc, data in ((0, verts), (1, norms)):
+            buf = GL.glGenBuffers(1)
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, buf)
+            GL.glBufferData(GL.GL_ARRAY_BUFFER, data.nbytes, data, GL.GL_STATIC_DRAW)
+            GL.glEnableVertexAttribArray(loc)
+            GL.glVertexAttribPointer(loc, 3, GL.GL_FLOAT, False, 0, None)
+        # dynamic lines
+        self.vao_lines = GL.glGenVertexArrays(1)
+        GL.glBindVertexArray(self.vao_lines)
+        self.buf_lines = GL.glGenBuffers(1)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_lines)
+        GL.glEnableVertexAttribArray(0)
+        GL.glVertexAttribPointer(0, 3, GL.GL_FLOAT, False, 0, None)
+        # particles: per-instance centre and speed
+        self.vao_parts = GL.glGenVertexArrays(1)
+        GL.glBindVertexArray(self.vao_parts)
+        self.buf_pos = GL.glGenBuffers(1)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_pos)
+        GL.glEnableVertexAttribArray(0)
+        GL.glVertexAttribPointer(0, 3, GL.GL_FLOAT, False, 0, None)
+        GL.glVertexAttribDivisor(0, 1)
+        self.buf_speed = GL.glGenBuffers(1)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_speed)
+        GL.glEnableVertexAttribArray(1)
+        GL.glVertexAttribPointer(1, 1, GL.GL_FLOAT, False, 0, None)
+        GL.glVertexAttribDivisor(1, 1)
+        GL.glBindVertexArray(0)
+        self.ready = True
+
+    def _u(self, prog, name):
+        return GL.glGetUniformLocation(prog, name)
+
+    def _mat(self, prog, name, m):
+        GL.glUniformMatrix4fv(self._u(prog, name), 1, GL.GL_TRUE, np.asarray(m, np.float32))
+
+    # -- drawing ------------------------------------------------------------------------
+    def paintGL(self):
+        if not self.ready:
+            return
+        w, h = max(1, self.width()), max(1, self.height())
+        ratio = self.devicePixelRatioF()
+        GL.glViewport(0, 0, int(w * ratio), int(h * ratio))
+        GL.glClearColor(0, 0, 0, 1)
+        GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
+        cam = self.camera
+        eye = cam.eye()
+        view = look_at(eye, cam.target)
+        proj = perspective(cam.fov, w / h, max(cam.distance * 0.01, 1e-3), cam.distance * 50)
+        vp = proj @ view
+
+        # backdrop
+        GL.glDisable(GL.GL_DEPTH_TEST)
+        GL.glUseProgram(self.p_bg)
+        GL.glUniform3f(self._u(self.p_bg, "top"), *_rgb("vp.top"))
+        GL.glUniform3f(self._u(self.p_bg, "bottom"), *_rgb("vp.bottom"))
+        GL.glBindVertexArray(self.vao_empty)
+        GL.glDrawArrays(GL.GL_TRIANGLES, 0, 3)
+        GL.glEnable(GL.GL_DEPTH_TEST)
+        GL.glDepthFunc(GL.GL_LESS)
+
+        light = np.array([0.35, -0.5, 0.8])
+        self._draw_boxes(vp, eye, light)
+        self._draw_particles(view, proj, light)
+
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        if self.show_grid:
+            GL.glDepthMask(GL.GL_FALSE)
+            GL.glUseProgram(self.p_grid)
+            self._mat(self.p_grid, "viewProj", vp)
+            GL.glUniform3f(self._u(self.p_grid, "centre"), *cam.target)
+            GL.glUniform1f(self._u(self.p_grid, "extent"), max(4.0, cam.distance * 4))
+            GL.glUniform3f(self._u(self.p_grid, "eye"), *eye)
+            GL.glUniform3f(self._u(self.p_grid, "minor"), *_rgb("vp.grid"))
+            GL.glUniform3f(self._u(self.p_grid, "major"), *_rgb("vp.grid.major"))
+            GL.glUniform1f(self._u(self.p_grid, "fade"), max(1.5, cam.distance * 1.2))
+            GL.glBindVertexArray(self.vao_empty)
+            GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
+            GL.glDepthMask(GL.GL_TRUE)
+        self._draw_tank(vp)
+        self._draw_selection(vp)
+        GL.glDisable(GL.GL_BLEND)
+        GL.glBindVertexArray(0)
+
+    def _lines(self, vp, pts: np.ndarray, rgba, depth=True):
+        # core profile only guarantees 1 px lines; thicker strokes come from layering
+        if not len(pts):
+            return
+        GL.glUseProgram(self.p_line)
+        self._mat(self.p_line, "viewProj", vp)
+        GL.glUniform4f(self._u(self.p_line, "tint"), *rgba)
+        GL.glBindVertexArray(self.vao_lines)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_lines)
+        data = np.ascontiguousarray(pts, np.float32)
+        GL.glBufferData(GL.GL_ARRAY_BUFFER, data.nbytes, data, GL.GL_DYNAMIC_DRAW)
+        if not depth:
+            GL.glDisable(GL.GL_DEPTH_TEST)
+        GL.glDrawArrays(GL.GL_LINES, 0, len(data))
+        GL.glEnable(GL.GL_DEPTH_TEST)
+
+    def _draw_tank(self, vp):
+        if self.scene is None or self.scene.tank is None:
+            return
+        lo, hi = np.array(self.scene.tank.lo), np.array(self.scene.tank.hi)
+        c, s = (lo + hi) / 2, (hi - lo) / 2
+        r, g, b = _rgb("text.dim")
+        self._lines(vp, _CUBE_EDGES * s + c, (r, g, b, 0.22), depth=False)  # see-through ghost
+        self._lines(vp, _CUBE_EDGES * s + c, (r, g, b, 0.7))
+
+    def _boxes(self):
+        if self.scene is None:
+            return []
+        out = []
+        bodies = self.snapshot.bodies if self.snapshot is not None else None
+        for i, b in enumerate(self.scene.rigid_boxes):
+            xf = bodies[i] if bodies is not None and i < len(bodies) else np.array([*b.position, 0, 0, 0, 1.0])
+            m = np.eye(4)
+            m[:3, :3] = quat_to_matrix(xf[3:]) * np.array(b.half_extents)
+            m[:3, 3] = xf[:3]
+            out.append((b.name, m))
+        return out
+
+    def _draw_boxes(self, vp, eye, light):
+        GL.glUseProgram(self.p_mesh)
+        self._mat(self.p_mesh, "viewProj", vp)
+        GL.glUniform3f(self._u(self.p_mesh, "eye"), *eye)
+        GL.glUniform3f(self._u(self.p_mesh, "light"), *light)
+        GL.glUniform3f(self._u(self.p_mesh, "base"), *_rgb("solver.rigid"))
+        GL.glBindVertexArray(self.vao_cube)
+        for _, m in self._boxes():
+            self._mat(self.p_mesh, "model", m)
+            GL.glDrawArrays(GL.GL_TRIANGLES, 0, 36)
+
+    def _draw_selection(self, vp):
+        for name, m in self._boxes():
+            if name == self.selected:
+                pts = (_CUBE_EDGES * 1.02) @ m[:3, :3].T + m[:3, 3]
+                r, g, b = _rgb("accent")
+                self._lines(vp, pts, (r, g, b, 0.35), depth=False)
+                self._lines(vp, pts, (r, g, b, 1.0))
+                self._lines(vp, (_CUBE_EDGES * 1.035) @ m[:3, :3].T + m[:3, 3], (r, g, b, 0.6))
+
+    def _draw_particles(self, view, proj, light):
+        snap = self.snapshot
+        if snap is None or snap.points is None or not len(snap.points):
+            return
+        pos = np.ascontiguousarray(snap.points, np.float32)
+        spd = np.ascontiguousarray(snap.speeds if snap.speeds is not None else np.zeros(len(pos)), np.float32)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_pos)
+        GL.glBufferData(GL.GL_ARRAY_BUFFER, pos.nbytes, pos, GL.GL_STREAM_DRAW)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_speed)
+        GL.glBufferData(GL.GL_ARRAY_BUFFER, spd.nbytes, spd, GL.GL_STREAM_DRAW)
+        GL.glUseProgram(self.p_sphere)
+        self._mat(self.p_sphere, "view", view)
+        self._mat(self.p_sphere, "proj", proj)
+        spacing = self.scene.fluids[0].spacing if self.scene and self.scene.fluids else 0.04
+        GL.glUniform1f(self._u(self.p_sphere, "radius"), 0.5 * spacing)
+        GL.glUniform3f(self._u(self.p_sphere, "deep"), 0.18, 0.56, 0.95)
+        GL.glUniform3f(self._u(self.p_sphere, "foam"), 0.85, 0.95, 1.0)
+        lv = view[:3, :3] @ light
+        GL.glUniform3f(self._u(self.p_sphere, "lightView"), *lv)
+        GL.glBindVertexArray(self.vao_parts)
+        GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, len(pos))
+
+    # -- interaction (same controls as the software viewport) ------------------------------
+    def mousePressEvent(self, e):
+        self._drag = (e.button(), e.position())
+
+    def mouseReleaseEvent(self, _):
+        self._drag = None
+
+    def mouseMoveEvent(self, e):
+        if not self._drag:
+            return
+        button, last = self._drag
+        d = e.position() - last
+        self._drag = (button, e.position())
+        if button == Qt.LeftButton:
+            self.camera.yaw -= d.x() * 0.008
+            self.camera.pitch = min(1.5, max(-0.2, self.camera.pitch + d.y() * 0.008))
+        else:
+            _, r, u = self.camera.basis()
+            k = self.camera.distance * 0.0015
+            self.camera.target += (-d.x() * r + d.y() * u) * k
+        self.update()
+
+    def wheelEvent(self, e):
+        self.camera.distance *= 0.9 ** (e.angleDelta().y() / 120.0)
+        self.update()
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_F and self.scene is not None and self.scene.tank is not None:
+            self.camera.frame(self.scene.tank.lo, self.scene.tank.hi)
+            self.update()
+        else:
+            super().keyPressEvent(e)
+
+
+def gl_available() -> bool:
+    """True when an OpenGL 3.3 core context can be created on this platform."""
+    from PySide6.QtGui import QGuiApplication, QOffscreenSurface, QOpenGLContext
+
+    if QGuiApplication.platformName() in ("offscreen", "minimal"):
+        return False
+    ctx = QOpenGLContext()
+    ctx.setFormat(gl_format())
+    if not ctx.create():
+        return False
+    v = ctx.format().version()
+    if v < (3, 3):
+        return False
+    surf = QOffscreenSurface()
+    surf.setFormat(ctx.format())
+    surf.create()
+    ok = ctx.makeCurrent(surf)
+    ctx.doneCurrent()
+    return bool(ok)
+
+
+__all__ = ["GLViewport", "gl_available", "look_at", "perspective", "ctypes"]

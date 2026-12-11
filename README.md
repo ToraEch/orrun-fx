@@ -31,7 +31,7 @@ Better than Houdini for simulation and better than Marvelous Designer for garmen
 
 orrun-fx is an original work. It is built from published papers, public documentation and permissively or GPL-compatibly licensed open-source code. **No Houdini code, binaries, decompiled or reverse-engineered material** may be used or referenced in this repository.
 
-![orrun-fx app, first window](docs/screenshots/app-shell-v0.png)
+![orrun-fx app, first window](docs/screenshots/app-gpu-viewport-v1.png)
 
 ## Documents
 
