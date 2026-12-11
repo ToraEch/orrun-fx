@@ -76,6 +76,9 @@ VIEWS = (("persp", "view_perspective", "Perspective"), ("front", "axis_front", "
          ("side", "axis_side", "Side"), ("top", "axis_top", "Top"))  # fmt: skip
 DISPLAY = (("grid", "grid", "Grid"), ("tank", "shading_bbox", "Tank"), ("particles", "particles", "Particles"),
            ("bodies", "mesh_cube", "Bodies"))  # fmt: skip
+TOOLS = (("select", "select_set", "Select  (W): click an object"),
+         ("move", "empty_arrows", "Move  (G): drag an object's start position; Shift moves up and down"),
+         ("add", "add", "Add box  (Shift+A): click the floor to drop a box"))
 SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim"}
 # Object properties grouped into panels, as Blender groups Transform, Physics...
 PANELS = {
@@ -235,6 +238,11 @@ class MainWindow(QMainWindow):
         self.act_frame = A("Frame All", self.frame_all, None, "zoom_all")
         self.act_max = A("Toggle Maximize Area", self.toggle_maximize, "Ctrl+Space", "fullscreen_enter")
         self.act_about = A("About orrun-fx", self.about)
+        A("Select Tool", lambda: self.set_tool("select"), "W")
+        A("Move Tool", lambda: self.set_tool("move"), "G")
+        A("Add Box Tool", lambda: self.set_tool("add"), "Shift+A")
+        A("Delete", self.delete_selected, "X")
+        A("Delete", self.delete_selected, QKeySequence.Delete)
 
     def _build_topbar(self):
         bar = QFrame()
@@ -454,11 +462,95 @@ class MainWindow(QMainWindow):
         hd.add(self.max_btn)
         body = QFrame()
         body.setObjectName("panel")
-        bl = QVBoxLayout(body)
+        bl = QHBoxLayout(body)
         bl.setContentsMargins(1, 0, 1, 1)
-        bl.addWidget(self.viewport)
+        bl.setSpacing(0)
+        bl.addWidget(self._build_toolbar())
+        bl.addWidget(self.viewport, 1)
         area.body_layout.addWidget(body, 1)
+        self.viewport.on_pick = self._on_pick
+        self.viewport.on_move = self._on_move
+        self.viewport.on_add = self._on_add
         return area
+
+    def _build_toolbar(self) -> QWidget:
+        """Blender's tool shelf: the active tool decides what the left mouse button does."""
+        bar = QFrame()
+        bar.setObjectName("panel")
+        lay = QVBoxLayout(bar)
+        lay.setContentsMargins(4, 6, 4, 6)
+        lay.setSpacing(2)
+        self.tool_buttons: dict[str, QToolButton] = {}
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for key, icon_name, tip in TOOLS:
+            b = icon_button(icon_name, tip, checkable=True, object_name="tool", size=20)
+            b.clicked.connect(lambda _=False, k=key: self.set_tool(k))
+            group.addButton(b)
+            lay.addWidget(b)
+            self.tool_buttons[key] = b
+        self.tool_buttons["select"].setChecked(True)
+        lay.addSpacing(10)
+        self.delete_btn = icon_button("trash", "Delete the selected object  (X)", self.delete_selected,
+                                      object_name="tool", size=20)
+        lay.addWidget(self.delete_btn)
+        lay.addStretch(1)
+        return bar
+
+    def set_tool(self, tool: str) -> None:
+        self.viewport.tool = tool
+        self.tool_buttons[tool].setChecked(True)
+        hints = {"select": "Click an object to select it", "move": "Drag an object to move its start position "
+                 "(Shift: up and down). The simulation re-cooks", "add": "Click the floor to drop a new box there"}
+        self.notice(hints[tool], 4000)
+
+    def _on_pick(self, name: str | None) -> None:
+        if name:
+            self.select(name)
+        else:
+            self.deselect()
+
+    def deselect(self) -> None:
+        self.selected = None
+        self.viewport.selected = None
+        self.viewport.update()
+        self.outliner.blockSignals(True)
+        self.outliner.clearSelection()
+        self.outliner.blockSignals(False)
+        self._fill_props()
+
+    def _on_move(self, name: str, offset: list[float]) -> None:
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("translate_object", name=name, offset=offset)
+        self._scene_changed(target)
+
+    def _on_add(self, position: list[float]) -> None:
+        names = set(self.engine.scene.object_names())
+        n = 1
+        while f"box{n}" in names:
+            n += 1
+        name = f"box{n}"
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("create_object", kind="rigid_box", name=name, position=position, half_extents=[0.06, 0.06, 0.06],
+                  density=800.0)
+        if self.engine.scene.fluids and not any(r["source"] == "rigid" for r in self.engine.scene.coupling):
+            self.send("set_coupling", source="rigid", target="fluid", mode="lagged")
+        self._select_after = name
+        self._scene_changed(target)
+
+    def delete_selected(self) -> None:
+        if not self.selected:
+            self.notice("Nothing selected to delete")
+            return
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("delete_object", name=self.selected)
+        self._scene_changed(target)
 
     def _build_timeline(self) -> QWidget:
         area = Area("time", "Timeline")
@@ -771,6 +863,10 @@ class MainWindow(QMainWindow):
             Entry("Open scene…", "File", self.open_scene, "Ctrl+O"),
             Entry("Save scene as…", "File", self.save_scene, "Ctrl+Shift+S"),
             Entry("Frame everything", "View", self.frame_all, "F"),
+            Entry("Select tool", "Tool", lambda: self.set_tool("select"), "W"),
+            Entry("Move tool", "Tool", lambda: self.set_tool("move"), "G"),
+            Entry("Add box tool", "Tool", lambda: self.set_tool("add"), "Shift+A"),
+            Entry("Delete selected", "Action", self.delete_selected, "X", enabled=self.selected is not None),
             Entry("Maximize viewport", "View", self.toggle_maximize, "Ctrl+Space"),
             Entry("Add marker at this frame", "Timeline", self.add_marker, "M"),
             Entry(f"Turn loop {'off' if self.loop_btn.isChecked() else 'on'}", "Timeline", self.loop_btn.toggle, "L"),
@@ -925,10 +1021,10 @@ class MainWindow(QMainWindow):
     def _on_done(self, name: str, result) -> None:
         self.pending = max(0, self.pending - 1)
         if name in ("new_scene", "load_scene", "create_object", "delete_object", "set_param", "set_tank",
-                    "set_coupling", "set_settings", "undo", "redo"):
+                    "set_coupling", "set_settings", "undo", "redo", "translate_object"):
             self._refresh_scene()
         if name in ("new_scene", "load_scene", "add_marker", "remove_marker", "undo", "redo", "set_param",
-                    "set_settings", "create_object", "delete_object", "set_coupling", "set_tank"):
+                    "set_settings", "create_object", "delete_object", "set_coupling", "set_tank", "translate_object"):
             self._refresh_markers()
             self._update_undo_buttons()
         if name in ("undo", "redo"):
@@ -1040,6 +1136,11 @@ class MainWindow(QMainWindow):
         modes = {"lagged": "lagged", "one_way": "one-way", "strong": "strong"}
         for r in scene.coupling:
             self.coupling_list.addItem(f"{r['source']}  ⇄  {r['target']}    {modes.get(r['mode'], r['mode'])}")
+        pending = getattr(self, "_select_after", None)
+        if pending and pending in scene.object_names():
+            self._select_after = None
+            self.selected = pending
+            self.viewport.selected = pending
         if self.selected and self.selected not in scene.object_names():
             self.selected = None
             self.viewport.selected = None
