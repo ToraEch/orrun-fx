@@ -9,3 +9,5 @@ caches/
 *.vdb
 *.abc
 *.blend1
+coverage.xml
+.coverage
