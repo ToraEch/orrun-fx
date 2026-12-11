@@ -43,6 +43,7 @@ from .. import __version__
 from ..core import params as P
 from ..core.commands import PRESETS, Engine
 from .icons import icon
+from .node_editor import NodeView
 from .palette import CommandPalette, Entry
 from .theme import TOKENS, stylesheet
 from .timeline import TimelineWidget
@@ -71,7 +72,8 @@ def make_viewport():
 
 WORKSPACES = ("Layout", "Cloth", "FX", "Review")
 # Panels each workspace shows until the user rearranges it (then their layout is kept).
-WORKSPACE_DOCKS = {"Layout": ("Outliner", "Properties", "Activity"), "FX": ("Outliner", "Properties"), "Review": ()}
+WORKSPACE_DOCKS = {"Layout": ("Outliner", "Properties", "Activity", "Node Editor"),
+                   "FX": ("Outliner", "Properties", "Node Editor"), "Review": ()}
 VIEWS = (("persp", "view_perspective", "Perspective"), ("front", "axis_front", "Front"),
          ("side", "axis_side", "Side"), ("top", "axis_top", "Top"))  # fmt: skip
 DISPLAY = (("grid", "grid", "Grid"), ("tank", "shading_bbox", "Tank"), ("particles", "particles", "Particles"),
@@ -426,6 +428,19 @@ class MainWindow(QMainWindow):
         self.log_dock = self._dock("Activity", "info", self.log, Qt.RightDockWidgetArea)
         self.tabifyDockWidget(self.outliner_dock, self.log_dock)
         self.outliner_dock.raise_()
+        # node editor: the scene as a graph, along the bottom (Blender's Geometry Nodes workspace)
+        self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
+        self.node_view = NodeView()
+        self.node_view.objectSelected.connect(self._on_node_select)
+        self.node_view.nodesMoved.connect(lambda pos: self.send("set_node_layout", positions=pos))
+        self.node_view.couplingAdded.connect(self.add_coupling)
+        self.node_view.couplingRemoved.connect(self.remove_coupling)
+        self.node_view.addRequested.connect(self.add_object)
+        self.node_view.message.connect(lambda m: self.notice(m, 5000))
+        self.node_dock = self._dock("Node Editor", "nodetree", self.node_view, Qt.BottomDockWidgetArea)
+        self.node_dock.header.add(icon_button("zoom_all", "Frame all nodes  (Home)", self.node_view.frame_all))
+        self.node_dock.header.add(icon_button("add", "Add a node  (Tab or Shift+A in the editor)",
+                                              lambda: self.node_view.add_menu().popup(QCursor.pos())))
         self.coupling_list = QListWidget()  # shown in Scene properties
         self.coupling_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.coupling_list.setTextElideMode(Qt.ElideRight)
@@ -511,6 +526,7 @@ class MainWindow(QMainWindow):
             self.deselect()
 
     def deselect(self) -> None:
+        self.node_view.select_object(None)
         self.selected = None
         self.viewport.selected = None
         self.viewport.update()
@@ -542,7 +558,55 @@ class MainWindow(QMainWindow):
         self._select_after = name
         self._scene_changed(target)
 
+    def add_coupling(self, source: str, target: str) -> None:
+        target_frame = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("set_coupling", source=source, target=target, mode="lagged")
+        self._scene_changed(target_frame)
+
+    def remove_coupling(self, source: str, target: str) -> None:
+        target_frame = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("remove_coupling", source=source, target=target)
+        self._scene_changed(target_frame)
+
+    def add_object(self, kind: str) -> None:
+        if kind == "rigid_box":
+            tank = self.engine.scene.tank
+            if tank is not None:
+                c = [(a + b) / 2 for a, b in zip(tank.lo, tank.hi, strict=True)]
+                self._on_add([c[0], c[1], tank.lo[2] + 0.85 * (tank.hi[2] - tank.lo[2])])
+            else:
+                self._on_add([0.0, 0.0, 1.0])
+            return
+        names = set(self.engine.scene.object_names())
+        n = 1
+        while f"fluid{n}" in names:
+            n += 1
+        tank = self.engine.scene.tank
+        lo = list(tank.lo) if tank is not None else [0.0, 0.0, 0.0]
+        spacing = self.engine.scene.fluids[0].spacing if self.engine.scene.fluids else self.preset_spacing
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("create_object", kind="fluid_block", name=f"fluid{n}", lo=lo,
+                  hi=[lo[0] + 0.3, lo[1] + 0.3, lo[2] + 0.3], spacing=spacing)
+        self._select_after = f"fluid{n}"
+        self._scene_changed(target)
+
+    def _on_node_select(self, name) -> None:
+        if name:
+            self.select(name)
+        elif self.node_view.selected_coupling() is None:
+            self.deselect()
+
     def delete_selected(self) -> None:
+        coupling = self.node_view.selected_coupling()
+        if coupling is not None:
+            self.remove_coupling(*coupling)
+            return
         if not self.selected:
             self.notice("Nothing selected to delete")
             return
@@ -670,9 +734,11 @@ class MainWindow(QMainWindow):
     def busy(self) -> bool:
         return self.pending > 0
 
-    def send(self, command: str, source: str = "UI", **args) -> None:
+    def send(self, command: str, /, *, origin: str = "UI", **args) -> None:
+        """Queue a command for the worker. origin labels the Activity log (UI or agent);
+        every other keyword is the command's own argument (coupling commands take source=)."""
         self.pending += 1
-        self._log(source, command, args)
+        self._log(origin, command, args)
         self.command.emit(command, args)
 
     def load_preset(self, preset: str, **options) -> None:
@@ -817,7 +883,7 @@ class MainWindow(QMainWindow):
         """Ctrl+Space: the viewport fills the window (and back), like Blender's maximize area."""
         if getattr(self, "_max_state", None) is None:
             self._max_state = self.saveState()
-            for d in (self.outliner_dock, self.params_dock, self.log_dock):
+            for d in (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock):
                 d.hide()
             self.timeline.hide()
             self.max_btn.setIcon(icon("fullscreen_exit"))
@@ -837,7 +903,7 @@ class MainWindow(QMainWindow):
         if saved is not None:
             self.restoreState(saved)
             return
-        for dock in (self.outliner_dock, self.params_dock, self.log_dock):
+        for dock in (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock):
             dock.setVisible(dock.objectName() in WORKSPACE_DOCKS[name])
 
     # -- command palette ----------------------------------------------------------------------
@@ -864,6 +930,9 @@ class MainWindow(QMainWindow):
             Entry("Save scene as…", "File", self.save_scene, "Ctrl+Shift+S"),
             Entry("Frame everything", "View", self.frame_all, "F"),
             Entry("Select tool", "Tool", lambda: self.set_tool("select"), "W"),
+            Entry("Add rigid box node", "Node", lambda: self.add_object("rigid_box"), "Tab"),
+            Entry("Add fluid block node", "Node", lambda: self.add_object("fluid_block"), "Tab"),
+            Entry("Frame all nodes", "Node", self.node_view.frame_all, "Home"),
             Entry("Move tool", "Tool", lambda: self.set_tool("move"), "G"),
             Entry("Add box tool", "Tool", lambda: self.set_tool("add"), "Shift+A"),
             Entry("Delete selected", "Action", self.delete_selected, "X", enabled=self.selected is not None),
@@ -1021,10 +1090,11 @@ class MainWindow(QMainWindow):
     def _on_done(self, name: str, result) -> None:
         self.pending = max(0, self.pending - 1)
         if name in ("new_scene", "load_scene", "create_object", "delete_object", "set_param", "set_tank",
-                    "set_coupling", "set_settings", "undo", "redo", "translate_object"):
+                    "set_coupling", "set_settings", "undo", "redo", "translate_object", "remove_coupling"):
             self._refresh_scene()
         if name in ("new_scene", "load_scene", "add_marker", "remove_marker", "undo", "redo", "set_param",
-                    "set_settings", "create_object", "delete_object", "set_coupling", "set_tank", "translate_object"):
+                    "set_settings", "create_object", "delete_object", "set_coupling", "set_tank", "translate_object",
+                    "remove_coupling", "set_node_layout"):
             self._refresh_markers()
             self._update_undo_buttons()
         if name in ("undo", "redo"):
@@ -1128,6 +1198,8 @@ class MainWindow(QMainWindow):
             g.addChild(t)
             g.setExpanded(True)
         self.outliner.blockSignals(False)
+        self.node_view.set_graph(self.engine.describe_graph())
+        self.node_view.select_object(self.selected)
         self.slider.lanes = [(s, f"solver.{s}") for s, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids)) if objs]
         self.slider.fps = scene.settings.fps
         self.slider.update()
@@ -1174,6 +1246,7 @@ class MainWindow(QMainWindow):
         self.selected = name
         self.viewport.selected = name
         self.viewport.update()
+        self.node_view.select_object(name)
         self.show_props("object")
         for i in range(self.outliner.topLevelItemCount()):
             g = self.outliner.topLevelItem(i)
@@ -1368,6 +1441,8 @@ class MainWindow(QMainWindow):
             # viewport first: the right column starts narrow, outliner short
             self.resizeDocks([self.params_dock], [360], Qt.Horizontal)
             self.resizeDocks([self.outliner_dock, self.params_dock], [220, 600], Qt.Vertical)
+            self.resizeDocks([self.node_dock], [290], Qt.Vertical)
+            QTimer.singleShot(0, self.node_view.frame_all)
 
     def closeEvent(self, e):
         self.stop()
