@@ -64,6 +64,42 @@ The rules below are enforced in code where possible (`src/orrunfx/app/theme.py`,
 
 **Icons.** One original set drawn on a 16 px grid with a 1.5 px stroke and rounded joins, with a label or tooltip on every icon. No borrowed icons from other products.
 
+## Reference study: studio tool layouts
+
+Studied from public documentation, December 2026. Images are linked, not copied, and orrun-fx keeps its own visual design.
+
+**Houdini** ([main window](https://www.sidefx.com/docs/houdini/basics/ui.html), [screenshot](https://www.sidefx.com/docs/houdini/images/ui/main_window.jpg), [desktops and panes](https://www.sidefx.com/docs/houdini/basics/panes.html), [networks](https://www.sidefx.com/docs/houdini/network/index.html))
+- Main menus, then a **shelf** of one-click tools across the top. The shelf builds node setups for you, so beginners never need to touch the network.
+- The scene view is centre-left. A **toolbox** runs down its left edge (select, transform, snap, view) and **display options** run down its right edge. An **operation toolbar** above it shows the selected node's key parameters.
+- **Parameter editor** top-right and **network editor** bottom-right: the selection and its settings stay one glance apart.
+- **Playbar** along the bottom, with a status line and **cook controls** (auto-update on or off) for heavy scenes.
+- Everything is a pane with tabs, which can be split, maximized, torn off and **pinned** to a node. Layouts are saved as named **desktops** per task.
+- Nodes show **flags** (which is the output, bypass) and **badges** (status icons) under the name, and Tab opens a node menu right where you are.
+
+**Nuke** ([compositing workspace](https://learn.foundry.com/NUKE/content/getting_started/using_interface/using_compositing_env.html))
+- A node toolbar down the left, grouped by function. The viewer sits above the node graph, and the properties panel on the right stacks open nodes.
+- Every pane has a content menu in its corner to change what it shows.
+
+**Blender** (interface manual)
+- **Workspace tabs** across the top (Layout, Modeling, Shading, Animation and so on) switch whole layouts in one click.
+- Areas are split freely, and each has a header with its editor type.
+- The outliner is top-right, properties bottom-right, and the timeline bottom.
+- Tool shelf on the viewport's left (T), sidebar on its right (N).
+
+**What orrun-fx takes from this (in our own visual style):**
+
+| Convention | orrun-fx version | When |
+| --- | --- | --- |
+| Shelf of one-click tools | A **preset strip** above the viewport (Fluid tank, Cloth drape, Pod crash, spell presets) with thumbnails | With the preset browser |
+| In-viewport tool and display strips | Slim icon rails on the viewport's left (select, move, pin, cut) and right (shading, overlays, solver views) | Next UI milestone |
+| Selected-node quick bar | Key parameters of the selection shown in a bar over the viewport | With the node editor |
+| Parameters above the network | Right column: parameters on top, **node network** below, tabbed with Activity | With the node editor |
+| Saved desktops and workspaces | **Workspace tabs** in the header (Layout, Cloth, FX, Review), each a saved dock layout | Next UI milestone |
+| Pane tabs, maximize, pin | Every dock gets tabs, a maximize button and a pin to the selected object | Next UI milestone |
+| Cook controls | **Auto-cook toggle** and cook progress with cancel in the status area | Next UI milestone |
+| Flags and badges | Node flags (output, bypass, freeze) and state badges (cooking, cached, error) in our token colours | With the node editor |
+| Tab menu | Tab in the network and Ctrl+K anywhere open one fuzzy search over nodes, presets and commands | Next UI milestone |
+
 ## Heuristic review
 
 Each UI milestone ends with a written review against Nielsen's ten usability heuristics. Findings are fixed or logged before the milestone ships.
