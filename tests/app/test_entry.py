@@ -62,3 +62,19 @@ def test_open_a_scene_file(tmp_path):
         time.sleep(0.01)
     assert w.engine.scene.object_names() == ["water"]
     w.close()
+
+
+def test_windowed_exe_without_streams_logs_to_a_file(tmp_path, monkeypatch):
+    """A windowed orrunfx.exe has no stdout or stderr; Warp writes to them while it starts."""
+    import sys
+
+    from orrunfx.app import __main__ as M
+
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    M.ensure_streams()
+    print("hello from the app")
+    sys.stdout.flush()
+    assert sys.stdout is sys.stderr
+    assert "hello from the app" in (tmp_path / "orrun-fx" / "orrunfx.log").read_text(encoding="utf-8")

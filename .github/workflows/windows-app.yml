@@ -33,11 +33,13 @@ jobs:
           echo "version=$base.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
       - name: Build orrunfx.exe
         run: pyinstaller --noconfirm --distpath dist --workpath build packaging/orrunfx.spec
-      - name: Self-test the built app
-        shell: bash
+      - name: Self-test the built app (started like a double-click, with no console)
+        shell: pwsh
         run: |
-          ./dist/orrunfx/orrunfx.exe --self-test selftest-built.json || true
-          python -c "import json,sys; r=json.load(open('selftest-built.json')); print(json.dumps(r, indent=2)); sys.exit(0 if r['ok'] else 1)"
+          Start-Process -Wait -FilePath dist\orrunfx\orrunfx.exe -ArgumentList "--self-test","$pwd\selftest-built.json"
+          $r = Get-Content selftest-built.json | ConvertFrom-Json
+          $r | ConvertTo-Json -Depth 5
+          if (-not $r.ok) { throw "built app failed its self-test" }
       - name: Inno Setup
         shell: pwsh
         run: |

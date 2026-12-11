@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import platform
 import sys
 import time
@@ -86,7 +87,30 @@ def self_test(report_path: str) -> int:
     return 0 if ok else 1
 
 
+def log_dir() -> Path:
+    base = os.environ.get("LOCALAPPDATA") or os.path.join(Path.home(), ".local", "state")
+    return Path(base) / "orrun-fx"
+
+
+def ensure_streams() -> None:
+    """A windowed .exe starts with no stdout or stderr (they are None), and Warp, Newton and Python's
+    own warnings write to them. Send both to a log file the user can find and attach to a bug report."""
+    if sys.stdout is not None and sys.stderr is not None:
+        return
+    try:
+        d = log_dir()
+        d.mkdir(parents=True, exist_ok=True)
+        stream = open(d / "orrunfx.log", "a", encoding="utf-8", buffering=1)  # noqa: SIM115
+    except OSError:
+        stream = open(os.devnull, "w", encoding="utf-8")  # noqa: SIM115
+    if sys.stdout is None:
+        sys.stdout = stream
+    if sys.stderr is None:
+        sys.stderr = stream
+
+
 def main(argv: list[str] | None = None) -> int:
+    ensure_streams()
     args = parse(argv)
     if args.version:
         print(f"orrun-fx {__version__}")
