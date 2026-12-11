@@ -406,24 +406,28 @@ class Engine:
 
     def plan_outfit(self, description: str, name: str = "character") -> dict:
         """Turn a plain-English outfit description into an outfit spec without changing the scene.
-        Returns {outfit, used, ignored, notes}: edit the outfit and pass it to dress, or dress the description."""
+        Returns {outfit, used, ignored, notes, schema}: edit the outfit (schema is its JSON Schema, for filling
+        in what the words left out, e.g. from a picture) and pass it to dress, or dress the description."""
         from ..cloth.describe import parse_outfit
+        from ..cloth.outfit import outfit_schema
 
         try:
             o, report = parse_outfit(description, name)
         except ValueError as e:
             raise CommandError(str(e)) from None
-        return {"outfit": o.to_dict(), **report}
+        return {"outfit": o.to_dict(), **report, "schema": outfit_schema()}
 
     def dress(self, description: str = "", outfit: dict | None = None, name: str | None = None,
               motion: str | None = None, resolution: float | None = None, replace: bool = True) -> dict:  # fmt: skip
-        """Dress a box mannequin in an outfit drafted as real sewing patterns: tops (shirt, tunic, dress, robe;
-        length waist|hip|thigh|knee|calf|ankle, sleeves none|short|elbow|long, neckline round|v|boat,
-        fit fitted|regular|loose), skirts, capes, belts (buckle material) and belt items (pouch, sheath, canteen).
+        """Dress a box mannequin in an outfit drafted as real sewing patterns: tops (shirt, tunic, dress, robe,
+        hoodie; length waist|hip|thigh|knee|calf|ankle, sleeves none|short|elbow|long, neckline round|v|boat,
+        fit and sleeve_fit fitted|regular|loose, collar none|stand, hood), skirts and trousers (rise low|mid|high;
+        trousers thigh to ankle), capes, belts (buckle material) and belt items (pouch, sheath, canteen).
         Give a plain-English description, or an outfit spec ({name, body: {height, chest, waist, hips, arm_angle,
-        position}, pieces: [{kind, material, length, sleeves, neckline, fit, flare, buckle, items: [{kind, material,
-        side}]}], resolution, motion: still|sway}; see plan_outfit). Adds the mannequin (animated boxes named
-        <name>_torso ...), the garments, hardware and attachments; replaces an outfit of the same name."""
+        position}, pieces: [{kind, material, length, sleeves, neckline, fit, sleeve_fit, collar, hood, rise, flare,
+        buckle, items: [{kind, material, side}]}], resolution, motion: still|sway}; plan_outfit returns its JSON
+        Schema). Adds the mannequin (animated boxes named <name>_torso ...), the garments, hardware and
+        attachments; replaces an outfit of the same name."""
         from ..cloth.describe import parse_outfit
         from ..cloth.outfit import Outfit, OutfitError
         from ..cloth.outfit import dress as dress_scene

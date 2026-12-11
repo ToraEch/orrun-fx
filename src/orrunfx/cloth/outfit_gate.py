@@ -93,7 +93,9 @@ def check(engine, dressed, stats, track) -> list[tuple[str, bool, str]]:
     start = float(np.linalg.norm(np.diff(gm.positions[edge], axis=0), axis=1).sum())
     hip = next(b for b in scene.animated_boxes if b.name == f"{NAME}_pelvis")
     hip_top = hip.keys[0].position[2] + hip.half_extents[2]
-    zb = float(bx[:, 2].min())
+    # the height of the belt's lower edge along its length: the lowest single point is where an item
+    # hangs from it and pulls it down locally, which is not the belt slipping
+    zb = float(np.median(bx[edge, 2]))
     out.append(("belt cinches in (> 20 % shorter) and rests on the hips", length < 0.8 * start and hip_top - 0.025 < zb < hip_top + 0.03,
                 f"belt {start:.2f} m cut, {length:.2f} m worn; lower edge {zb:.3f} m, hips at {hip_top:.3f} m"))  # fmt: skip
 

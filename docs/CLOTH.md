@@ -59,12 +59,27 @@ canteen, and a wool cloak")` builds the outfit in three steps:
    example from a picture it has looked at, and pass it to `dress(outfit=...)`.
 2. **Spec to sewing patterns.** Each piece is drafted from the body's measurements as real flat panels: front and back
    with armholes and a neckline (round, V or boat), sleeves whose caps match the armholes, flare as a share of the
-   length, skirts as two flared panels, a cape as a sector of a circle, a belt as a strip. Pieces are placed around a
-   box mannequin in layers (skirt, then top, then belt, then cape), each rolled onto a cylinder or cone just clear of
-   what is under it, and seams are oriented so the nearer ends sew together.
+   length, skirts as two flared panels, trousers as a front and a back panel per leg with a crotch extension, a cape
+   as a sector of a circle, a belt as a strip. A top can have a stand collar (a front and a back band) or a two-piece
+   hood; their bottom edges are cut in segments as long as the neckline edges they are sewn to. Pieces are placed
+   around a box mannequin in layers (skirt or trousers, then top, then belt, then cape), each rolled onto a cylinder
+   or cone just clear of what is under it, and seams are oriented so the nearer ends sew together.
 3. **Sewing and wearing.** The sewing phase closes the seams, the belt shrinks across to cinch the top at the waist
-   and rests on the hips, the skirt's waist is gathered onto the waist, the cape is pinned along its top, and belt
-   items hang from the belt: pouches and sheaths are tied to it, a canteen hangs on a short strap from a ring.
+   and rests on the hips, the skirt's and trousers' waists are drawn onto the waist like a drawstring, the cape is
+   pinned along its top, and belt items hang from the belt: pouches and sheaths are tied to it, a canteen hangs on a
+   short strap from a ring.
+
+**Trousers start around each leg.** Rolled around the whole body, a trouser panel's inseam would have to pass
+between the thighs to close, and the solver locks up there. So each panel's rows are laid around the body's parts
+instead (`Panel.rings`, see `pattern.arrange`): below the crotch around its own leg (a superellipse that hugs the box,
+so the two legs' tubes do not touch), at the crotch around the hips with the crotch extension laid in under the body,
+and above it around the hips. Every seam then starts within 2 cm. The start pose is not the cut shape, so the ZOZO
+adapter gives the solver the flat pattern as the rest shape (`set_rest_vert_anim`); a shrinking belt in the same scene
+then shrinks through its rest shape too. Trousers are meshed at 4 cm or finer: coarser cloth locks up between the
+thighs while the waistband draws in.
+
+**For an agent or a vision model:** `plan_outfit` also returns the spec's JSON Schema (`outfit.outfit_schema()`), so a
+model that looks at a picture can fill in every field, not only the ones the sentence named.
 
 The spec:
 
@@ -73,12 +88,17 @@ The spec:
  "body": {"height": 1.75, "chest": 0.96, "waist": 0.80, "hips": 0.98, "arm_angle": 45, "position": [0, 0]},
  "pieces": [
    {"kind": "top", "material": "linen", "length": "waist | hip | thigh | knee | calf | ankle",
-    "sleeves": "none | short | elbow | long", "neckline": "round | v | boat", "fit": "fitted | regular | loose", "flare": null},
-   {"kind": "skirt", "length": "knee", "fit": "regular", "flare": null},
+    "sleeves": "none | short | elbow | long", "neckline": "round | v | boat", "fit": "fitted | regular | loose",
+    "sleeve_fit": "fitted | regular | loose | null", "collar": "none | stand", "hood": false, "flare": null},
+   {"kind": "skirt", "length": "knee", "fit": "regular", "rise": "low | mid | high", "flare": null},
+   {"kind": "pants", "length": "thigh | knee | calf | ankle", "fit": "regular", "rise": "mid", "flare": null},
    {"kind": "cape", "length": "knee", "flare": 0.3},
    {"kind": "belt", "material": "leather", "buckle": "brass | null",
     "items": [{"kind": "pouch | sheath | canteen", "material": null, "side": "auto | left | right | front | back"}]}]}
 ```
+
+Defaults: trousers are ankle length in cotton with a mid rise; a skirt sits low; everything else is hip length.
+One of each kind per outfit, and trousers and a skirt not together yet.
 
 The mannequin is boxes (chest, waist, hips, neck, head, arms in an A-pose, legs) sized from the measurements, named
 `<name>_torso`, `<name>_waist` and so on, so the outfit can be posed or swapped for an animated character later. The
@@ -130,10 +150,13 @@ Last CPU runs (resolution 0.04 m):
    has full contact, including cloth on cloth.
 6. **Strap through buckle** (sliding attachments) is roadmap stage 2 and not started.
 7. Cloth is not yet written to the USD cache or drawn in the viewport (UI thread).
-8. **Outfits, first milestone:** tops, skirts, capes and belts with box-shaped items; one of each per outfit; no
-   trousers, hoods, collars, cuffs or open fronts yet; seams where sleeve cap, shoulder and armhole meet close to
-   about 1 cm in the A-pose (fabric elsewhere closes to a few mm); the belt's leather takes its load at the buckle
-   ties (local stretch up to about 10 %) until straps slide through buckles; images go through an agent that writes
-   the spec (no local image-to-pattern model yet).
+8. **Outfits:** tops (with a stand collar or a hood), skirts, trousers, capes and belts with box-shaped items; one of
+   each per outfit; no jackets with open fronts, cuffs, pockets or pleats yet; no hood on a cape yet. Seams where
+   sleeve cap, shoulder and armhole meet close to about 1 cm in the A-pose, and where the hood or collar meets the
+   shoulder seam to about 2.5 cm at 3 to 4 cm resolution (fabric elsewhere closes to a few mm). Trousers in cotton
+   close to under 1 to 2 cm; stiff fabrics leave the crotch seams open more (denim about 2 cm, canvas about 3.5 cm),
+   until stitches can be made stronger for stiff cloth. The belt's leather takes its load at the buckle ties (local
+   stretch up to about 10 %) until straps slide through buckles; images go through an agent that writes the spec
+   (no local image-to-pattern model yet).
 9. **ZOZO limits for now:** one material per garment (the first panel's), colliders must be keyframed (no two-way
    coupling with simulated rigid bodies), and one ZOZO simulation per machine at a time.

@@ -36,7 +36,18 @@ GARMENTS: dict[str, tuple[str, dict]] = {
     "gown": ("top", {"length": "ankle", "fit": "loose"}),
     "robe": ("top", {"length": "ankle", "fit": "loose"}),
     "kaftan": ("top", {"length": "ankle", "fit": "loose"}),
+    "hoodie": ("top", {"length": "hip", "material": "cotton", "hood": True}),
+    "parka": ("top", {"length": "thigh", "material": "canvas", "hood": True, "fit": "loose"}),
+    "anorak": ("top", {"length": "hip", "material": "canvas", "hood": True}),
     "skirt": ("skirt", {"length": "knee"}),
+    "trousers": ("pants", {}),
+    "pants": ("pants", {}),
+    "slacks": ("pants", {"material": "wool"}),
+    "jeans": ("pants", {"material": "denim"}),
+    "breeches": ("pants", {"length": "knee"}),
+    "culottes": ("pants", {"length": "calf", "fit": "loose"}),
+    "shorts": ("pants", {"length": "thigh"}),
+    "leggings": ("pants", {"fit": "fitted", "material": "spandex"}),
     "kilt": ("skirt", {"length": "knee", "material": "wool", "fit": "fitted"}),
     "cape": ("cape", {"length": "hip"}),
     "mantle": ("cape", {"length": "hip"}),
@@ -73,21 +84,27 @@ FIT_WORDS = {
 NECK_WORDS = {"v": "v", "vneck": "v", "round": "round", "crew": "round", "scoop": "round", "boat": "boat", "bateau": "boat", "wide": "boat"}
 SIDE_WORDS = {"left": "left", "right": "right", "front": "front", "back": "back"}
 UNSUPPORTED = {
-    "trousers", "pants", "leggings", "shorts", "hat", "hood", "boots", "shoes", "sandals", "gloves", "scarf", "armor",
-    "armour", "necklace", "helmet", "mask", "socks", "apron", "harness", "backpack", "bandolier", "collar",
+    "hat", "boots", "shoes", "sandals", "gloves", "scarf", "armor", "armour", "necklace", "helmet", "mask", "socks",
+    "apron", "harness", "backpack", "bandolier", "pockets", "pocket", "buttons", "zip", "zipper", "pleats", "pleated",
 }  # fmt: skip
+HOOD_WORDS = {"hood", "hooded", "cowl"}
+COLLAR_WORDS = {"collar", "collared", "mandarin", "nehru", "band"}
+RISE_WORDS = {"high": "high", "highwaisted": "high", "low": "low", "lowrise": "low", "hipster": "low", "mid": "mid"}
+LOWER = ("skirt", "pants")
 STOP = {
     "a", "an", "the", "and", "with", "plus", "of", "on", "in", "at", "to", "her", "his", "their", "its", "some", "length",
     "sleeve", "sleeves", "sleeved", "neck", "neckline", "necked", "buckle", "fit", "cut", "wearing", "wears", "worn",
     "over", "under", "hanging", "from", "by", "side", "made", "character", "outfit", "simple", "plain", "line",
-    "is", "has", "who", "that", "dressed", "one", "pair", "style",
+    "is", "has", "who", "that", "dressed", "one", "pair", "style", "rise", "waisted", "up", "down",
 }  # fmt: skip
-LONG = {"top": "knee", "skirt": "ankle", "cape": "ankle"}
-SHORT = {"top": "waist", "skirt": "thigh", "cape": "hip"}
+LONG = {"top": "knee", "skirt": "ankle", "cape": "ankle", "pants": "ankle"}
+SHORT = {"top": "waist", "skirt": "thigh", "cape": "hip", "pants": "thigh"}
 
 
 def _words(text: str) -> list[str]:
     t = text.lower().replace("t-shirt", "tshirt").replace("v-neck", "vneck").replace("a-line", "flared")
+    t = re.sub(r"high[- ]waist(ed)?", "highwaisted", t)
+    t = re.sub(r"low[- ]rise", "lowrise", t)
     t = re.sub(r"[-/]", " ", t)
     return re.findall(r"[a-z]+", t)
 
@@ -123,6 +140,10 @@ def parse_outfit(text: str, name: str = "character") -> tuple[Outfit, dict]:
                 notes.append(f"a second {kind} ({head}) was left out: one {kind} per outfit for now")
                 ignored.append(head)
                 continue
+            if kind in LOWER and any(p.kind in LOWER for p in pieces):
+                notes.append(f"{head} was left out: trousers and a skirt together are not supported yet")
+                ignored.append(head)
+                continue
             piece = Piece(kind=kind, **defaults)
             pieces.append(piece)
             used.append(head)
@@ -155,6 +176,26 @@ def parse_outfit(text: str, name: str = "character") -> tuple[Outfit, dict]:
             if w in UNSUPPORTED:
                 ignored.append(w)
                 notes.append(f"{w}: not supported yet")
+            elif w in HOOD_WORDS:
+                if piece.kind == "top" and piece.collar == "none":
+                    piece.hood = True
+                    used.append(w)
+                else:
+                    ignored.append(w)
+                    notes.append(f"{w}: hoods go on tops for now (not on a {piece.kind}, nor with a collar)")
+            elif w in COLLAR_WORDS or (w == "stand" and nxt == "collar"):
+                if piece.kind == "top" and not piece.hood:
+                    piece.collar = "stand"
+                    used.append(w)
+                else:
+                    ignored.append(w)
+                    notes.append(f"{w}: collars go on tops for now (not on a {piece.kind}, nor with a hood)")
+            elif w in RISE_WORDS and piece.kind in LOWER and (w not in ("high", "low", "mid") or nxt in ("rise", "waisted", "waist")):
+                piece.rise = RISE_WORDS[w]
+                used.append(w)
+            elif sleeve_clause and w in FIT_WORDS and piece.kind == "top":
+                piece.sleeve_fit = FIT_WORDS[w]
+                used.append(w)
             elif w == "sleeveless" or (w == "no" and nxt.startswith("sleeve")):
                 piece.sleeves = "none"
                 used.append(w)

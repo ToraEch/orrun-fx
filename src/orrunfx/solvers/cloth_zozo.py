@@ -242,6 +242,8 @@ class ZozoClothSolver:
 
         sew_time = 0.0
         self._shrinking: dict[str, tuple[float, float]] = {}
+        self._rest: dict[str, tuple[np.ndarray, np.ndarray]] = {}  # garment: (flat as cut, flat as worn)
+        self._laid: set[str] = set()  # garments that start in a shape other than rolled flat cloth
         for g in scene.garments:
             if g.solver == self.name:
                 n_total += self._add_garment(app, zs, g, n_total)
@@ -255,6 +257,17 @@ class ZozoClothSolver:
                 self._attach(zs, a, sew_time)
 
         self.sew_time = sew_time
+        if self._laid:
+            # A garment laid around the body's parts (trousers) starts out of its cut shape, so its rest
+            # shape is given as the flat pattern; a keyframed shrink cannot share the scene with that,
+            # so shrinking garments then shrink through their rest shape too.
+            for name in self._laid | set(self._shrinking):
+                cut, worn = self._rest[name]
+                if name in self._shrinking and sew_time > 0:
+                    self._zobj[name].set_rest_vert_anim([0.0, sew_time], np.stack([cut, worn]))
+                else:
+                    self._zobj[name].set_rest_vert_anim([0.0], worn[None])
+            self._shrinking = {}
         if self._shrinking and sew_time <= 0:
             for name, (kx, ky) in self._shrinking.items():
                 self._zobj[name].param.set("shrink-x", kx).set("shrink-y", ky)
@@ -418,6 +431,7 @@ class ZozoClothSolver:
         # one material per garment for now: the first panel's (per-panel materials need spatial params)
         self._sheet_params(o, mats.sheet(g.panels[0].material), g.resolution)
         o.set_bend_rest_vert(flat)  # panels rest flat, as cut
+        cut = flat
         if shrinks:
             o.param.set("shrink-x", 1.0).set("shrink-y", 1.0)
             self._shrinking[g.name] = (float(shrink[0]), float(shrink[1]))
@@ -425,6 +439,9 @@ class ZozoClothSolver:
             flat = np.concatenate([
                 place(gm.rest[offs[i]:offs[i + 1]] * shrink, p.position, p.rotation, 0.0) for i, p in enumerate(g.panels)
             ])  # fmt: skip
+        self._rest[g.name] = (cut, flat)
+        if any(getattr(p, "rings", None) for p in g.panels):
+            self._laid.add(g.name)
         if len(gm.seam_pairs):
             o.stitch(f"{g.name}__seams")
         edges = {g.panels[i].name: gm.panel_edges[i] for i in range(len(g.panels))}
@@ -490,7 +507,15 @@ class ZozoClothSolver:
             if a.stiffness is not None:
                 pin.pull(float(a.stiffness))
             shift = np.asarray(zo.position, float) - x[0] if len(local_ids) == 1 else None
-            if a.gather != 1.0:
+            if a.slide_to is not None:
+                if len(local_ids) != 1:
+                    raise ValueError("slide_to moves one pinned point: attach it with 'panel:edge:k'")
+                if sew_time <= 0:
+                    raise ValueError("a sliding attachment needs a garment with a sewing time to slide in")
+                end = np.asarray(a.slide_to, float).reshape(1, 3)
+                self._script(pin, box, local, end, sew_time, shift)
+                local = end
+            elif a.gather != 1.0:
                 if not 0.3 <= a.gather <= 1.0:
                     raise ValueError(f"attachment gather {a.gather} is outside 0.3 to 1.0")
                 if sew_time <= 0:
