@@ -19,4 +19,35 @@ A character pipeline built on Gaussian splats instead of polygons, and built fro
 
 ## Status
 
-Early research and design. Nothing to build or run yet.
+Foundation in place: the character package format (v0.1), a reference writer, reader and validator,
+the splat binding maths, a stub character to build against, and one command API shared by a CLI and
+an MCP server. No real body, muscles, simulation or rendering yet.
+
+- Format spec: [docs/format/character-package.md](docs/format/character-package.md)
+- Research and roadmap: [docs/research-and-roadmap.md](docs/research-and-roadmap.md)
+
+## Try it
+
+```sh
+pip install -e ".[dev]"
+splatchar create-stub-character --out-dir out
+splatchar validate --path out/StubArm/stub_arm_v001/stub_arm.usda
+splatchar-mcp            # the same commands as MCP tools, over stdio
+pytest
+```
+
+## Layout
+
+| Path | What |
+| --- | --- |
+| `src/splatchar/conventions.py` | Units, axes, prim names, attribute names |
+| `src/splatchar/package.py` | Write and read versioned USD packages |
+| `src/splatchar/splats.py` | Splat binding and posing (numpy reference for GPU code) |
+| `src/splatchar/skinning.py` | Forward kinematics and linear blend skinning |
+| `src/splatchar/anatomy.py` | Muscle data |
+| `src/splatchar/validate.py` | Structured checks, the same for people and agents |
+| `src/splatchar/stub.py` | Stub arm character for building layers in parallel |
+| `src/splatchar/commands.py` | The one command API; `cli.py` and `mcp_server.py` wrap it |
+| `src/splatchar/cloud/runpod.py` | RunPod GPU jobs from Actions, light (4090) and heavy tiers; see [docs/CLOUD_GPU.md](docs/CLOUD_GPU.md) |
+
+Licensed GPL-3.0-or-later.
