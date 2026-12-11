@@ -409,8 +409,8 @@ def test_hammering_keys_while_cooking(app, window, errors):
             w.select(names[0])
             if w.selected is None:
                 continue
-            w._edit(w.selected, "density" if w.engine.get_object(w.selected)["kind"] == "rigid_box" else "viscosity",
-                    None, 500.0 + i)
+            # both kinds have a density; the test must not read the engine itself, the worker may be mid-undo
+            w._edit(w.selected, "density", None, 500.0 + i)
         pump(app, 0.005)
     w.stop()
     settle(app, w)

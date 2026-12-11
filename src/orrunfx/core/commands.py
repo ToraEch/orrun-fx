@@ -406,7 +406,10 @@ class Engine:
 
     @_guarded(mutates=False)
     def get_param(self, name: str, param: str) -> Any:
-        return self.get_object(name)[param]
+        obj = self.get_object(name)
+        if not isinstance(param, str) or param not in obj:
+            raise CommandError(f"{name!r} has no parameter {param!r}; it has {sorted(obj)}")
+        return obj[param]
 
     @_guarded(mutates=True)
     def set_coupling(self, source: str, target: str, mode: str = "lagged") -> list[dict]:

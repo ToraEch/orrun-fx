@@ -52,6 +52,7 @@ from .viewport import Viewport
 from .widgets import Area, AreaHeader, PropPanel, icon_button, join
 from .worker import SimWorker, Snapshot
 
+SCENE_FILTER = "orrun-fx scenes (*.orrun *.json)"
 NODE_OWNER = "__node__:"  # prefix of a property field's owner when it edits a graph node
 
 
@@ -804,17 +805,21 @@ class MainWindow(QMainWindow):
         self.send("new_scene")
 
     def open_scene(self) -> None:
-        path, _ = QFileDialog.getOpenFileName(self, "Open Scene", "", "orrun-fx scenes (*.json)")
+        path, _ = QFileDialog.getOpenFileName(self, "Open Scene", "", SCENE_FILTER)
         if path:
-            self.stop()
-            self.cancel_cook()
-            self.preset = None
-            self._clear_cache()
-            self.send("load_scene", path=path)
-            self.send("build")
+            self.open_path(path)
+
+    def open_path(self, path: str) -> None:
+        """Open a scene file (from the menu, the command line or a double-clicked .orrun file)."""
+        self.stop()
+        self.cancel_cook()
+        self.preset = None
+        self._clear_cache()
+        self.send("load_scene", path=path)
+        self.send("build")
 
     def save_scene(self) -> None:
-        path, _ = QFileDialog.getSaveFileName(self, "Save Scene As", "scene.json", "orrun-fx scenes (*.json)")
+        path, _ = QFileDialog.getSaveFileName(self, "Save Scene As", "scene.orrun", SCENE_FILTER)
         if path:
             self.send("save_scene", path=path)
 
