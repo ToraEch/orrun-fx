@@ -19,6 +19,8 @@ dependencies = [
   "PyOpenGL>=3.1.7",
   "scipy>=1.11",
   "opentimelineio>=0.17",
+  "pedalboard>=0.9",
+  "praat-parselmouth>=0.4.4",
 ]
 
 [project.optional-dependencies]

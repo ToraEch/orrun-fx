@@ -9,7 +9,7 @@ orrunfx-mcp                      # stdio; every tool
 orrunfx-mcp --groups scene,run   # optional: load fewer tools for a small context window
 ```
 
-Groups: `scene`, `nodes`, `cloth`, `run`, `cache`, `history`, `markers`, `acoustics` (set acoustics, see AUDIO.md). Together they are the whole API; loading fewer is only a context-size option.
+Groups: `scene`, `nodes`, `cloth`, `run`, `cache`, `history`, `markers`, `acoustics` (set acoustics), `foley` (foley from sim events), `voice` (dialogue, creature voices, lip-sync; all three in AUDIO.md). Together they are the whole API; loading fewer is only a context-size option.
 
 `orrunfx-skill mcp-config` prints the server entry for your machine, ready to paste.
 

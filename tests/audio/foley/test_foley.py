@@ -1,4 +1,4 @@
-"""Foley from sim events: spotting, frame-exact placement, REAPER projects, LoRA datasets."""
+"""Foley from sim events: spotting, frame-exact placement, Resolve (OTIO) timelines, LoRA datasets."""
 
 import json
 import sys

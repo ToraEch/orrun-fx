@@ -11,6 +11,11 @@
     orrunfx-audio foley-render events.json out/ [--generator sa3|library] [--library dir] [--lora foley.safetensors]
     orrunfx-audio foley-dataset ours/ licensed/ --out ds/
     orrunfx-audio foley-train-plan ds/ lora_out/ [--steps 2000]
+    orrunfx-audio voice-fx take.wav out.wav [--chain large_creature|chain.json]
+    orrunfx-audio voice-profiles voices/
+    orrunfx-audio voice-lines lines.csv voices/ out/ [--fps 24]
+    orrunfx-audio voice-design "a line of text" "a description of the voice" ref.wav
+    orrunfx-audio voice-a2f
 """
 
 from __future__ import annotations
@@ -77,6 +82,23 @@ def main(argv: list[str] | None = None) -> int:
     ft.add_argument("save_dir")
     ft.add_argument("--steps", type=int, default=2000)
     ft.add_argument("--rank", type=int, default=16)
+    vf = sub.add_parser("voice-fx", help="run a take through a creature voice chain")
+    vf.add_argument("take")
+    vf.add_argument("out")
+    vf.add_argument("--chain", default="large_creature")
+    vp = sub.add_parser("voice-profiles", help="check and list voice profiles")
+    vp.add_argument("folder")
+    vl = sub.add_parser("voice-lines", help="process a dialogue line sheet into stems and a Resolve timeline")
+    vl.add_argument("lines")
+    vl.add_argument("voices")
+    vl.add_argument("out_dir")
+    vl.add_argument("--fps", type=float, default=24.0)
+    vd = sub.add_parser("voice-design", help="make a reference voice from a description (Qwen3-TTS)")
+    vd.add_argument("text")
+    vd.add_argument("instruct")
+    vd.add_argument("out")
+    vd.add_argument("--language", default="English")
+    sub.add_parser("voice-a2f", help="where the Blender Audio2Face importer is")
     a = p.parse_args(argv)
 
     from .acoustics.geometry import SceneError
@@ -102,7 +124,7 @@ def _run(a):
         return pipeline.export_blend(a.blend, a.out, a.frame)
     if a.cmd == "materials":
         return materials.library()
-    if a.cmd.startswith("foley"):
+    if a.cmd.startswith(("foley", "voice")):
         from ..core.commands import CommandError, Engine
 
         e = Engine()
@@ -113,6 +135,16 @@ def _run(a):
                 return e.foley_render(a.events, a.out_dir, a.generator, a.library, a.lora, a.length, a.fps, a.room_ir)
             if a.cmd == "foley-dataset":
                 return e.foley_build_dataset(a.sources, a.out, a.max_len)
+            if a.cmd == "voice-fx":
+                return e.voice_fx(a.take, a.out, a.chain)
+            if a.cmd == "voice-profiles":
+                return e.voice_profiles(a.folder)
+            if a.cmd == "voice-lines":
+                return e.voice_lines(a.lines, a.voices, a.out_dir, a.fps)
+            if a.cmd == "voice-design":
+                return e.voice_design_reference(a.text, a.instruct, a.out, a.language)
+            if a.cmd == "voice-a2f":
+                return e.voice_a2f_importer()
             return e.foley_train_plan(a.data_dir, a.save_dir, a.steps, a.rank)
         except CommandError as err:
             raise ValueError(str(err)) from None

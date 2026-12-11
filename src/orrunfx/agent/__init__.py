@@ -38,6 +38,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
                   "acoustics_set_material", "acoustics_materials", "acoustics_estimate", "acoustics_bake",
                   "acoustics_convolve"),
     "foley": ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan"),
+    "voice": ("voice_fx", "voice_profiles", "voice_lines", "voice_design_reference", "voice_a2f_importer"),
 }  # fmt: skip
 
 

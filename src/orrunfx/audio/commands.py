@@ -24,11 +24,15 @@ def _guard(fn):
         from .foley.dataset import DatasetError
         from .foley.render import RenderError
         from .foley.spotting import SpottingError
+        from .voice.convert import ConvertError
+        from .voice.fx import FxError
+        from .voice.lines import LineError
+        from .voice.tts import TTSError
 
         try:
             return fn(self, *a, **kw)
-        except (SceneError, SteamAudioError, SpottingError, RenderError, DatasetError, KeyError,
-                FileNotFoundError) as e:
+        except (SceneError, SteamAudioError, SpottingError, RenderError, DatasetError, ConvertError, FxError,
+                LineError, TTSError, KeyError, FileNotFoundError) as e:
             raise CommandError(str(e).strip("'\"")) from None
 
     return wrapper
@@ -236,6 +240,60 @@ class AudioCommands:
 
         return plan(data_dir, save_dir, LoraSettings(steps=steps, rank=rank))
 
+    # -- voice ------------------------------------------------------------------------------------------------
+    @_guard
+    def voice_fx(self, take: str, out: str, chain: Any = "large_creature") -> dict:
+        """Run a WAV through a voice effects chain: a preset (neutral, large_creature, small_creature, growl, hollow,
+        radio), a dict, or a JSON file. Pitch and formants are shifted separately (WORLD when pyworld is installed, else
+        Rubber Band plus a cepstral envelope warp), then pedalboard effects."""
+        from .acoustics.pipeline import read_wav, write_wav
+        from .voice import fx
+
+        if not Path(take).is_file():
+            raise FileNotFoundError(f"no such file: {take}")
+        x, sr = read_wav(take)
+        y = fx.apply(x, sr, chain)
+        write_wav(Path(out), y, sr)
+        return {"out": out, "seconds": y.shape[1] / sr, "presets": sorted(fx.PRESETS)}
+
+    @_guard
+    def voice_profiles(self, folder: str) -> list[dict]:
+        """Check every voice profile (*.json) in a folder and list them (name, kind, reference, fx)."""
+        from .voice.lines import VoiceProfile
+
+        out = []
+        for p in sorted(Path(folder).glob("*.json")):
+            v = VoiceProfile.load(p)
+            out.append({"file": p.name, "name": v.name, "kind": v.kind, "reference": v.reference,
+                        "fx": v.fx if isinstance(v.fx, str | type(None)) else "custom"})
+        return out
+
+    @_guard
+    def voice_lines(self, lines: str, voices: str, out_dir: str, fps: float = 24.0) -> dict:
+        """Process a line sheet: actors' takes levelled, creature takes converted to their reference voice (MeanVC)
+        plus effects, background lines spoken by Qwen3-TTS; writes per-character stems, a mix and dialogue.otio."""
+        from .voice.lines import run
+
+        return run(lines, voices, out_dir, fps)
+
+    @_guard
+    def voice_design_reference(self, text: str, instruct: str, out: str, language: str = "English") -> dict:
+        """Make a voice from a description with Qwen3-TTS VoiceDesign and save it as a reference clip (what a
+        creature's takes are converted to, or a background character's voice to clone)."""
+        from .acoustics.pipeline import write_wav
+        from .voice import tts
+
+        x, sr = tts.design(text, instruct, language)
+        write_wav(Path(out), x[None, :], sr)
+        return {"out": out, "seconds": len(x) / sr, "sample_rate": sr}
+
+    @_guard
+    def voice_a2f_importer(self) -> dict:
+        """Where the Blender Audio2Face importer is and the ARKit shape-key names it animates."""
+        from .voice.blender import a2f_import
+
+        return {"script": str(Path(a2f_import.__file__).resolve()), "names": list(a2f_import.ARKIT)}
+
 
 ACOUSTICS_COMMANDS = (
     "acoustics_status", "acoustics_fetch_steam_audio", "acoustics_load", "acoustics_export_blend", "acoustics_box",
@@ -243,3 +301,4 @@ ACOUSTICS_COMMANDS = (
     "acoustics_estimate", "acoustics_bake", "acoustics_convolve",
 )  # fmt: skip
 FOLEY_COMMANDS = ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan")
+VOICE_COMMANDS = ("voice_fx", "voice_profiles", "voice_lines", "voice_design_reference", "voice_a2f_importer")

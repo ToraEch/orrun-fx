@@ -91,3 +91,36 @@ MCP group `foley`: `foley_spot`, `foley_render`, `foley_build_dataset`, `foley_t
 `foley-dataset` slices recordings into one-shots at their onsets, captions them in the same vocabulary (from a sidecar `.txt` or the file name; UCS names work), resamples to 44.1 kHz and writes Stable Audio 3's `clip.wav` + `clip.txt` pairs with a `manifest.json` of where every clip came from. **Every source folder needs a `licence.json`** with `commercial` and `ai_training` both true, or it is refused: most commercial sound libraries forbid AI training. Good sources: your own foley sessions, CC0 recordings, and sounds made by the physical sound engine.
 
 `foley-train-plan` prints the `scripts/train_lora.py` command (Small SFX base, DoRA rank 16, 2000 steps, 3 s clips, `seconds_total` excluded so a small dataset does not hijack the length conditioner) with a time and cost estimate. Small SFX trains in about 2.5 GB of VRAM, so the local 4090 does it in minutes; a 4090 pod costs well under US$1.
+
+# Voice kit: dialogue, creatures, lip-sync
+
+The cast records most roles themselves; the kit keeps their performance and changes only what has to change. Text to speech is for background characters. Everything is free and runs on the local GPU.
+
+```
+orrunfx-audio voice-profiles voices/                          # check every character's voice profile
+orrunfx-audio voice-lines sc12_lines.csv voices/ sc12_dialogue/  # takes -> levelled lines, stems, dialogue.otio
+orrunfx-audio voice-fx take.wav creature_take.wav --chain large_creature
+orrunfx-audio voice-design "We should not be here." "a huge creature, slow, deep, gravelly, calm" voices/beast_ref.wav
+orrunfx-audio voice-a2f                                       # where the Blender lip-sync importer is
+```
+
+MCP group `voice`: `voice_fx`, `voice_profiles`, `voice_lines`, `voice_design_reference`, `voice_a2f_importer`.
+
+**Voice profiles** (one JSON per character, kept with the film's files, not in this repository) say what happens to that character's lines. `kind` is `actor` (the take as recorded, levelled), `creature` (the take converted to the profile's `reference` voice with MeanVC, then the `fx` chain) or `background` (Qwen3-TTS speaks the line's `text`: `tts.instruct` designs a voice from a description, `tts.ref_audio` + `tts.ref_text` clone one so the character keeps one voice all film). `loudness` sets the target (default -27 LUFS, a usual dialogue stem level).
+
+**Line sheet**: CSV or JSON with `id`, `character`, `start` (seconds), and `take` (a WAV, relative to the sheet) or `text`. Out come `lines/<id>.wav`, `dialogue_<character>.wav` stems, `dialogue_mix.wav` and `dialogue.otio` (one track per character, frame-aligned and sample exact as with foley) for DaVinci Resolve.
+
+**Creature chain** (`voice/fx.py`): pitch and formants (vocal-tract size) move separately, which is what makes a voice sound big or small: `pitch_semitones`, `formant_ratio` (under 1 = bigger), `growl`, `breath`, `sub_octave`, then any Spotify pedalboard effects (filters, distortion, chorus, compressor ...) and `gain_db`. Presets: `neutral`, `large_creature`, `small_creature`, `growl`, `hollow`, `radio`; a character's own chain is a JSON file next to its profile. The engine is WORLD (`pyworld`) when installed, else Praat's Change Gender (`praat-parselmouth`, installed by default, wheels for every platform), else a numpy-only fallback whose formant shifts come out weaker. Tests measure the pitch interval within 3 % on every engine and the formant direction.
+
+**Voice conversion** runs MeanVC (Apache 2.0) from its own checkout as a subprocess, so its PyTorch stack stays separate: clone github.com/ASLP-lab/MeanVC, run its `download_ckpt.py`, put `wavlm_large_finetune.pth` where its README says, and set `ORRUNFX_MEANVC_ROOT` (and `ORRUNFX_MEANVC_PYTHON` if it has its own environment). Get each cast member's written consent before making a model of their voice.
+
+**Background TTS**: `pip install qwen-tts` (Apache 2.0, CUDA GPU; the 1.7B models fit the 4090).
+
+**Lip-sync**: `src/orrunfx/audio/voice/blender/a2f_import.py` is a plain Blender module (bpy only). It reads Audio2Face's blendshape JSON (`facsNames`, `weightMat`, `exportFps`) or CSV (`timeCode`, `blendShapes.*`) and keys a mesh's shape keys by ARKit name (case-insensitive, any `blendShapes.` prefix), resampled to the scene's frame rate, with an optional `name_map` and `strength`. Channels the mesh lacks are reported, never guessed.
+
+```python
+import a2f_import
+a2f_import.apply(bpy.data.objects["Head"], a2f_import.load("line_042_a2f.json"), start_frame=101)
+```
+
+Licences: MeanVC, Qwen3-TTS: Apache 2.0. Praat/parselmouth, pedalboard: GPL-3. WORLD: modified BSD. Audio2Face-3D: MIT SDK, NVIDIA Open Model licence (commercial use allowed).
