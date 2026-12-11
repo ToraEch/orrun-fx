@@ -243,7 +243,7 @@ def test_cli_pick_kinds(monkeypatch, capsys):
 @pytest.mark.parametrize("minutes,approved,gpu,ask", [
     (20, False, runpod.DEFAULT_GPU, False),
     (60, False, runpod.DEFAULT_GPU, False),   # an hour on a 4090 stays on a 4090
-    (90, False, runpod.DEFAULT_GPU, True),    # 45 min on a faster card: ask Tora first, stay on a 4090
+    (90, False, runpod.DEFAULT_GPU, True),    # ~56 min on a faster card: ask Tora first, stay on a 4090
     (90, True, runpod.FAST_GPU, False),       # approved (or no reply in 10 min)
 ])
 def test_pick_gpu_rules(minutes, approved, gpu, ask):

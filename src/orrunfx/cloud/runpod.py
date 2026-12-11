@@ -45,8 +45,8 @@ from typing import Any, Callable
 API_URL = "https://api.runpod.io/v2"
 GITHUB_API = "https://api.github.com"
 DEFAULT_GPU = "NVIDIA GeForce RTX 4090"
-FAST_GPU = "NVIDIA H100 80GB HBM3"
-FAST_GPU_SPEEDUP = 2.0  # rough H100 vs 4090 speed on our kernels, used only for the routing estimate
+FAST_GPU = "NVIDIA GeForce RTX 5090"  # render-safe and cheapest of the faster cards; H100/B200 only by hand, never for renders
+FAST_GPU_SPEEDUP = 1.6  # rough RTX 5090 vs 4090 speed on our kernels, used only for the routing estimate
 FAST_GPU_AFTER_MINUTES = 60.0  # a faster card only for jobs longer than this on a 4090
 ASK_ABOVE_MINUTES = 30.0  # ask Tora before a faster-card job longer than this
 DEFAULT_IMAGE = "nvidia/cuda:12.8.1-runtime-ubuntu24.04"

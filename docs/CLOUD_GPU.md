@@ -75,7 +75,7 @@ waits for it that a pod could do now.
 
 - No cap on pods running at once: each short run starts its own. Push runs no longer queue behind
   each other either (each has its own concurrency group); a new PR push still cancels that PR's older run.
-- Pod card: an RTX 4090. A faster card (`FAST_GPU`, an H100) only for a job estimated at over an hour on
+- Pod card: an RTX 4090. A faster card (`FAST_GPU`, an RTX 5090; H100 or B200 only by hand and never for renders) only for a job estimated at over an hour on
   a 4090 (`est_minutes` input, `runpod.py pick-gpu`). If it would still run over 30 minutes on the
   faster card, ask Tora first and go ahead if there is no reply within 10 minutes (`approved` input);
   without approval the job stays on a 4090.
