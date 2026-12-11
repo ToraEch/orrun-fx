@@ -1,0 +1,74 @@
+# Liquid look test: simulate a splash on the local RTX 4090 and render stills in Blender Cycles.
+# Runs on pushes that touch examples/liquid_look, or by hand.
+name: look-test
+
+on:
+  push:
+    paths: ["examples/liquid_look/**", ".github/workflows/look-test.yml"]
+  workflow_dispatch:
+    inputs:
+      spacing:
+        description: Particle spacing in metres (smaller = more particles)
+        default: "0.006"
+      frames:
+        description: Frames to render, space separated
+        default: "3 4 5 6 8"
+
+permissions:
+  contents: read
+
+jobs:
+  look:
+    runs-on: [self-hosted, local-gpu]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      SPACING: ${{ inputs.spacing || '0.006' }}
+      FRAMES: ${{ inputs.frames || '3 4 5 6 8' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: nvidia-smi
+      - name: Install
+        run: |
+          PY=$(command -v python || command -v python3)
+          "$PY" -m venv .venv
+          if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+          "$VPY" -m pip install -q -U pip
+          "$VPY" -m pip install -q -e .
+      - name: Find Blender
+        run: |
+          BL=$(command -v blender || true)
+          if [ -z "$BL" ]; then
+            BL=$(ls -d "/c/Program Files/Blender Foundation"/Blender*/blender.exe \
+                 "/c/Program Files (x86)/Steam/steamapps/common/Blender/blender.exe" \
+                 "/c/Users/$USERNAME/AppData/Local/Programs"/Blender*/blender.exe 2>/dev/null | sort -V | tail -n1 || true)
+          fi
+          if [ -z "$BL" ]; then
+            BL=$(powershell -NoProfile -Command "(Get-ChildItem -Path 'C:\Program Files','C:\Users\$env:USERNAME','D:\' -Filter blender.exe -Recurse -Depth 5 -ErrorAction SilentlyContinue | Select-Object -First 1).FullName" | tr -d '\r')
+          fi
+          echo "Blender: $BL"
+          test -n "$BL"
+          "$BL" --version | head -n1
+          echo "BL=$BL" >> "$GITHUB_ENV"
+      - name: Simulate splash (CUDA)
+        run: |
+          last=$(echo $FRAMES | tr ' ' '\n' | sort -n | tail -n1)
+          first=$(echo $FRAMES | tr ' ' '\n' | sort -n | head -n1)
+          time "$VPY" examples/liquid_look/splash_sim.py --spacing "$SPACING" --frames "$last" --dump-from "$first" --out out/frames --device cuda:0 2>&1 | grep -v "^Module"
+      - name: Render (Cycles, OptiX)
+        run: |
+          mkdir -p out/renders
+          for f in $FRAMES; do
+            n=$(printf '%03d' $f)
+            "$BL" --background --factory-startup --python examples/liquid_look/render_splash.py -- \
+              --npz "out/frames/f$n.npz" --out "$PWD/out/renders/water_f$n.png" --samples 1024 --res 1920x1080 2>&1 \
+              | grep -v "Sample\|Fra:" | tail -n 8
+          done
+          ls -la out/renders
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liquid-look-${{ github.run_id }}
+          path: out/renders/*.png
