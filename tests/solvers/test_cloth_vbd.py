@@ -100,6 +100,7 @@ def test_reaction_forces_carry_the_cloth_weight():
     pose = BoxColliders(1, wp.array([wp.transform((0, 0, 0.5), wp.quat_identity())], dtype=wp.transform),
                         wp.array([wp.vec3(0.3, 0.3, 0.05)], dtype=wp.vec3),
                         wp.zeros(1, dtype=wp.spatial_vector), wp.array([0], dtype=wp.int32))  # fmt: skip
+    # the pose sits on Warp's default device: CUDA on GPU machines, so this also covers cross-device colliders
     for _ in range(24):
         c.set_colliders("rigid", pose)
         run(c, 1)

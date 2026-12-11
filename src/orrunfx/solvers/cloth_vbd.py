@@ -582,8 +582,10 @@ class ClothSolver:
             return
         if colliders.count != ids.shape[0]:
             raise ValueError(f"{source}: expected {ids.shape[0]} colliders, got {colliders.count}")
-        wp.launch(_set_mirrors, colliders.count, [ids, colliders.transform, colliders.velocity, self._base_q, self._base_qd],
-                  device=self.device)  # fmt: skip
+        # the source solver may live on another device (e.g. animated colliders on the CPU, cloth on CUDA)
+        q = colliders.transform if colliders.transform.device == ids.device else colliders.transform.to(ids.device)
+        qd = colliders.velocity if colliders.velocity.device == ids.device else colliders.velocity.to(ids.device)
+        wp.launch(_set_mirrors, colliders.count, [ids, q, qd, self._base_q, self._base_qd], device=self.device)
         self._tau = 0.0
 
     def reaction_forces(self, source: str) -> ForceBatch | None:
