@@ -128,3 +128,52 @@ def test_cli_pick(monkeypatch, capsys):
     monkeypatch.setattr(runpod, "local_runner_free", lambda repo, label, pat: True)
     runpod.main(["pick", "--repo", "o/r"])
     assert capsys.readouterr().out.strip() == "local"
+
+
+def _ghcr(token_status=200, manifest_status=200, calls=None):
+    def transport(method, url, headers, body):
+        if calls is not None:
+            calls.append((method, url, headers))
+        if url.startswith("https://ghcr.io/token"):
+            return token_status, json.dumps({"token": "anon"}).encode()
+        return manifest_status, b""
+    return transport
+
+
+def test_image_public_uses_anonymous_token_then_manifest_head():
+    calls = []
+    assert runpod.image_public("ghcr.io/acme/img:latest", _ghcr(calls=calls))
+    assert calls[0][1] == "https://ghcr.io/token?scope=repository:acme/img:pull"
+    method, url, headers = calls[1]
+    assert (method, url) == ("HEAD", "https://ghcr.io/v2/acme/img/manifests/latest")
+    assert headers["Authorization"] == "Bearer anon"
+
+
+@pytest.mark.parametrize("token_status, manifest_status", [(401, 200), (200, 401), (200, 404)])
+def test_image_private_or_missing_is_not_public(token_status, manifest_status):
+    assert not runpod.image_public("ghcr.io/acme/img:latest", _ghcr(token_status, manifest_status))
+
+
+def test_image_public_only_for_ghcr():
+    assert not runpod.image_public("docker.io/library/ubuntu:24.04", _ghcr())
+
+
+def test_pick_image_falls_back_to_plain_cuda():
+    assert runpod.pick_image("ghcr.io/a/b:latest", _ghcr()) == "ghcr.io/a/b:latest"
+    assert runpod.pick_image("ghcr.io/a/b:latest", _ghcr(manifest_status=401)) == runpod.DEFAULT_IMAGE
+
+    def offline(*_):
+        raise OSError("no network")
+    assert runpod.pick_image("ghcr.io/a/b:latest", offline) == runpod.DEFAULT_IMAGE
+
+
+def test_bootstrap_skips_install_on_prebuilt_image():
+    b = runpod.RUNNER_BOOTSTRAP
+    assert "if [ ! -x /actions-runner/config.sh ]; then" in b
+    assert b.index("apt-get install") < b.index("fi\ncd /actions-runner") < b.index("./config.sh")
+
+
+def test_cli_pick_image(monkeypatch, capsys):
+    monkeypatch.setattr(runpod, "pick_image", lambda image: f"picked:{image}")
+    assert runpod.main(["pick-image", "--image", "ghcr.io/x/y:latest"]) == 0
+    assert capsys.readouterr().out.strip() == "picked:ghcr.io/x/y:latest"
