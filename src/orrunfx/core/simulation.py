@@ -20,17 +20,32 @@ def default_device(requested: str | None = None) -> str:
 
 
 class Simulation:
-    def __init__(self, scene: Scene, substeps: int = 48, sync_steps: int | None = None):
+    def __init__(
+        self,
+        scene: Scene,
+        substeps: int = 48,
+        sync_steps: int | None = None,
+        cloth_substeps: int = 48,
+        cloth_backend: str = "vbd",
+    ):
         from ..solvers.rigid_newton import NewtonRigidSolver
         from ..solvers.sph_fluid import SPHFluidSolver
 
         self.scene = scene
         self.device = default_device(scene.settings.device)
         solvers = {}
+        if scene.animated_boxes:
+            from ..solvers.animated import AnimatedSolver
+
+            solvers["anim"] = AnimatedSolver()
         if scene.rigid_boxes:
             solvers["rigid"] = NewtonRigidSolver(substeps=substeps)
         if scene.fluids:
             solvers["fluid"] = SPHFluidSolver(substeps=substeps)
+        if scene.garments or scene.straps or scene.hardware:
+            from ..solvers.cloth_vbd import ClothSolver
+
+            solvers["cloth"] = ClothSolver(substeps=cloth_substeps, backend=cloth_backend)
         for s in solvers.values():
             s.build(scene, self.device)
         rules = [CouplingRule.from_dict(r) for r in scene.coupling if r["source"] in solvers and r["target"] in solvers]

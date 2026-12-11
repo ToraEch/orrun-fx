@@ -27,6 +27,8 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
   3. Switchable constraints: latches, snaps and pins that engage or release at a chosen frame or when parts touch, keyframable or triggered by a character's hand (stretch goal).
   4. Interactive adjustment: a character tightens or unbuckles a strap in a shot, driven by animation contacts (stretch goal). Until then, animate the adjustment with a rig and let the sim handle the loose parts.
 
+**Progress:** the cloth engine's first milestone is in (pattern garments, sewing, straps, hardware, materials, animated colliders, VBD adapter in the coupler) with its own cloth gate: see [CLOTH.md](CLOTH.md). Next: rod-based straps, mesh colliders and hardware, destruction.
+
 **Gate:** the cryo pod hull breaks apart on impact while a pilot in a cryosuit with straps is thrown around inside; cloth collides with debris through the coupler.
 
 ## Phase 3: Smoke and fire

@@ -12,13 +12,13 @@ import warp as wp
 
 from ..coupling.interfaces import BoxColliders, ForceBatch
 from ..scene.scene import Scene
+from .statics import WALL, add_static_colliders  # noqa: F401  (WALL re-exported)
 
 # Bit-exact re-runs on GPU: float atomics (the per-body reaction sums) are
 # reduced in a fixed order. Set per module, because module options are fixed
 # when the module is imported, before any global config change could apply.
 wp.set_module_options({"deterministic": wp.DeterministicMode.RUN_TO_RUN})
 
-WALL = 0.1  # half-thickness of the static tank walls [m]
 
 
 @wp.kernel
@@ -45,7 +45,7 @@ class NewtonRigidSolver:
         self.device = device
         b = newton.ModelBuilder(up_axis=newton.Axis.Z, gravity=wp.vec3(*scene.settings.gravity))
         self._add_tank(b, scene)
-        boxes = [o for o in scene.rigid_boxes if o.solver == self.name]
+        boxes = [o for o in scene.colliders() if o.solver == self.name]
         self.names = [o.name for o in boxes]
         for o in boxes:
             body = b.add_body(xform=wp.transform(o.position, wp.quat_identity()), label=o.name)
@@ -66,21 +66,7 @@ class NewtonRigidSolver:
         self.reset()
 
     def _add_tank(self, b, scene: Scene) -> None:
-        if scene.tank is None:
-            b.add_ground_plane()
-            return
-        lo, hi = np.array(scene.tank.lo), np.array(scene.tank.hi)
-        c, h = (lo + hi) / 2, (hi - lo) / 2
-        cfg = newton.ModelBuilder.ShapeConfig(mu=0.5)
-        walls = [
-            ((c[0], c[1], lo[2] - WALL), (h[0] + 2 * WALL, h[1] + 2 * WALL, WALL)),  # floor
-            ((lo[0] - WALL, c[1], c[2]), (WALL, h[1] + 2 * WALL, h[2])),
-            ((hi[0] + WALL, c[1], c[2]), (WALL, h[1] + 2 * WALL, h[2])),
-            ((c[0], lo[1] - WALL, c[2]), (h[0], WALL, h[2])),
-            ((c[0], hi[1] + WALL, c[2]), (h[0], WALL, h[2])),
-        ]
-        for pos, he in walls:
-            b.add_shape_box(-1, xform=wp.transform(pos, wp.quat_identity()), hx=he[0], hy=he[1], hz=he[2], cfg=cfg)
+        add_static_colliders(b, scene, mu=0.5)
 
     def reset(self) -> None:
         self.state_0 = self.model.state()

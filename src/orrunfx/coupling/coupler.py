@@ -6,7 +6,25 @@ from __future__ import annotations
 from dataclasses import dataclass
 from enum import Enum
 
-from .interfaces import ColliderConsumer, ColliderProvider, ForceEmitter, ForceReceiver
+import warp as wp
+
+from .interfaces import ColliderConsumer, ColliderProvider, ForceBatch, ForceEmitter, ForceReceiver
+
+
+@wp.kernel
+def _add_batch(f: wp.array[wp.vec3], t: wp.array[wp.vec3], out_f: wp.array[wp.vec3], out_t: wp.array[wp.vec3]):
+    i = wp.tid()
+    out_f[i] = out_f[i] + f[i]
+    out_t[i] = out_t[i] + t[i]
+
+
+def sum_batches(batches: list[ForceBatch]) -> ForceBatch:
+    """Add reaction forces from several solvers acting on the same bodies."""
+    first = batches[0]
+    out = ForceBatch(wp.clone(first.force), wp.clone(first.torque))
+    for b in batches[1:]:
+        wp.launch(_add_batch, out.force.shape[0], [b.force, b.torque, out.force, out.torque], device=out.force.device)
+    return out
 
 
 class CouplingMode(str, Enum):
@@ -55,9 +73,16 @@ class Coupler:
                 self.solvers[r.target].set_colliders(r.source, cols)
 
     def pull_forces(self) -> None:
-        """After the substeps: two-way sources receive the reactions, applied next sync step."""
+        """After the substeps: two-way sources receive the reactions, applied next sync step.
+
+        A source coupled two-way to several solvers (a crate in water and under
+        cloth) receives the sum of their reactions.
+        """
+        per_source: dict[str, list] = {}
         for r in self.rules:
             if r.mode is CouplingMode.LAGGED:
                 batch = self.solvers[r.target].reaction_forces(r.source)
                 if batch is not None:
-                    self.solvers[r.source].apply_forces(batch)
+                    per_source.setdefault(r.source, []).append(batch)
+        for source, batches in per_source.items():
+            self.solvers[source].apply_forces(batches[0] if len(batches) == 1 else sum_batches(batches))
