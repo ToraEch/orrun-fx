@@ -282,7 +282,7 @@ class Engine:
                 else:
                     obj = KINDS[kind](name=name, **{k: _coerce(v) for k, v in params.items()})
                 _check_materials(obj)
-            except (TypeError, KeyError) as e:
+            except (TypeError, KeyError, ValueError) as e:
                 raise CommandError(str(e)) from None
             self._checkpoint(f"create {name}")
             self.scene.add(obj)
@@ -694,6 +694,9 @@ def _check_materials(obj) -> None:
         materials.sheet(obj.material)
     elif isinstance(obj, Hardware):
         materials.rigid(obj.material)
+        from ..cloth.hardware import check
+
+        check(obj)
 
 
 # Commands exposed to front ends and agents, in display order.

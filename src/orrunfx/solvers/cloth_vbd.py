@@ -34,8 +34,9 @@ import numpy as np
 import warp as wp
 
 from ..cloth import materials as mats
-from ..cloth.pattern import build_garment, euler_matrix, place, strip_mesh
+from ..cloth.pattern import build_garment, euler_matrix, lay_strap, place, strap_length, strip_mesh
 from ..coupling.interfaces import BoxColliders, ForceBatch
+from ..cloth.hardware import hardware_boxes
 from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Scene, Strap
 from .statics import add_static_colliders
 
@@ -240,9 +241,11 @@ class ClothSolver:
         self._hw_init_vel = []
         for h in self.hardware:
             m = mats.rigid(h.material)
-            body = b.add_body(xform=wp.transform(h.position, _quat(h.rotation)), label=h.name)
+            # fixed hardware is kinematic: it keeps its pose, as if riveted to something solid
+            body = b.add_body(xform=wp.transform(h.position, _quat(h.rotation)), is_kinematic=h.fixed, label=h.name)
             cfg = newton.ModelBuilder.ShapeConfig(density=h.density or m.density, mu=m.friction)
-            b.add_shape_box(body, hx=h.half_extents[0], hy=h.half_extents[1], hz=h.half_extents[2], cfg=cfg)
+            for centre, half in hardware_boxes(h):  # a frame is its bars, one body
+                b.add_shape_box(body, xform=wp.transform(centre, wp.quat_identity()), hx=half[0], hy=half[1], hz=half[2], cfg=cfg)
             self.body_of[h.name] = body
             self._hw_init_vel.append((body, h.velocity))
 
@@ -402,18 +405,8 @@ class ClothSolver:
         self.objects[g.name]["seam_pairs"] = gm.seam_pairs + start
 
     def _add_strap(self, b, s: Strap) -> None:
-        m = strip_mesh(s.width, float(np.linalg.norm(np.subtract(s.end, s.start))), s.resolution)
-        start_p, end_p = np.array(s.start, float), np.array(s.end, float)
-        d = (end_p - start_p) / np.linalg.norm(end_p - start_p)
-        if s.across is not None:
-            across = np.array(s.across, float)
-            across = across - d * np.dot(across, d)
-        else:
-            across = np.cross(d, (0.0, 0.0, 1.0))
-            if np.linalg.norm(across) < 1e-6:
-                across = np.cross(d, (0.0, 1.0, 0.0))
-        across /= np.linalg.norm(across)
-        pos = start_p + np.outer(m.uv[:, 0], across) + np.outer(m.uv[:, 1], d)
+        m = strip_mesh(s.width, strap_length(s), s.resolution)
+        pos = lay_strap(s, m.uv)
         tri_mat = [mats.sheet(s.material)] * len(m.triangles)
         edges = {"start": m.edges[0], "end": m.edges[2], "right": m.edges[1], "left": m.edges[3]}
         self._add_sheet(b, s.name, "strap", m.uv, pos, pos, m.triangles, tri_mat, edges=edges)

@@ -163,6 +163,43 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None) -> Panel
     return PanelMesh(uv=uv, triangles=tri.astype(np.int32), edges=edges)
 
 
+def strap_polyline(strap) -> np.ndarray:
+    """The points a strap is laid through: start, its path, end."""
+    return np.array([strap.start, *strap.path, strap.end], float)
+
+
+def strap_length(strap) -> float:
+    return float(np.linalg.norm(np.diff(strap_polyline(strap), axis=0), axis=1).sum())
+
+
+def lay_strap(strap, uv: np.ndarray) -> np.ndarray:
+    """Positions for a strip mesh's (across, along) coordinates laid along the strap's polyline.
+
+    Each row sits at its arc length along the polyline, so the laid strap is not stretched. Its width
+    faces ``strap.across`` made square to the local direction (default: horizontal, square to it).
+    """
+    pts = strap_polyline(strap)
+    seg = np.diff(pts, axis=0)
+    seg_len = np.linalg.norm(seg, axis=1)
+    if np.any(seg_len < 1e-9):
+        raise ValueError(f"strap {strap.name!r}: two points of its path coincide")
+    cum = np.concatenate([[0.0], np.cumsum(seg_len)])
+    k = np.clip(np.searchsorted(cum, uv[:, 1], side="right") - 1, 0, len(seg) - 1)
+    d = seg[k] / seg_len[k, None]
+    centre = pts[k] + d * (uv[:, 1] - cum[k])[:, None]
+    if strap.across is not None:
+        across = np.broadcast_to(np.array(strap.across, float), d.shape).copy()
+    else:
+        across = np.cross(d, (0.0, 0.0, 1.0))
+        flat = np.linalg.norm(across, axis=1) < 1e-6
+        across[flat] = np.cross(d[flat], (0.0, 1.0, 0.0))
+    across -= d * np.sum(across * d, axis=1)[:, None]
+    n = np.linalg.norm(across, axis=1)
+    if np.any(n < 1e-6):
+        raise ValueError(f"strap {strap.name!r}: across runs along the strap")
+    return centre + across / n[:, None] * uv[:, 0:1]
+
+
 def strip_mesh(width: float, length: float, h: float) -> PanelMesh:
     """Structured mesh for a long narrow strip (straps, webbing, tethers).
 
