@@ -74,10 +74,17 @@ class SolverAdapter(ColliderProvider, ForceReceiver, ForceEmitter, FieldEmitter,
 
 These signatures are a starting point and will change during phase 1.
 
-## Open questions
+## Status (December 2026)
 
-- AVBD (Newton `SolverVBD`) or MuJoCo Warp for phase-1 rigid bodies?
-- SPH or PIC/FLIP for the placeholder fluid?
-- JSON or USD as the phase-1 scene format?
-- Does the app run the engine in-process, with MCP served from the same process, or talk to a separate engine process?
+Done in the first engine PR: shared scene (JSON), scheduler, coupling interfaces, coupler (one-way and lagged two-way), Newton rigid bodies (XPBD), SPH placeholder fluid with ghost-layer walls, command API, MCP server, USDA cache export, and the gate run as a regression test (`python -m orrunfx.gate`). It passes on CPU. Still to do: confirm the gate on an RTX GPU, the Qt app shell, and the Blender render script.
+
+Decisions taken:
+
+- Rigid bodies: Newton `SolverXPBD` with Newton's collision pipeline. It is small and stable for boxes; AVBD (`SolverVBD`) can replace it behind the same adapter.
+- Placeholder fluid: weakly compressible SPH with Monaghan artificial viscosity. Particles suit the rigid coupling test; FLIP replaces it in phase 4.
+- Scene format: JSON in phase 1, caches as USDA text (no USD library needed).
+- Rigid-fluid coupling: particles are projected out of boxes and the momentum change goes back to the body as a force one sync step later. Buoyancy, drag and splash impact all come from that one exchange.
+
+## Open questions
+- Does the Qt app run the engine in-process, with MCP served from the same process, or talk to a separate engine process?
 - Phase-1 viewport: start straight in Slang, or ship a simpler OpenGL/Qt RHI viewport first and swap it later?

@@ -1,0 +1,107 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Frame caches written as plain-text USD (.usda).
+
+Phase 1 writes USDA directly so there is no dependency on the USD libraries;
+Blender, Houdini and usdview all open it. Rigid bodies become animated Cube
+xforms, the fluid becomes an animated Points prim.
+"""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+
+
+class CacheRecorder:
+    def __init__(self):
+        self.frames: list[dict] = []
+        self.fps = 24.0
+
+    def clear(self) -> None:
+        self.frames = []
+
+    def record(self, sim) -> None:
+        self.fps = sim.scene.settings.fps
+        f = {"frame": sim.frame}
+        if "rigid" in sim.solvers:
+            f["bodies"] = sim.solvers["rigid"].body_transforms().copy()
+        if "fluid" in sim.solvers:
+            f["points"] = sim.solvers["fluid"].positions().copy()
+        if self.frames and self.frames[-1]["frame"] == f["frame"]:
+            self.frames[-1] = f
+        else:
+            self.frames.append(f)
+
+    def write_usda(self, path: str, scene) -> dict:
+        p = Path(path)
+        p.parent.mkdir(parents=True, exist_ok=True)
+        start, end = self.frames[0]["frame"], self.frames[-1]["frame"]
+        out = [
+            "#usda 1.0",
+            "(",
+            '    defaultPrim = "World"',
+            f"    startTimeCode = {start}",
+            f"    endTimeCode = {end}",
+            f"    timeCodesPerSecond = {self.fps:g}",
+            '    upAxis = "Z"',
+            "    metersPerUnit = 1",
+            ")",
+            "",
+            'def Xform "World"',
+            "{",
+        ]
+        boxes = [b for b in scene.rigid_boxes if b.solver == "rigid"]
+        for i, b in enumerate(boxes):
+            out += [
+                f'    def Xform "{_ident(b.name)}"',
+                "    {",
+                "        double3 xformOp:translate.timeSamples = {",
+                *[f"            {f['frame']}: ({_v(f['bodies'][i, :3])})," for f in self.frames],
+                "        }",
+                "        quatf xformOp:orient.timeSamples = {",
+                *[f"            {f['frame']}: ({_q(f['bodies'][i, 3:])})," for f in self.frames],
+                "        }",
+                '        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]',
+                '        def Cube "geo"',
+                "        {",
+                "            double size = 2",
+                f"            float3 xformOp:scale = ({_v(b.half_extents)})",
+                '            uniform token[] xformOpOrder = ["xformOp:scale"]',
+                "        }",
+                "    }",
+            ]
+        if any("points" in f for f in self.frames):
+            fluid = scene.fluids[0]
+            width = fluid.spacing
+            out += [
+                f'    def Points "{_ident(fluid.name)}"',
+                "    {",
+                "        point3f[] points.timeSamples = {",
+                *[f"            {f['frame']}: [{', '.join(f'({_v(x)})' for x in f['points'])}]," for f in self.frames],
+                "        }",
+                f"        float[] widths = [{width:g}]",
+                '        uniform token widths:interpolation = "constant"',
+                "    }",
+            ]
+        out.append("}")
+        p.write_text("\n".join(out) + "\n")
+        return {"path": str(p), "frames": len(self.frames), "start": start, "end": end}
+
+
+def _v(a) -> str:
+    return ", ".join(f"{float(x):.5g}" for x in a)
+
+
+def _q(xyzw) -> str:
+    # Warp stores quaternions as (x, y, z, w); USD quatf literals are (w, x, y, z)
+    x, y, z, w = (float(c) for c in xyzw)
+    return f"{w:.6g}, {x:.6g}, {y:.6g}, {z:.6g}"
+
+
+def _ident(name: str) -> str:
+    s = "".join(c if c.isalnum() or c == "_" else "_" for c in name)
+    return s if s and not s[0].isdigit() else f"_{s}"
+
+
+__all__ = ["CacheRecorder", "np"]

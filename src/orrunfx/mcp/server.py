@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""MCP server: every command of the command API becomes an MCP tool.
+
+Run with ``python -m orrunfx.mcp`` (stdio transport), then add it to an MCP
+client such as Claude Desktop.
+"""
+
+from __future__ import annotations
+
+import functools
+import inspect
+
+from mcp.server.mcpserver import MCPServer
+
+from ..core.commands import COMMANDS, Engine
+
+INSTRUCTIONS = (
+    "orrun-fx simulation engine. Build a scene (new_scene with a preset, or set_tank + "
+    "create_object + set_coupling), then step frames and read get_scene_stats. "
+    "Units are metres, kilograms and seconds; Z is up."
+)
+
+
+def create_server(engine: Engine | None = None) -> MCPServer:
+    engine = engine or Engine()
+    server = MCPServer(name="orrun-fx", instructions=INSTRUCTIONS)
+    for name in COMMANDS:
+        method = getattr(engine, name)
+        server.add_tool(_wrap(method), name=name, description=inspect.getdoc(method) or name)
+    server.engine = engine  # type: ignore[attr-defined]
+    return server
+
+
+def _wrap(method):
+    """Expose a bound method as a plain function with the same signature.
+
+    ``**kwargs`` parameters (create_object's object parameters, new_scene's
+    options, set_settings' values) become an explicit ``params`` dict, since
+    MCP tools take named arguments only.
+    """
+    sig = inspect.signature(method)
+    params = [p for p in sig.parameters.values() if p.kind is not p.VAR_KEYWORD]
+    has_var_kw = len(params) != len(sig.parameters)
+
+    @functools.wraps(method)
+    def tool(**kwargs):
+        extra = kwargs.pop("params", None) or {}
+        return method(**kwargs, **extra)
+
+    if has_var_kw:
+        params.append(inspect.Parameter("params", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=dict | None))
+    tool.__signature__ = sig.replace(parameters=[p.replace(kind=inspect.Parameter.KEYWORD_ONLY) for p in params])
+    del tool.__wrapped__
+    return tool
+
+
+def main() -> None:
+    create_server().run("stdio")

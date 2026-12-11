@@ -2,7 +2,7 @@
 
 An original, open-source, node-based simulation and VFX engine for film work, built on NVIDIA Warp and Newton.
 
-> **Status: planning.** This repository holds the project outline and an empty package skeleton. No solver code yet.
+> **Status: phase 1 in progress.** The coupling framework, rigid-body and placeholder fluid solvers, command API and MCP server work, and the phase-1 gate passes on CPU. No UI yet.
 
 ## What it is
 
@@ -47,9 +47,22 @@ src/orrunfx/
 tests/        unit tests and coupling regression shots
 ```
 
-## Requirements (planned)
+## Quick start
 
-- Windows 10/11 x64, Python 3.11+
+```
+python -m venv .venv
+.venv\Scripts\activate          # Windows; use source .venv/bin/activate elsewhere
+pip install -e .[dev]
+python -m orrunfx.gate --seconds 10 --usd gate.usda   # runs the phase-1 gate
+python -m pytest                                      # add -m "not slow" to skip simulations
+python -m orrunfx.mcp                                 # MCP server on stdio
+```
+
+`gate.usda` opens in Blender (File > Import > Universal Scene Description).
+
+## Requirements
+
+- Windows 10/11 x64, Python 3.11+ (tested with 3.13)
 - NVIDIA RTX GPU with a recent driver (CPU-only works, slower)
 - Blender 4.x for final renders
 
