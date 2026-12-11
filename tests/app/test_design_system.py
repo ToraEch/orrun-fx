@@ -29,8 +29,9 @@ def test_wcag_contrast(fg, bg, minimum):
     assert ratio >= minimum, f"{fg} on {bg}: {ratio:.2f}:1, needs {minimum}:1"
 
 
-def test_primary_button_text_contrast():
-    assert contrast("#1a1006", TOKENS["accent"]) >= 4.5
+def test_selected_text_contrast():
+    # toggled buttons, selected menu items and the primary button: white on selection blue
+    assert contrast(TOKENS["text.hi"], TOKENS["accent"]) >= 4.5
 
 
 def test_text_levels_stay_distinct_from_background_in_order():

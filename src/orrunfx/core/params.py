@@ -73,6 +73,8 @@ SPECS: dict[str, dict[str, ParamSpec]] = {
     },
     "settings": {
         "fps": ParamSpec("Frame rate", "fps", 1.0, 1000.0, 12.0, 120.0, 1.0, 2),
+        "gravity": ParamSpec("Gravity", "m/s²", -100.0, 100.0, -20.0, 20.0, 0.1, 2, vector=True,
+                             help="Z is up. Earth is (0, 0, -9.81)"),
     },
 }
 

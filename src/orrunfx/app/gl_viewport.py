@@ -382,6 +382,8 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         out = []
         bodies = self.snapshot.bodies if self.snapshot is not None else None
         for i, b in enumerate(self.scene.rigid_boxes):
+            if b.name in self.hidden:
+                continue
             xf = bodies[i] if bodies is not None and i < len(bodies) else np.array([*b.position, 0, 0, 0, 1.0])
             m = np.eye(4)
             m[:3, :3] = quat_to_matrix(xf[3:]) * np.array(b.half_extents)
@@ -404,7 +406,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         for name, m in self._boxes():
             if name == self.selected:
                 pts = (_CUBE_EDGES * 1.02) @ m[:3, :3].T + m[:3, 3]
-                r, g, b = _rgb("accent")
+                r, g, b = _rgb("active")
                 self._lines(vp, pts, (r, g, b, 0.35), depth=False)
                 self._lines(vp, pts, (r, g, b, 1.0))
                 self._lines(vp, (_CUBE_EDGES * 1.035) @ m[:3, :3].T + m[:3, 3], (r, g, b, 0.6))
@@ -412,6 +414,8 @@ class GLViewport(ViewportControls, QOpenGLWidget):
     def _draw_particles(self, view, proj, light):
         snap = self.snapshot
         if snap is None or snap.points is None or not len(snap.points):
+            return
+        if self.scene is not None and any(f.name in self.hidden for f in self.scene.fluids):
             return
         pos = np.ascontiguousarray(snap.points, np.float32)
         spd = np.ascontiguousarray(snap.speeds if snap.speeds is not None else np.zeros(len(pos)), np.float32)

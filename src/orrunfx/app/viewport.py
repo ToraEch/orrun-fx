@@ -98,6 +98,7 @@ class ViewportControls:
         self.show_tank = True
         self.show_particles = True
         self.show_bodies = True
+        self.hidden: set[str] = set()  # object names hidden from the outliner's eye toggle
 
     def set_display(self, what: str, on: bool) -> None:
         setattr(self, f"show_{what}", bool(on))
@@ -202,7 +203,8 @@ class Viewport(ViewportControls, QWidget):
     def _draw_contents(self, p, w, h):
         items = []  # (depth, kind, payload) drawn back to front
         snap = self.snapshot
-        if self.show_particles and snap is not None and snap.points is not None and len(snap.points):
+        fluid_hidden = self.scene is not None and any(f.name in self.hidden for f in self.scene.fluids)
+        if self.show_particles and not fluid_hidden and snap is not None and snap.points is not None and len(snap.points):
             pts, z = self.camera.project(snap.points, w, h)
             sp = snap.speeds if snap.speeds is not None else np.zeros(len(pts))
             for i in range(len(pts)):
@@ -211,12 +213,12 @@ class Viewport(ViewportControls, QWidget):
             pass
         elif snap is not None and snap.bodies is not None and self.scene is not None:
             for i, b in enumerate(self.scene.rigid_boxes):
-                if i < len(snap.bodies):
+                if i < len(snap.bodies) and b.name not in self.hidden:
                     pos = snap.bodies[i, :3]
                     zc = (pos - self.camera.eye()) @ self.camera.basis()[0]
                     items.append((zc, 1, (b, snap.bodies[i])))
         elif self.scene is not None:
-            for b in self.scene.rigid_boxes:  # not built yet: show start positions
+            for b in [b for b in self.scene.rigid_boxes if b.name not in self.hidden]:  # not built: start positions
                 pos = np.array(b.position)
                 zc = (pos - self.camera.eye()) @ self.camera.basis()[0]
                 items.append((zc, 1, (b, np.array([*b.position, 0, 0, 0, 1.0]))))
@@ -264,7 +266,7 @@ class Viewport(ViewportControls, QWidget):
             shade = 0.45 + 0.55 * max(0.0, float(n @ _LIGHT))
             col = QColor.fromRgbF(base.redF() * shade, base.greenF() * shade, base.blueF() * shade, 1.0)
             p.setBrush(QBrush(col))
-            edge = QColor(TOKENS["accent"]) if selected else QColor(0, 0, 0, 90)
+            edge = QColor(TOKENS["active"]) if selected else QColor(0, 0, 0, 90)
             p.setPen(QPen(edge, 2.0 if selected else 1.0))
             p.drawPolygon(QPolygonF([QPointF(*pts[k]) for k in idx]))
         p.setPen(Qt.NoPen)

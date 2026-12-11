@@ -127,7 +127,7 @@ class Engine:
         for k, v in values.items():
             if k not in valid:
                 raise CommandError(f"unknown setting {k!r}; valid: {sorted(valid)}")
-        _validate_box("settings", {k: v for k, v in values.items() if k == "fps"})
+        _validate_box("settings", {k: v for k, v in values.items() if k in ("fps", "gravity")})
         self._checkpoint("change settings")
         for k, v in values.items():
             setattr(self.scene.settings, k, _coerce(v))

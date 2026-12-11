@@ -85,7 +85,7 @@ class CacheRecorder:
                 "    }",
             ]
         out.append("}")
-        p.write_text("\n".join(out) + "\n")
+        p.write_text("\n".join(out) + "\n", encoding="utf-8")
         return {"path": str(p), "frames": len(self.frames), "start": start, "end": end}
 
 

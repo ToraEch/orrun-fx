@@ -166,7 +166,8 @@ class TimelineWidget(QWidget):
         # markers: small flags on the ruler
         for m in self.markers:
             x = self.x_of(m["frame"])
-            c = QColor(t["state.warning"])
+            c = QColor(t["tl.marker"])
+            c.setAlpha(200)
             p.setPen(QPen(c, 1))
             p.drawLine(QPointF(x, 2), QPointF(x, h - 2))
             p.setPen(Qt.NoPen)
@@ -175,7 +176,7 @@ class TimelineWidget(QWidget):
 
         # playhead
         x = self.x_of(self._value)
-        a = QColor(t["accent"])
+        a = QColor(t["tl.playhead"])
         p.setPen(QPen(a, 2))
         p.drawLine(QPointF(x, 0), QPointF(x, h))
         p.setPen(Qt.NoPen)
