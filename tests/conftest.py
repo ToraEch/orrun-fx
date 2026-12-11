@@ -16,23 +16,27 @@ from __future__ import annotations
 import os
 
 import pytest
-from hypothesis import HealthCheck, settings
 
+try:
+    from hypothesis import HealthCheck, settings
+except ImportError:  # a job that installs only what its own tests need (e.g. the Blender render job)
+    settings = None
 
-settings.register_profile(
-    "orrunfx",
-    deadline=None,  # first calls JIT-compile Warp kernels
-    suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large, HealthCheck.function_scoped_fixture],
-    print_blob=True,  # failures print a blob that replays them exactly
-)
-if os.environ.get("ORRUNFX_HYPOTHESIS_DB"):  # nightly: remember failing examples between runs
-    from hypothesis.database import DirectoryBasedExampleDatabase
+if settings is not None:
+    settings.register_profile(
+        "orrunfx",
+        deadline=None,  # first calls JIT-compile Warp kernels
+        suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large, HealthCheck.function_scoped_fixture],
+        print_blob=True,  # failures print a blob that replays them exactly
+    )
+    if os.environ.get("ORRUNFX_HYPOTHESIS_DB"):  # nightly: remember failing examples between runs
+        from hypothesis.database import DirectoryBasedExampleDatabase
 
-    settings.register_profile("orrunfx-db", settings.get_profile("orrunfx"),
-                              database=DirectoryBasedExampleDatabase(os.environ["ORRUNFX_HYPOTHESIS_DB"]))
-    settings.load_profile("orrunfx-db")
-else:
-    settings.load_profile("orrunfx")
+        settings.register_profile("orrunfx-db", settings.get_profile("orrunfx"),
+                                  database=DirectoryBasedExampleDatabase(os.environ["ORRUNFX_HYPOTHESIS_DB"]))
+        settings.load_profile("orrunfx-db")
+    else:
+        settings.load_profile("orrunfx")
 
 
 def pytest_addoption(parser):
