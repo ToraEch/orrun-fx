@@ -1,0 +1,32 @@
+{
+ "format": "insideout.package/1",
+ "character": "TestBody",
+ "versions": [
+  {
+   "number": 1,
+   "version": "test_body_v001",
+   "date": "2026-12-11T00:00:00Z",
+   "note": "test fixture",
+   "breaking": [],
+   "fingerprint": {
+    "topology": "74022bdf8a24d572",
+    "meshes": [
+     "Body"
+    ],
+    "joints": [
+     "hips",
+     "spine"
+    ],
+    "blend_shapes": []
+   },
+   "points": 90,
+   "files": [
+    "geo.usda",
+    "groom.usda",
+    "looks.usda",
+    "rig.usda",
+    "test_body.usda"
+   ]
+  }
+ ]
+}
