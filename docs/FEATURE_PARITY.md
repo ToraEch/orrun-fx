@@ -1,0 +1,230 @@
+# Feature parity checklist: Houdini FX, Nuke, Blender
+
+This maps what the reference tools do to the Orrun FX roadmap, so nothing important is missed. It is built from the tools' **public documentation and release notes only** (links at the end). No binaries were inspected.
+
+Garment features (Marvelous Designer) have their own checklist, kept by the cloth work, and are not repeated here.
+
+## How to read it
+
+| Mark | Meaning |
+| --- | --- |
+| **Covered** | Already in [ROADMAP.md](ROADMAP.md) or built. The phase is named. |
+| **Add** | Missing from the roadmap. Added here, with the phase it belongs in. |
+| **Better** | We plan to beat the reference, and say how. |
+| **Blender** | Blender already does this well and it is not Orrun FX's focus. Use Blender through the live link or USD; don't rebuild it. |
+| **Skip** | Not needed for the film or the product. |
+
+**Scope rule:** parity effort goes to simulation, VFX, garments, the node workflow and the pipeline. Modeling, sculpting, general animation, rigging and final rendering stay in Blender.
+
+Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blender 5.0 / 5.1.
+
+---
+
+## 1. Houdini: procedural core (SOPs, attributes, HDAs)
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Procedural node graph with lazy cooking | Every step is a node; only dirty nodes re-cook | **Covered** (core cook engine) | 1 |
+| Attributes on points, prims, vertices, detail | Any data on any element, flowing between nodes | **Add**: attribute model on geometry with typed point / prim / detail attributes in Warp arrays | 2 |
+| Groups | Named subsets of points or prims used by any node | **Add** with attributes | 2 |
+| Wrangles (VEX snippets) | Write a few lines of code per point inside a node | **Better**: Warp kernel wrangle node, compiled to GPU, plus "describe it in words" so an agent writes the kernel | 2 |
+| VOPs (visual programming) | Node-based version of wrangles | **Add** later; agents and wrangles cover most use first | 4 |
+| For-each loops and compile blocks | Run a sub-network per piece, fast | **Add**: for-each subnet node | 2 |
+| Subnets and Digital Assets (HDAs) | Package a network as one reusable node with its own UI | **Covered** in part (subnets in UI track). **Add**: packaged assets with promoted parameters, versioning and help text, shareable as files | 2 to 3 |
+| Parameter expressions and channel references | A parameter computed from another, or from time | **Add**: expressions in parameters (Python subset), links between parameters | 2 |
+| Keyframes and animation curves on any parameter | Animate stiffness, wind, emission rate | **Add**: keyframable parameters with a curve editor | 2 |
+| Takes | Variations of parameter values in one scene | **Covered** by wedging and scene version control | 2 |
+| Viewport handles and tool states | Drag gizmos in the viewport to edit parameters | **Add**: handles for transforms, emitters, pins, fracture centres | 2 |
+| Spreadsheet (geometry inspector) | Table of every attribute value | **Add** | 2 |
+| Modeling SOPs (PolyExtrude, Boolean, Quad Remesh, Subdivide) | General modeling | **Blender** for modeling. **Add** only the few that sims need: boolean, remesh, tetrahedralize, VDB from mesh, scatter, smooth | 2 |
+| Heightfield terrain tools | Terrain generation and erosion | **Skip** for now (Blender or World Creator); revisit for Orrun landscapes | later |
+| CHOPs (motion channels) | Signal processing on animation | **Skip**; a few filters (smooth, lag, noise) on parameters cover it | later |
+| Python scripting and shelf tools | Script everything; one-click presets | **Covered**: command API, MCP, preset library | 1, 5 |
+| Help card per node | Docs and examples on every node | **Add**: each node ships with help and an example scene, shared with the agent skill | 2 |
+
+## 2. Houdini: dynamics core (DOPs)
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| DOP network with objects, solvers, relationships | All sims share one container | **Covered**: shared scene, clock and coupler | 1 |
+| Multiple Solver / solver interleaving | Several solvers advancing together | **Covered**: scheduler with per-solver substeps | 1 |
+| Forces: gravity, drag, fan, wind, point, magnet, field force, buoyancy | Standard forces | **Covered** in part (gravity, buoyancy, drag). **Add** the full set as `ForceEmitter` nodes | 2 |
+| Collision relationships and "No Collider" | Who collides with whom | **Add**: a collision matrix by group and per pair | 2 |
+| Initial state and caching to disk | Start from a saved frame; cache every frame | **Covered**: checkpoints and USDA caches | 1 to 2 |
+| Distributed sims (slice exchange over a network) | One huge sim across many machines | **Skip** for now; farm splits frame ranges and wedges, and the 4090 plus tiled CPU path handle size | later |
+| Guided sims and target forces | Steer a sim toward a shape or low-res version | **Add**: target and guide fields for pyro, FLIP and cloth | 3 to 4 |
+| Sim to SOP round trip (SOP-level solvers) | Run sims inside the geometry graph | **Better**: no split between geometry and dynamics; sims are ordinary nodes | 1 |
+
+## 3. Houdini: Vellum (cloth, hair, soft bodies, grains)
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Vellum cloth with stitch, weld, pin, attach constraints | XPBD cloth | **Covered** (VBD / NeDO cloth, pins, attachments) | 2 |
+| Vellum Drape | Fit a garment onto a body before the shot | **Covered** by the cloth checklist (pattern and sewing) | 2 |
+| Plasticity, breaking constraints, tearing | Cloth that deforms permanently or rips | **Add**: plasticity and tear thresholds on cloth constraints | 2 |
+| Pressure and balloons | Inflated soft shapes | **Add** (pressure constraint) | 2 |
+| Hair and strands | Curves with bend and twist | **Covered** by Cosserat rods (YarnBall) for straps; **Add** hair grooms as a later use | 2, 5 |
+| Tetrahedral soft bodies | Volume-preserving jelly, flesh | **Add**: tet soft bodies via VBD | 2 |
+| Muscles and tissue (Otis, Vellum muscles) | Muscle, fat and skin layers driven by a skeleton | **Add** for "injured characters": flesh jiggle and impact response on tet meshes; full muscle rigs stay in Blender | 4 |
+| Grains | Particle sand and gravel with friction | **Covered** by MPM Lite (better for large volumes) | 4 |
+| Vellum fluids | Small-scale PBD liquids | **Skip**; FLIP and MPM cover it | n/a |
+| Rest-shape blending and target animation | Blend cloth toward animated shapes | **Add**: soft targets on cloth and soft bodies | 2 |
+| ML deformer (trained on sims) | Fast learned deformation for many shots | **Better**: NeDO is already learned cloth; add a "train a fast model from my sims" node later | 5 |
+
+## 4. Houdini: RBD and destruction
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Voronoi fracture (3x faster in H22) | Break meshes into pieces | **Covered** (Voronoi pre-fracture) | 2 |
+| RBD Material Fracture (concrete, glass, wood) | Fracture styles that look like the material | **Add**: material-aware fracture presets (concrete chunks, glass shards, wood splinters, stone slabs) | 2 |
+| Interior detail on fractured faces | Noisy, displaced inside faces with their own material | **Add** | 2 |
+| Constraint networks: glue, soft, hard, cone twist, hinge, spring | Pieces held together until they break | **Add**: constraint network node with breaking thresholds, all types | 2 |
+| Bullet solver with packed primitives | Fast rigid bodies for many pieces | **Covered**: AVBD rigid bodies (Newton) | 2 |
+| Tearing and bending metal in Bullet (H22) | Rigid pieces that bend before breaking | **Add**: plastic bending constraints on rigid chunks, for the ship damage shots. **Better** later with Mixed MPM for true metal | 2, 4 |
+| Car destruction tools (H21) | Auto proxies, constraints and fracture for vehicles | **Add** as a preset: "vehicle / ship hull break" with auto proxies | 4 |
+| Active / inactive and auto freeze | Pieces wake on impact, sleep when still | **Add** | 2 |
+| Debris source (secondary dust and chunks) | Emit dust and small debris where pieces break | **Add**: debris and dust emitters driven by impacts, feeding pyro and particles | 3 |
+| Proxy collision geometry | Simple shapes for sims, high-res for render | **Add**: proxy / render geometry pairs on every piece | 2 |
+| RBD Bullet guided by animation | Mix keyframed and simulated pieces | **Add** (kinematic to dynamic switch) | 2 |
+| Deforming geometry transfer (post-fracture) | Drive the high-res mesh from the sim | **Covered** in the cache and render export step | 2 |
+
+## 5. Houdini: pyro (smoke, fire, explosions)
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Sparse Pyro solver | Only active voxels are simulated | **Covered**: sparse grid on dynamic NanoVDB | 3 |
+| Combustion: fuel, temperature, flame, burn | Classic fire model | **Covered** | 3 |
+| Shaping: disturbance, turbulence, shredding, vortex confinement | Art-directable detail | **Add**: each as a field operator node | 3 |
+| Pyro Source and Pyro Spawn | Emit from surfaces, points, curves | **Add** emitter nodes | 3 |
+| Pyro Burst and Trail presets, Thruster (H21) | Ready-made explosions, trails, rocket exhaust | **Covered** by the preset library; **Add** thruster preset for the pod | 3, 5 |
+| Upres and ML upres (ML Smoke, ML Fire, H21) | Add detail to a low-res sim | **Add**: wavelet / flow-map upres first, learned upres later | 3, 5 |
+| Pyro Bake Volume (shading prep) | Turn sim fields into render-ready density, emission | **Add** | 3 |
+| GPU Pyro in Copernicus (H22) | Fast 2D/3D GPU pyro | **Better**: our pyro is GPU from the start (Warp), with flow-map advection for longer-lived detail | 3 |
+| Minimal OpenCL / gas microsolvers | Build your own solver from small steps | **Add**: "gas" building-block nodes (advect, project, diffuse, buoyancy) for custom effects such as spells | 3 |
+| Collision with moving geometry | Smoke flows around moving bodies | **Covered**: smoke samples collider velocity | 3 |
+| Volume compression (Zibra, H21) | Shrink VDB caches | **Add**: NanoVDB quantization and lossy compression option | 3 |
+
+## 6. Houdini: FLIP, oceans and whitewater
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| FLIP solver with narrow band | Liquid particles only near the surface | **Covered** (FLIP / APIC, then adaptive phase-field FLIP) | 4 |
+| Viscosity, surface tension | Thick or small-scale liquids | **Add** | 4 |
+| Whitewater (foam, spray, bubbles) | Secondary particles | **Add** | 4 |
+| Ocean spectrum and evaluate | Infinite animated ocean surface | **Add**: ocean spectrum node (Orrun storm seas) | 4 |
+| FLIP tank and boundary layers | Simulate a patch that blends into the ocean | **Add** | 4 |
+| Particle fluid surface (meshing) | Turn particles into a mesh or VDB | **Add** | 4 |
+| Guided ocean sims | Follow a spectrum, simulate only near action | **Add** | 4 |
+| Ripple / shallow water | Cheap surface waves | **Add** (HamWave-style height field coupling) | 4 |
+| Fluid compression of caches | Store only the surface band | **Add** | 4 |
+
+## 7. Houdini: MPM (H20.5 to H22)
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| MPM solver: snow, mud, sand, metal, jelly, concrete | One solver for many materials | **Covered** (MPM Lite, Mixed MPM) | 4 |
+| MPM surface tension, colliders, activation, continuous emission (H21) | Production features around MPM | **Add** each | 4 |
+| MPM post fracture (transfer to textured assets) | Break the real asset using the MPM result | **Add**: needed for stone and tree destruction | 4 |
+| MPM debris source | Emit dust where material breaks | **Add** (shared with RBD debris) | 4 |
+| MPM surface (mesh or SDF with UVs) | Render-ready surfaces | **Add** | 4 |
+
+## 8. Houdini: particles, crowds, other FX
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| POPs: source, forces, attract, spin, collide, kill, stream | General particles | **Add**: particle solver with the same operators as nodes (sparks, embers, rain, magic) | 3 |
+| Advect particles by volumes | Embers riding smoke | **Covered** through `FieldSampler` | 3 |
+| Sprites and instancing on particles | Render cards or copies on points | **Add** (instancing to USD point instancers) | 3 |
+| Flocking and steering | Birds, swarms | **Add** small: flock node for magic swarms | 5 |
+| Crowds (agents, states, terrain adaptation) | Thousands of animated characters | **Skip** for now (not in the film's needs so far) | later |
+| Filaments and vorticles | Vortex-based smoke detail | **Covered** by vortex particle flow maps | 3 |
+| Lightning, fireworks | Procedural effects | **Covered** (lightning in phase 5) | 5 |
+| Gaussian splats: create, animate, relight, simulate (H22) | Point-based captured scenes | **Add**: import splats (gsplat), use as colliders and backgrounds, simulate splat points with MPM | 5 |
+| Magical FX recipes (H22) | Learning recipes for spells | **Covered** by the spell preset library; recipes also go into the agent skill | 5 |
+
+## 9. Houdini: pipeline (TOPs, Solaris, Copernicus, ML)
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| TOPs / PDG: task graphs, wedging, farm | Run many jobs with dependencies | **Covered**: wedging, batch caching, render farm | 2 to 3 |
+| Solaris / LOPs (USD stage editing) | Layout, lighting and look dev in USD | **Blender** for layout and lighting. Orrun FX writes clean USD layers that Blender or any USD tool opens | 1 to 3 |
+| Karma renderer | Production renderer | **Blender** (Cycles) | n/a |
+| Copernicus (GPU image and texture nodes) | 2D GPU compositing and texture work | **Skip** as a full system; a few 2D nodes for masks and flipbook overlays | later |
+| ML training nodes (ML Deformer, Neural Point Surface) | Train models inside the app | **Add**: "train from my sims" nodes using Warp and PyTorch | 5 |
+| APEX / KineFX rigging | Procedural rigging | **Blender** | n/a |
+| Theme editor, searchable preferences, rich tooltips (H22) | UI polish | **Covered** in [UI_DESIGN.md](UI_DESIGN.md); **Add** user themes and searchable prefs | 2 |
+| Visual ramp and colour picker editing (H22) | Edit ramps in place | **Add**: ramp widget used by every node with a ramp | 2 |
+
+## 10. Nuke: what Orrun FX needs from compositing
+
+Nuke stays the compositor (or Blender's compositor). Orrun FX only needs to hand it clean data and to review sims well.
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Multi-channel EXR with AOVs | Separate passes for comp | **Covered** through Cycles render; **Add** sim AOVs (velocity, temperature, ID, depth) in our export | 3 |
+| Deep compositing | Mix volumes and geometry per depth sample | **Add**: deep EXR export from Cycles setup scripts for smoke shots | 3 |
+| Motion vectors and vector blur | Blur in comp | **Add**: velocity AOV export | 3 |
+| Cryptomatte / object IDs | Pick any piece as a matte | **Add**: stable piece IDs on fracture pieces and particles | 2 |
+| OCIO / ACES 2.0 | Colour management | **Covered** (OCIO 2.5, ACES) | 3 |
+| Version Compare, contact sheets, wipes (17.1) | Compare shot versions | **Covered** by shot review tools | 2 to 3 |
+| Annotations on frames | Draw notes on a frame | **Covered** by shot review tools | 2 to 3 |
+| Gaussian splat import, render, relight (17.0 / 17.1) | Splats in comp | **Add** splat export compatible with Nuke (PLY / SPZ) | 5 |
+| USD 3D system and Hydra viewer (17.x) | 3D in comp | **Covered**: our USD export loads there | 1 |
+| CopyCat / BigCat ML | Train image models | **Skip** (Nuke's job) | n/a |
+| Roto, keying, tracking, grading, paint | Core comp | **Skip** (use Nuke, Natron or Blender) | n/a |
+
+## 11. Blender: what to use, what to take, what to beat
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Modeling, sculpting, UV, rigging, character animation | General 3D | **Blender** via USD and live link | n/a |
+| Cycles and EEVEE rendering | Final frames | **Blender** (Cycles is our render target) | 1 |
+| Geometry Nodes with simulation zones | Node-based procedural sims | **Better**: GPU solvers and real coupling; borrow ideas like zones for custom solvers | 2 |
+| Bundles and closures (5.0) | Struct-like sockets; pass a sub-graph as a value | **Add**: bundle sockets and "function" inputs on nodes, useful for custom forces and spell presets | 3 |
+| Volume grid nodes, Advect Grid (5.0) | VDB grids in nodes | **Covered** (NanoVDB nodes) | 3 |
+| Viewer node and spreadsheet | Inspect any node's data | **Add** (same as the spreadsheet above) | 2 |
+| Mantaflow smoke and liquids | Built-in fluids | **Better**: our pyro and FLIP aim far past it | 3 to 4 |
+| Cloth, soft body, rigid body, dynamic paint, particles | Built-in sims | **Better** (but note: Blender cloth beat NeDO on stiff straps in our tests, so it stays a reference for stiff gear) | 2 |
+| F3 search, Quick Favourites, pie menus | Fast command access | **Covered** in part (Ctrl+K palette). **Add**: favourites and pie menus | 2 |
+| Workspaces and editor splitting | Rearrange the screen per task | **Covered** (workspaces) | 1 |
+| Asset browser with drag and drop | Reuse materials and setups | **Covered** by preset and material library; **Add** a shared asset browser panel | 2 |
+| Node Wrangler shortcuts | Fast node editing (preview, swap, lazy connect) | **Add**: the most-used ones in our node editor | 2 |
+| Drivers | Link a parameter to another or a script | **Add** (same as parameter expressions) | 2 |
+| Add-on system | Extend the app | **Covered**: one file per node, plus MCP | 1 |
+
+---
+
+## Biggest gaps found
+
+These were not in the roadmap and matter most for the film. All are added to the phases shown above.
+
+1. **Attributes and groups on geometry (phase 2).** Houdini's whole power comes from data on every point. Without it, nodes can't pass masks, stiffness maps or IDs to each other.
+2. **Parameter animation, expressions and viewport handles (phase 2).** Artists need to keyframe wind or emission and drag gizmos, not type numbers.
+3. **Constraint networks with breaking, plus material-aware fracture and interior detail (phase 2).** Needed for stone, trees and the ship damage.
+4. **Debris and dust emitters driven by impacts (phase 3).** Every destruction shot needs them.
+5. **Particle solver (POP-style) (phase 3).** Sparks, embers, rain and spell effects.
+6. **Pyro shaping, emitters, bake and upres nodes (phase 3)**, plus gas building blocks for custom spell solvers.
+7. **Ocean spectrum, whitewater, meshing and guided sims (phase 4)** for the storm seas.
+8. **Packaged assets (HDA-style) with promoted parameters (phase 2 to 3).** This is how presets and spells get shared.
+9. **Render hand-off for comp: sim AOVs, deep EXR, stable IDs for Cryptomatte (phases 2 to 3).**
+10. **Soft tissue and impact flesh for injured characters (phase 4)**, building on tet soft bodies.
+
+## Where we plan to be better than all three
+
+- **One graph:** sims are ordinary nodes; no SOP / DOP split.
+- **GPU from day one** for every solver, not as an add-on.
+- **Real coupling** between every solver, with regression tests per gate.
+- **Agents as first-class users:** every feature is an MCP tool; wrangles and presets can be written from a sentence.
+- **Learned solvers** (NeDO, learned upres) built in, not bolted on.
+- **Wedging, checkpoints and versioning** built into every sim, not a separate pipeline tool.
+
+## Sources (public docs and release notes)
+
+- Houdini DOP node reference: https://www.sidefx.com/docs/houdini/nodes/dop/index.html
+- Houdini 22 what's new: https://sidefx.com/products/whats-new-in-h22/ and VFX page https://www.sidefx.com/products/whats-new-in-h22/vfx/
+- Houdini 21 what's new (VFX, MPM, pyro ML): https://www.sidefx.com/products/whats-new-in-h21/vfx/
+- Houdini 21 release notes index: https://www.sidefx.com/docs/houdini/news/21/index.html
+- Nuke 17.0 release notes: https://learn.foundry.com/nuke/content/release_notes/nuke_17.0.html
+- Nuke 17.1 release notes: https://learn.foundry.com/nuke/content/release_notes/nuke_17.1.html
+- Blender 5.0 Geometry Nodes release notes: https://developer.blender.org/docs/release_notes/5.0/geometry_nodes/
+- Blender bundles and closures: https://code.blender.org/2025/08/bundles-and-closures/

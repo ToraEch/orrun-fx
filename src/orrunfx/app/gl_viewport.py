@@ -25,7 +25,7 @@ from PySide6.QtGui import QColor, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from .theme import TOKENS
-from .viewport import OrbitCamera, quat_to_matrix
+from .viewport import OrbitCamera, ViewportControls, quat_to_matrix
 
 # --------------------------------------------------------------------------- shaders
 _BG_VS = """#version 330 core
@@ -219,7 +219,7 @@ def gl_format() -> QSurfaceFormat:
     return f
 
 
-class GLViewport(QOpenGLWidget):
+class GLViewport(ViewportControls, QOpenGLWidget):
     """Drop-in replacement for Viewport, drawn with OpenGL."""
 
     def __init__(self, parent=None):
@@ -231,7 +231,7 @@ class GLViewport(QOpenGLWidget):
         self.snapshot = None
         self.scene = None
         self.selected: str | None = None
-        self.show_grid = True
+        self._init_controls()
         self.ready = False
         self.error: str | None = None
         self._drag = None
@@ -324,8 +324,10 @@ class GLViewport(QOpenGLWidget):
         GL.glDepthFunc(GL.GL_LESS)
 
         light = np.array([0.35, -0.5, 0.8])
-        self._draw_boxes(vp, eye, light)
-        self._draw_particles(view, proj, light)
+        if self.show_bodies:
+            self._draw_boxes(vp, eye, light)
+        if self.show_particles:
+            self._draw_particles(view, proj, light)
 
         GL.glEnable(GL.GL_BLEND)
         GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
@@ -342,8 +344,10 @@ class GLViewport(QOpenGLWidget):
             GL.glBindVertexArray(self.vao_empty)
             GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
             GL.glDepthMask(GL.GL_TRUE)
-        self._draw_tank(vp)
-        self._draw_selection(vp)
+        if self.show_tank:
+            self._draw_tank(vp)
+        if self.show_bodies:
+            self._draw_selection(vp)
         GL.glDisable(GL.GL_BLEND)
         GL.glBindVertexArray(0)
 
@@ -378,10 +382,15 @@ class GLViewport(QOpenGLWidget):
         out = []
         bodies = self.snapshot.bodies if self.snapshot is not None else None
         for i, b in enumerate(self.scene.rigid_boxes):
+            if b.name in self.hidden:
+                continue
             xf = bodies[i] if bodies is not None and i < len(bodies) else np.array([*b.position, 0, 0, 0, 1.0])
             m = np.eye(4)
             m[:3, :3] = quat_to_matrix(xf[3:]) * np.array(b.half_extents)
             m[:3, 3] = xf[:3]
+            off = self.ghost_offset(b.name)
+            if off is not None:
+                m[:3, 3] = m[:3, 3] + off
             out.append((b.name, m))
         return out
 
@@ -400,7 +409,7 @@ class GLViewport(QOpenGLWidget):
         for name, m in self._boxes():
             if name == self.selected:
                 pts = (_CUBE_EDGES * 1.02) @ m[:3, :3].T + m[:3, 3]
-                r, g, b = _rgb("accent")
+                r, g, b = _rgb("active")
                 self._lines(vp, pts, (r, g, b, 0.35), depth=False)
                 self._lines(vp, pts, (r, g, b, 1.0))
                 self._lines(vp, (_CUBE_EDGES * 1.035) @ m[:3, :3].T + m[:3, 3], (r, g, b, 0.6))
@@ -409,7 +418,13 @@ class GLViewport(QOpenGLWidget):
         snap = self.snapshot
         if snap is None or snap.points is None or not len(snap.points):
             return
-        pos = np.ascontiguousarray(snap.points, np.float32)
+        if self.scene is not None and any(f.name in self.hidden for f in self.scene.fluids):
+            return
+        pos = snap.points
+        off = self.ghost_offset(self.scene.fluids[0].name) if self.scene is not None and self.scene.fluids else None
+        if off is not None:
+            pos = pos + off
+        pos = np.ascontiguousarray(pos, np.float32)
         spd = np.ascontiguousarray(snap.speeds if snap.speeds is not None else np.zeros(len(pos)), np.float32)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_pos)
         GL.glBufferData(GL.GL_ARRAY_BUFFER, pos.nbytes, pos, GL.GL_STREAM_DRAW)
@@ -428,35 +443,13 @@ class GLViewport(QOpenGLWidget):
         GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, len(pos))
 
     # -- interaction (same controls as the software viewport) ------------------------------
-    def mousePressEvent(self, e):
-        self._drag = (e.button(), e.position())
-
-    def mouseReleaseEvent(self, _):
-        self._drag = None
-
-    def mouseMoveEvent(self, e):
-        if not self._drag:
-            return
-        button, last = self._drag
-        d = e.position() - last
-        self._drag = (button, e.position())
-        if button == Qt.LeftButton:
-            self.camera.yaw -= d.x() * 0.008
-            self.camera.pitch = min(1.5, max(-0.2, self.camera.pitch + d.y() * 0.008))
-        else:
-            _, r, u = self.camera.basis()
-            k = self.camera.distance * 0.0015
-            self.camera.target += (-d.x() * r + d.y() * u) * k
-        self.update()
-
     def wheelEvent(self, e):
         self.camera.distance *= 0.9 ** (e.angleDelta().y() / 120.0)
         self.update()
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key_F and self.scene is not None and self.scene.tank is not None:
-            self.camera.frame(self.scene.tank.lo, self.scene.tank.hi)
-            self.update()
+        if e.key() == Qt.Key_F:
+            self.frame_all()
         else:
             super().keyPressEvent(e)
 

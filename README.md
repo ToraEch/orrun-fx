@@ -31,7 +31,7 @@ Better than Houdini for simulation and better than Marvelous Designer for garmen
 
 orrun-fx is an original work. It is built from published papers, public documentation and permissively or GPL-compatibly licensed open-source code. **No Houdini code, binaries, decompiled or reverse-engineered material** may be used or referenced in this repository.
 
-![orrun-fx app, first window](docs/screenshots/app-gpu-viewport-v1.png)
+![orrun-fx app, first window](docs/screenshots/app-blender-look.png)
 
 ## Documents
 
@@ -74,6 +74,10 @@ python -m orrunfx.app                                 # the app (first window)
 - Windows 10/11 x64, Python 3.11+ (tested with 3.13)
 - NVIDIA RTX GPU with a recent driver (CPU-only works, slower)
 - Blender 4.x for final renders
+
+## Credits
+
+The interface look and icons come from [Blender](https://www.blender.org)'s default theme and icon set (GPL-2.0-or-later, Blender Authors); see `src/orrunfx/app/icons/blender/README.md`. orrun-fx is not affiliated with or endorsed by the Blender Foundation.
 
 ## License
 

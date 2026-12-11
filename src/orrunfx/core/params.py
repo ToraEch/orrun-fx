@@ -1,0 +1,89 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Parameter metadata: labels, units, hard limits and soft (slider) ranges.
+
+Hard limits are enforced by the command API, so an agent gets a clear error
+instead of a scene that explodes. Soft ranges are what the UI's sliders and
+drag-scrubbing cover by default; typing a value can go past them up to the
+hard limits.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict, dataclass
+
+INF = float("inf")
+
+
+@dataclass(frozen=True)
+class ParamSpec:
+    label: str
+    unit: str = ""
+    min: float = -INF
+    max: float = INF
+    soft_min: float = -1.0
+    soft_max: float = 1.0
+    step: float = 0.01
+    decimals: int = 3
+    vector: bool = False
+    help: str = ""
+
+    def check(self, name: str, value) -> None:
+        values = list(value) if self.vector else [value]
+        if self.vector and len(values) != 3:
+            raise ValueError(f"{name} needs 3 values (x, y, z), got {len(values)}")
+        for v in values:
+            if not isinstance(v, (int, float)) or isinstance(v, bool):
+                raise ValueError(f"{name} must be a number, got {v!r}")
+            if not (self.min <= v <= self.max):
+                raise ValueError(f"{name} = {v} is outside its limits [{_fmt(self.min)}, {_fmt(self.max)}] {self.unit}".rstrip())
+
+    def to_dict(self) -> dict:
+        d = asdict(self)
+        for k in ("min", "max"):
+            if abs(d[k]) == INF:
+                d[k] = None  # JSON has no infinity
+        return d
+
+
+def _fmt(v: float) -> str:
+    return "∞" if v == INF else "-∞" if v == -INF else f"{v:g}"
+
+
+_POS = dict(unit="m", soft_min=-2.0, soft_max=2.0, step=0.01, vector=True)
+
+SPECS: dict[str, dict[str, ParamSpec]] = {
+    "rigid_box": {
+        "position": ParamSpec("Position", **_POS, help="Centre of the box at frame 0"),
+        "half_extents": ParamSpec("Half size", "m", 0.005, 50.0, 0.01, 0.5, 0.005, vector=True,
+                                  help="Half the box's width, depth and height"),
+        "density": ParamSpec("Density", "kg/m³", 1.0, 50000.0, 50.0, 5000.0, 10.0, 1,
+                             help="Water is 1000. Lighter boxes float, heavier ones sink"),
+        "velocity": ParamSpec("Velocity", "m/s", -100.0, 100.0, -10.0, 10.0, 0.05, vector=True,
+                              help="Initial linear velocity"),
+    },
+    "fluid_block": {
+        "lo": ParamSpec("Min corner", **_POS, help="Lower corner of the block of fluid"),
+        "hi": ParamSpec("Max corner", **_POS, help="Upper corner of the block of fluid"),
+        "spacing": ParamSpec("Particle spacing", "m", 0.005, 1.0, 0.02, 0.1, 0.005,
+                             help="Smaller spacing = more particles, more detail, slower"),
+        "density": ParamSpec("Density", "kg/m³", 1.0, 50000.0, 500.0, 2000.0, 10.0, 1,
+                             help="Rest density of the fluid"),
+        "viscosity": ParamSpec("Viscosity", "", 0.0, 10.0, 0.0, 0.2, 0.001, 4,
+                               help="0 is thin like water; higher is syrupy"),
+    },
+    "settings": {
+        "fps": ParamSpec("Frame rate", "fps", 1.0, 1000.0, 12.0, 120.0, 1.0, 2),
+        "gravity": ParamSpec("Gravity", "m/s²", -100.0, 100.0, -20.0, 20.0, 0.1, 2, vector=True,
+                             help="Z is up. Earth is (0, 0, -9.81)"),
+    },
+}
+
+
+def spec(kind: str, param: str) -> ParamSpec | None:
+    return SPECS.get(kind, {}).get(param)
+
+
+def validate(kind: str, param: str, value) -> None:
+    s = spec(kind, param)
+    if s is not None:
+        s.check(param, value)

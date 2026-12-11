@@ -195,6 +195,10 @@ class Scene:
     attachments: list[Attachment] = field(default_factory=list)
     # Coupling rules: {"source": solver, "target": solver, "mode": "one_way" | "lagged" | "strong"}
     coupling: list[dict[str, str]] = field(default_factory=list)
+    # Timeline markers for shot notes: {"frame": int, "name": str, "note": str}, sorted by frame
+    markers: list[dict[str, Any]] = field(default_factory=list)
+    # Node editor layout: node id -> [x, y]. View-only; it never changes the simulation.
+    node_layout: dict[str, list[float]] = field(default_factory=dict)
 
     # -- object access ----------------------------------------------------
     def _lists(self) -> dict[type, list]:
@@ -259,14 +263,16 @@ class Scene:
             animated_boxes=[animated_box_from_dict(x) for x in data.get("animated_boxes", [])],
             attachments=[Attachment(**x) for x in data.get("attachments", [])],
             coupling=list(data.get("coupling", [])),
+            markers=[dict(m) for m in data.get("markers", [])],
+            node_layout={k: list(v) for k, v in data.get("node_layout", {}).items()},
         )
 
     def save(self, path: str | Path) -> None:
-        Path(path).write_text(json.dumps(self.to_dict(), indent=2))
+        Path(path).write_text(json.dumps(self.to_dict(), indent=2, ensure_ascii=False), encoding="utf-8")
 
     @classmethod
     def load(cls, path: str | Path) -> Scene:
-        return cls.from_dict(json.loads(Path(path).read_text()))
+        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
 
 
 def _tup(v):

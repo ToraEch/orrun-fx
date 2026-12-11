@@ -63,7 +63,7 @@ def test_quat_identity():
 
 def test_scene_loads_into_outliner_and_viewport(window):
     top = [window.outliner.topLevelItem(i).text(0) for i in range(window.outliner.topLevelItemCount())]
-    assert top == ["RIGID BODIES", "FLUIDS", "COLLIDERS"]
+    assert top == ["Rigid Bodies", "Fluids", "Colliders"]
     assert window.outliner.topLevelItem(0).childCount() == 3
     assert window.coupling_list.count() == 1
     assert window.viewport.snapshot is not None and window.viewport.snapshot.points is not None
@@ -130,3 +130,137 @@ def test_screenshot(window, tmp_path):
     img = window.grab()
     assert img.width() > 1000
     assert img.save(str(tmp_path / "ui.png"))
+
+
+def test_workspaces_switch_panels(app, window):
+    assert not window.workspace_buttons["Cloth"].isEnabled()
+    window.set_workspace("Review")
+    assert not window.params_dock.isVisible() and not window.outliner_dock.isVisible()
+    window.set_workspace("FX")
+    assert window.params_dock.isVisible() and not window.log_dock.isVisible()
+    window.set_workspace("Layout")  # back to its saved layout
+    assert window.log_dock.isVisible() and window.outliner_dock.isVisible()
+    window.set_workspace("Cloth")  # not available yet: ignored
+    assert window.workspace == "Layout"
+
+
+def test_view_rails(window):
+    window.set_view("top")
+    assert window.viewport.camera.pitch > 1.4 and window.view_buttons["top"].isChecked()
+    window.set_view("front")
+    assert window.viewport.camera.pitch == 0.0
+    window.display_buttons["particles"].setChecked(False)
+    assert window.viewport.show_particles is False
+    window.set_display("particles", True)
+    assert window.viewport.show_particles and window.display_buttons["particles"].isChecked()
+
+
+def test_preset_strip_loads_presets(app, window):
+    assert window.preset_actions["fluid_tank_gate"].isChecked()
+    window.preset_actions["dam_break"].trigger()
+    wait(app, lambda: not window.busy and window.engine.sim is not None)
+    assert window.engine.scene.object_names() == ["water"]
+    assert window.scene_label.text() == "Dam break"
+
+
+def test_undo_redo_from_the_window(app, window):
+    assert not window.redo_btn.isEnabled()
+    window._edit("heavy", "density", None, 2200.0)
+    wait(app, lambda: not window.busy)
+    assert window.undo_btn.isEnabled() and "heavy.density" in window.undo_btn.toolTip()
+    window.undo()
+    wait(app, lambda: not window.busy)
+    assert window.engine.get_param("heavy", "density") == 3000.0
+    assert window.redo_btn.isEnabled() and "Undid" in window.notice_label.text()
+    window.redo()
+    wait(app, lambda: not window.busy)
+    assert window.engine.get_param("heavy", "density") == 2200.0
+
+
+def test_auto_cook_resimulates_to_the_playhead(app, window):
+    window.step(3)
+    wait(app, lambda: not window.busy)
+    assert window.slider.value() == 3
+    window._edit("light", "density", None, 300.0)
+    wait(app, lambda: not window.busy)
+    assert window.cooking is None and window.engine.sim.frame == 3
+    assert sorted(window.frames) == [0, 1, 2, 3]
+
+
+def test_auto_cook_off_only_rebuilds(app, window):
+    window.autocook_btn.setChecked(False)
+    window.step(2)
+    wait(app, lambda: not window.busy)
+    window._edit("light", "density", None, 350.0)
+    wait(app, lambda: not window.busy)
+    assert window.engine.sim.frame == 0
+
+
+def test_cook_can_be_cancelled(app, window):
+    window.cook_to(40)
+    assert window.cooking is not None and window.cancel_btn.isVisibleTo(window)
+    wait(app, lambda: len(window.frames) >= 2)
+    window.escape()
+    assert window.cooking is None and "cancelled" in window.notice_label.text()
+    wait(app, lambda: not window.busy)
+    assert window.engine.sim.frame < 40
+
+
+def test_palette_runs_window_actions(app, window):
+    window.open_palette()
+    titles = [e.title for e in window.palette_entries()]
+    assert "Select heavy" in titles and "Load preset: Dam break" in titles and "Top view" in titles
+    window.palette.input.setText("top view")
+    window.palette.run_current()
+    assert window.view_buttons["top"].isChecked()
+
+
+def test_playback_through_cache_and_loop(app, window):
+    window.step(4)
+    wait(app, lambda: not window.busy and window.last_cooked >= 4)
+    window.set_play_range(1, 3)
+    assert (window.in_spin.value(), window.out_spin.value()) == (1, 3)
+    window.slider.setValue(0)
+    window.toggle_play()  # starts at the range start, plays cached frames, loops
+    seen = set()
+    wait(app, lambda: seen.add(window.slider.value()) or seen >= {1, 2, 3})
+    window.stop()
+    assert window.last_cooked == 4  # nothing extra was cooked
+    assert 0 not in seen and 4 not in seen
+
+
+def test_play_without_loop_stops_at_end(app, window):
+    window.loop_btn.setChecked(False)
+    window.set_play_range(0, 2)
+    window.toggle_play()
+    wait(app, lambda: not window.play_timer.isActive())
+    assert window.slider.value() == 2
+
+
+def test_typing_past_the_end_extends_the_timeline(window):
+    window.set_play_range(0, 300)
+    assert window.slider.maximum() == 300 and window.end_frame == 300
+
+
+def test_prev_frame_and_realtime(app, window):
+    window.step(2)
+    wait(app, lambda: not window.busy and window.last_cooked >= 2)
+    window.prev_frame()
+    assert window.slider.value() == 1
+    window.realtime_btn.setChecked(True)
+    assert window.play_timer.interval() == round(1000 / 24)
+
+
+def test_markers_from_the_window(app, window):
+    window.slider.setValue(0)
+    window.add_marker("start")
+    wait(app, lambda: not window.busy)
+    assert window.slider.markers and window.slider.markers[0]["name"] == "start"
+    assert any(e.title.startswith("Go to marker start") for e in window.palette_entries())
+    window.undo()
+    wait(app, lambda: not window.busy)
+    assert window.slider.markers == [] and window.engine.sim is not None
+
+
+def test_cache_lanes_follow_the_solvers(window):
+    assert [name for name, _ in window.slider.lanes] == ["rigid", "fluid"]

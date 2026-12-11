@@ -22,10 +22,12 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov", "usd-core"]
+cloud = ["boto3"]
 
 [project.scripts]
 orrunfx-mcp = "orrunfx.mcp.server:main"
 orrunfx-gate = "orrunfx.gate:main"
+orrunfx-render = "orrunfx.cloud.render:main"
 
 [project.gui-scripts]
 orrunfx = "orrunfx.app.__main__:main"

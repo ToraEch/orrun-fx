@@ -1,27 +1,37 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""The orrun-fx main window: outliner, viewport, parameters, agent log, timeline.
+"""The orrun-fx main window.
 
-Every edit goes through the command API on the worker thread; the window
-only draws snapshots and sends commands.
+The layout follows Blender's default Layout workspace: a top bar with menus
+and workspace tabs; the viewport with the timeline under it; the outliner
+top-right and the properties editor bottom-right; a status bar. Every area is
+a rounded block with its own header. Every edit goes through the command API
+on the worker thread; the window only draws snapshots and sends commands.
 """
 
 from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QKeySequence, QPainter
+from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QKeySequence
 from PySide6.QtWidgets import (
+    QButtonGroup,
     QDockWidget,
     QDoubleSpinBox,
-    QFormLayout,
+    QFileDialog,
     QFrame,
+    QGridLayout,
     QHBoxLayout,
+    QInputDialog,
     QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
-    QSlider,
+    QMenu,
+    QMessageBox,
+    QProgressBar,
+    QScrollArea,
+    QSpinBox,
     QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -29,9 +39,17 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from ..core.commands import Engine
+from .. import __version__
+from ..core import params as P
+from ..core.commands import PRESETS, Engine
+from .icons import icon
+from .node_editor import NodeView
+from .palette import CommandPalette, Entry
 from .theme import TOKENS, stylesheet
+from .timeline import TimelineWidget
 from .viewport import Viewport
+from .widgets import Area, AreaHeader, PropPanel, icon_button, join
+from .worker import SimWorker, Snapshot
 
 
 def make_viewport():
@@ -50,15 +68,25 @@ def make_viewport():
         except Exception:  # noqa: BLE001 - PyOpenGL missing or driver trouble
             pass
     return Viewport()
-from .worker import SimWorker, Snapshot
 
-VEC_PARAMS = {"position", "half_extents", "velocity", "lo", "hi"}
-LABELS = {
-    "position": "Position", "half_extents": "Half size", "velocity": "Velocity", "density": "Density",
-    "lo": "Min corner", "hi": "Max corner", "spacing": "Particle spacing", "viscosity": "Viscosity",
-}  # fmt: skip
-UNITS = {"position": "m", "half_extents": "m", "velocity": "m/s", "density": "kg/m³", "lo": "m", "hi": "m",
-         "spacing": "m", "viscosity": ""}  # fmt: skip
+
+WORKSPACES = ("Layout", "Cloth", "FX", "Review")
+# Panels each workspace shows until the user rearranges it (then their layout is kept).
+WORKSPACE_DOCKS = {"Layout": ("Outliner", "Properties", "Activity", "Node Editor"),
+                   "FX": ("Outliner", "Properties", "Node Editor"), "Review": ()}
+VIEWS = (("persp", "view_perspective", "Perspective"), ("front", "axis_front", "Front"),
+         ("side", "axis_side", "Side"), ("top", "axis_top", "Top"))  # fmt: skip
+DISPLAY = (("grid", "grid", "Grid"), ("tank", "shading_bbox", "Tank"), ("particles", "particles", "Particles"),
+           ("bodies", "mesh_cube", "Bodies"))  # fmt: skip
+TOOLS = (("select", "select_set", "Select  (W): click an object"),
+         ("move", "empty_arrows", "Move  (G): drag an object's start position; Shift moves up and down"),
+         ("add", "add", "Add box  (Shift+A): click the floor to drop a box"))
+SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim"}
+# Object properties grouped into panels, as Blender groups Transform, Physics...
+PANELS = {
+    "rigid_box": (("Transform", ("position", "half_extents")), ("Rigid Body", ("density", "velocity"))),
+    "fluid_block": (("Domain", ("lo", "hi")), ("Fluid", ("spacing", "density", "viscosity"))),
+}
 
 
 def badge(text: str, colour: str) -> QLabel:
@@ -69,46 +97,72 @@ def badge(text: str, colour: str) -> QLabel:
     return b
 
 
-class CacheSlider(QSlider):
-    """Timeline slider that paints the cached frame range under the handle."""
+class ScrubSpinBox(QDoubleSpinBox):
+    """Number field you can drag left/right to scrub, like studio apps.
+
+    Click to type; drag horizontally to change the value by one step per 4 px
+    (Shift for fine steps). Releasing after a drag commits like Enter does.
+    """
 
     def __init__(self):
-        super().__init__(Qt.Horizontal)
-        self.cached_to = 0
-        self.setStyleSheet(
-            f"QSlider::groove:horizontal {{ height: 6px; background: {TOKENS['bg.input']}; border-radius: 3px; }}"
-            f"QSlider::handle:horizontal {{ width: 3px; margin: -7px 0; background: {TOKENS['accent']}; border-radius: 1px; }}"
-        )
+        super().__init__()
+        self._press = None
+        self.dragging = False
+        self.lineEdit().installEventFilter(self)
+        self.lineEdit().setCursor(QCursor(Qt.SizeHorCursor))
 
-    def paintEvent(self, e):
-        if self.maximum() > 0 and self.cached_to > 0:
-            p = QPainter(self)
-            frac = min(1.0, self.cached_to / self.maximum())
-            r = QRectF(0, self.height() / 2 - 3, (self.width() - 3) * frac + 1.5, 6)
-            c = QColor(TOKENS["state.cached"])
-            c.setAlpha(110)
-            p.setPen(Qt.NoPen)
-            p.setBrush(c)
-            p.drawRoundedRect(r, 3, 3)
-            p.end()
-        super().paintEvent(e)
+    def eventFilter(self, obj, e):
+        et = e.type()
+        if et == QEvent.MouseButtonPress and e.button() == Qt.LeftButton:
+            self._press = (e.position().x(), self.value())
+            self.dragging = False
+        elif et == QEvent.MouseMove and self._press is not None:
+            dx = e.position().x() - self._press[0]
+            if self.dragging or abs(dx) > 3:
+                self.dragging = True
+                fine = 0.1 if e.modifiers() & Qt.ShiftModifier else 1.0
+                self.setValue(self._press[1] + round(dx / 4) * self.singleStep() * fine)
+                return True
+        elif et == QEvent.MouseButtonRelease and self._press is not None:
+            was = self.dragging
+            self._press, self.dragging = None, False
+            if was:
+                self.editingFinished.emit()
+                return True
+        return super().eventFilter(obj, e)
+
+
+def badge(text: str, colour: str) -> QLabel:
+    b = QLabel(text)
+    b.setObjectName("badge")
+    c = QColor(colour)
+    b.setStyleSheet(f"background: rgba({c.red()},{c.green()},{c.blue()},40); color: {colour};")
+    return b
 
 
 class MainWindow(QMainWindow):
     command = Signal(str, dict)  # to the worker thread
 
-    def __init__(self, engine: Engine | None = None, end_frame: int = 240):
+    def __init__(self, engine: Engine | None = None, end_frame: int = 240, preset_spacing: float = 0.05):
         super().__init__()
         self.setWindowTitle("orrun-fx")
         self.resize(1600, 960)
         self.setStyleSheet(stylesheet())
-        self.setContentsMargins(6, 0, 6, 0)
+        self.setContentsMargins(4, 0, 4, 0)
+        self.setDockOptions(QMainWindow.AnimatedDocks | QMainWindow.AllowTabbedDocks)
         self.engine = engine or Engine()
         self.end_frame = end_frame
         self.frames: dict[int, Snapshot] = {}
         self.pending = 0  # commands sent to the worker and not yet answered
         self.selected: str | None = None
-        self._log_t0 = time.time()
+        self.preset_spacing = preset_spacing
+        self.preset: str | None = None
+        self.workspace = "Layout"
+        self._workspace_states: dict[str, object] = {}
+        self.cook_id = 0
+        self.cooking: dict | None = None  # {"id", "target"} while a cook runs
+        self.prop_tab = "object"
+        self._play_times: list[float] = []
 
         self.thread = QThread(self)
         self.worker = SimWorker(self.engine)
@@ -119,223 +173,961 @@ class MainWindow(QMainWindow):
         self.worker.failed.connect(self._on_failed)
         self.thread.start()
 
-        self.viewport = make_viewport()
-        self._build_header()
-        self._build_docks()
-        self._build_timeline()
-        central = QWidget()
-        central.setObjectName("central")
-        lay = QVBoxLayout(central)
-        lay.setContentsMargins(0, 6, 0, 6)
-        lay.setSpacing(6)
-        lay.addWidget(self.header)
-        frame = QFrame()
-        frame.setObjectName("viewportFrame")
-        fl = QVBoxLayout(frame)
-        fl.setContentsMargins(1, 1, 1, 1)
-        fl.addWidget(self.viewport)
-        lay.addWidget(frame, 1)
-        lay.addWidget(self.timeline)
-        self.setCentralWidget(central)
-        self._build_status()
-        self._build_actions()
-
         self.play_timer = QTimer(self)
         self.play_timer.setInterval(0)
         self.play_timer.timeout.connect(self._tick)
 
-    # -- layout ------------------------------------------------------------------------
-    def _build_header(self):
-        self.header = QFrame()
-        self.header.setObjectName("header")
-        h = QHBoxLayout(self.header)
-        h.setContentsMargins(14, 8, 14, 8)
-        logo = QLabel("orrun<span style='color:%s'>·</span>fx" % TOKENS["accent"])
+        self.viewport = make_viewport()
+        self._build_status()
+        self._build_actions()
+        self._build_topbar()
+        self._build_docks()
+        central = QWidget()
+        central.setObjectName("central")
+        lay = QVBoxLayout(central)
+        lay.setContentsMargins(0, 4, 0, 4)
+        lay.setSpacing(4)
+        lay.addWidget(self._build_viewport_area(), 1)
+        lay.addWidget(self._build_timeline())
+        self.setCentralWidget(central)
+        self.palette = CommandPalette(self, self.palette_entries)
+        self._update_undo_buttons()
+
+    # -- actions (menus, shortcuts and the palette share them) ------------------------------
+    def _act(self, text, slot, shortcut=None, icon_name=None, checkable=False, checked=False, tip="") -> QAction:
+        a = QAction(text, self)
+        if shortcut is not None:
+            a.setShortcut(QKeySequence(shortcut))
+        if icon_name:
+            a.setIcon(icon(icon_name))
+        a.setCheckable(checkable)
+        if checkable:
+            a.setChecked(checked)
+            a.toggled.connect(slot)
+        else:
+            a.triggered.connect(slot)
+        if tip:
+            a.setToolTip(tip)
+        self.addAction(a)
+        return a
+
+    def _build_actions(self):
+        A = self._act
+        self.act_new = A("New Scene", self.new_scene, "Ctrl+N", "file_new")
+        self.act_open = A("Open Scene…", self.open_scene, "Ctrl+O", "file_folder")
+        self.act_save = A("Save Scene As…", self.save_scene, "Ctrl+Shift+S", "export")
+        self.act_quit = A("Quit", self.close, "Ctrl+Q")
+        self.act_undo = A("Undo", self.undo, QKeySequence.Undo, "loop_back")
+        self.act_redo = A("Redo", self.redo, "Ctrl+Shift+Z", "loop_forwards")
+        A("Redo", self.redo, "Ctrl+Y")
+        self.act_search = A("Search…", self.open_palette, "Ctrl+K", "viewzoom")
+        self.act_play = A("Play / Pause", self.toggle_play, Qt.Key_Space, "play")
+        self.act_next = A("Next Frame", lambda: self.step(1), ".", "frame_next")
+        self.act_prev = A("Previous Frame", self.prev_frame, ",", "frame_prev")
+        self.act_start = A("Jump to Start", self.jump_start, "Shift+Left", "rew")
+        self.act_end = A("Jump to Last Cooked Frame", self.jump_end, "Shift+Right", "ff")
+        self.act_reset = A("Reset Simulation", self.reset, "Home", "file_refresh")
+        self.act_cook = A("Cook to End", lambda: self.cook_to(self.slider.range_out), None, "render_animation")
+        self.act_cancel = A("Cancel Cook", self.cancel_cook, None, "cancel")
+        A("Escape", self.escape, Qt.Key_Escape)
+        self.act_marker = A("Add Marker", lambda: self.add_marker(), "M", "marker_hlt")
+        self.act_rename_marker = A("Rename Marker…", lambda: self.edit_marker(self.slider.value()), None, "marker")
+        self.act_remove_marker = A("Remove Marker", self.remove_marker, None, "x")
+        self.loop_btn = A("Loop Playback", lambda _: None, "L", "loop_forwards", checkable=True, checked=True)
+        self.realtime_btn = A("Real-time Playback", lambda _: self._update_play_interval(), None, "time",
+                              checkable=True, checked=False,
+                              tip="On: play at the scene frame rate. Off: show every frame as fast as it cooks.")
+        self.act_frame = A("Frame All", self.frame_all, None, "zoom_all")
+        self.act_max = A("Toggle Maximize Area", self.toggle_maximize, "Ctrl+Space", "fullscreen_enter")
+        self.act_about = A("About orrun-fx", self.about)
+        A("Select Tool", lambda: self.set_tool("select"), "W")
+        A("Move Tool", lambda: self.set_tool("move"), "G")
+        A("Add Box Tool", lambda: self.set_tool("add"), "Shift+A")
+        A("Delete", self.delete_selected, "X")
+        A("Delete", self.delete_selected, QKeySequence.Delete)
+
+    def _build_topbar(self):
+        bar = QFrame()
+        bar.setObjectName("topbar")
+        h = QHBoxLayout(bar)
+        h.setContentsMargins(8, 4, 8, 0)
+        h.setSpacing(2)
+        logo = QLabel("orrun<span style='color:%s'>·</span>fx" % TOKENS["active"])
         logo.setObjectName("title")
+        h.addWidget(logo)
+        h.addSpacing(10)
+        self.header = bar  # kept for tests and screenshots
+
+        def menu(title, items):
+            b = QToolButton()
+            b.setObjectName("menu")
+            b.setText(title)
+            b.setPopupMode(QToolButton.InstantPopup)
+            m = QMenu(b)
+            for it in items:
+                if it is None:
+                    m.addSeparator()
+                elif isinstance(it, QMenu):
+                    m.addMenu(it)
+                else:
+                    m.addAction(it)
+            b.setMenu(m)
+            h.addWidget(b)
+            return m
+
+        menu("File", [self.act_new, self.act_open, self.act_save, None, self.act_quit])
+        menu("Edit", [self.act_undo, self.act_redo, None, self.act_search])
+        self.preset_actions: dict[str, QAction] = {}
+        group = QActionGroup(self)
+        group.setExclusive(True)
+        for name, preset in PRESETS.items():
+            a = QAction(icon("preset"), preset.label, self)
+            a.setCheckable(True)
+            a.setToolTip(preset.description)
+            a.setStatusTip(preset.description)
+            a.triggered.connect(lambda _=False, n=name: self.load_preset(n, spacing=self.preset_spacing))
+            group.addAction(a)
+            self.preset_actions[name] = a
+        soon = []
+        for label, tip in (("Cloth Drape", "phase 2: cloth"), ("Pod Crash", "phase 3: destruction, fire and smoke")):
+            a = QAction(f"{label}  (coming in {tip})", self)
+            a.setEnabled(False)
+            soon.append(a)
+        self.presets_menu = menu("Presets", [*self.preset_actions.values(), None, *soon])
+        self.window_menu = menu("Window", [self.act_max])
+        menu("Help", [self.act_about])
+        h.addSpacing(16)
+
+        # workspace tabs
+        self.workspace_buttons: dict[str, QToolButton] = {}
+        tabs = QButtonGroup(self)
+        tabs.setExclusive(True)
+        for name in WORKSPACES:
+            b = QToolButton()
+            b.setText(name)
+            b.setObjectName("tab")
+            b.setCheckable(True)
+            if name == "Cloth":
+                b.setEnabled(False)
+                b.setToolTip("Cloth workspace arrives with the cloth solver (phase 2)")
+            else:
+                b.setToolTip(f"{name} workspace: switch to its saved panel layout")
+            b.clicked.connect(lambda _=False, n=name: self.set_workspace(n))
+            tabs.addButton(b)
+            h.addWidget(b, 0, Qt.AlignBottom)
+            self.workspace_buttons[name] = b
+        self.workspace_buttons["Layout"].setChecked(True)
+        h.addStretch(1)
+        self.palette_button = QToolButton()
+        self.palette_button.setObjectName("palette")
+        self.palette_button.setIcon(icon("viewzoom", "text.faint"))
+        self.palette_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
+        self.palette_button.setText("Search actions, presets, objects…        Ctrl K")
+        self.palette_button.setMinimumWidth(300)
+        self.palette_button.setToolTip("Search  (Ctrl+K)")
+        self.palette_button.clicked.connect(self.open_palette)
+        h.addWidget(self.palette_button)
+        h.addSpacing(12)
+        self.undo_btn = icon_button("loop_back", "Undo  (Ctrl+Z)", self.undo)
+        self.redo_btn = icon_button("loop_forwards", "Redo  (Ctrl+Shift+Z)", self.redo)
+        h.addWidget(self.undo_btn)
+        h.addWidget(self.redo_btn)
+        h.addSpacing(12)
         self.scene_label = QLabel("untitled")
         self.scene_label.setObjectName("dim")
-        h.addWidget(logo)
-        h.addSpacing(16)
         h.addWidget(self.scene_label)
-        h.addStretch(1)
-        palette = QFrame()
-        palette.setObjectName("palette")
-        palette.setFixedWidth(380)
-        pl = QHBoxLayout(palette)
-        pl.setContentsMargins(10, 5, 8, 5)
-        hint = QLabel("Search commands and nodes…")
-        hint.setObjectName("faint")
-        key = QLabel("Ctrl K")
-        key.setObjectName("faint")
-        pl.addWidget(hint)
-        pl.addStretch(1)
-        pl.addWidget(key)
-        h.addWidget(palette)
-        h.addStretch(1)
-        self.device_badge = badge("CPU", TOKENS["text.dim"])
+        h.addSpacing(10)
         self.repeat_badge = badge("REPEATABLE", TOKENS["state.cached"])
         self.repeat_badge.setToolTip("Re-runs give bit-identical results")
+        self.device_badge = badge("CPU", TOKENS["text.dim"])
         h.addWidget(self.repeat_badge)
-        h.addSpacing(6)
+        h.addSpacing(4)
         h.addWidget(self.device_badge)
+        bar.setFixedHeight(34)
+        self.setMenuWidget(bar)
 
-    def _dock(self, title: str, widget: QWidget, area) -> QDockWidget:
-        d = QDockWidget(title, self)
-        d.setObjectName(title)
-        d.setWidget(widget)
+    # -- areas -----------------------------------------------------------------------------------
+    def _dock(self, name: str, icon_name: str, body: QWidget, area) -> QDockWidget:
+        d = QDockWidget(name, self)
+        d.setObjectName(name)
+        header = AreaHeader(icon_name, name)
+        header.stretch()
+        d.setTitleBarWidget(header)
+        d.header = header
+        frame = QFrame()
+        frame.setObjectName("area")
+        lay = QVBoxLayout(frame)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.addWidget(body)
+        d.setWidget(frame)
         d.setFeatures(QDockWidget.DockWidgetMovable | QDockWidget.DockWidgetFloatable)
         self.addDockWidget(area, d)
+        self.window_menu.addAction(d.toggleViewAction())
         return d
 
     def _build_docks(self):
-        # outliner
-        out = QFrame()
-        out.setObjectName("panel")
-        ol = QVBoxLayout(out)
-        ol.setContentsMargins(0, 0, 0, 8)
+        self.window_menu.addSeparator()
+        # outliner: objects by solver, with a visibility eye per object
         self.outliner = QTreeWidget()
+        self.outliner.setColumnCount(2)
         self.outliner.setHeaderHidden(True)
         self.outliner.setIndentation(14)
+        self.outliner.setIconSize(QSize(16, 16))
+        self.outliner.header().setStretchLastSection(False)
+        self.outliner.header().setSectionResizeMode(0, self.outliner.header().ResizeMode.Stretch)
+        self.outliner.setColumnWidth(1, 28)
         self.outliner.itemSelectionChanged.connect(self._on_select)
-        ol.addWidget(self.outliner, 1)
-        cl = QLabel("   COUPLING")
-        cl.setObjectName("section")
-        ol.addWidget(cl)
-        self.coupling_list = QListWidget()
-        self.coupling_list.setMaximumHeight(90)
-        ol.addWidget(self.coupling_list)
-        self.outliner_dock = self._dock("Scene", out, Qt.LeftDockWidgetArea)
-        self.outliner_dock.setMinimumWidth(220)
+        self.outliner.itemClicked.connect(self._on_outliner_click)
+        self.outliner_dock = self._dock("Outliner", "outliner", self.outliner, Qt.RightDockWidgetArea)
+        self.outliner_dock.setMinimumHeight(150)
 
-        # parameters
-        self.params = QFrame()
+        # properties: vertical tabs (Scene, Object) and collapsible panels
+        props = QWidget()
+        props.setObjectName("panel")
+        pl = QHBoxLayout(props)
+        pl.setContentsMargins(0, 0, 0, 0)
+        pl.setSpacing(0)
+        tabs = QFrame()
+        tabs.setObjectName("panel")
+        tabs.setStyleSheet(f"QFrame#panel {{ background: {TOKENS['bg.tab']}; }}")
+        tl = QVBoxLayout(tabs)
+        tl.setContentsMargins(3, 6, 3, 6)
+        tl.setSpacing(2)
+        self.prop_tabs: dict[str, QToolButton] = {}
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for key, icon_name, tip in (("scene", "scene_data", "Scene"), ("object", "object_data", "Object")):
+            b = icon_button(icon_name, f"{tip} properties", checkable=True, object_name="propTab")
+            b.clicked.connect(lambda _=False, k=key: self.show_props(k))
+            group.addButton(b)
+            tl.addWidget(b)
+            self.prop_tabs[key] = b
+        self.prop_tabs["object"].setChecked(True)
+        tl.addStretch(1)
+        pl.addWidget(tabs)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.params = QWidget()
         self.params.setObjectName("panel")
         self.params_layout = QVBoxLayout(self.params)
-        self.params_layout.setContentsMargins(14, 12, 14, 12)
-        self.params_dock = self._dock("Parameters", self.params, Qt.RightDockWidgetArea)
+        self.params_layout.setContentsMargins(8, 8, 8, 8)
+        self.params_layout.setSpacing(6)
+        scroll.setWidget(self.params)
+        pl.addWidget(scroll, 1)
+        self.params_dock = self._dock("Properties", "properties", props, Qt.RightDockWidgetArea)
         self.params_dock.setMinimumWidth(320)
-        self.params_dock.setMaximumWidth(400)
+        self.params_dock.setMaximumWidth(460)
+        self.splitDockWidget(self.outliner_dock, self.params_dock, Qt.Vertical)
 
-        # agent / command log
+        # activity: every command from the UI and agents (Blender's Info editor)
         self.log = QListWidget()
         self.log.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.log.setTextElideMode(Qt.ElideRight)
-        self.log_dock = self._dock("Activity", self.log, Qt.RightDockWidgetArea)
-        self.splitDockWidget(self.params_dock, self.log_dock, Qt.Vertical)
-        self.resizeDocks([self.params_dock, self.log_dock], [600, 260], Qt.Vertical)
+        self.log_dock = self._dock("Activity", "info", self.log, Qt.RightDockWidgetArea)
+        self.tabifyDockWidget(self.outliner_dock, self.log_dock)
+        self.outliner_dock.raise_()
+        # node editor: the scene as a graph, along the bottom (Blender's Geometry Nodes workspace)
+        self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
+        self.node_view = NodeView()
+        self.node_view.objectSelected.connect(self._on_node_select)
+        self.node_view.nodesMoved.connect(lambda pos: self.send("set_node_layout", positions=pos))
+        self.node_view.couplingAdded.connect(self.add_coupling)
+        self.node_view.couplingRemoved.connect(self.remove_coupling)
+        self.node_view.addRequested.connect(self.add_object)
+        self.node_view.message.connect(lambda m: self.notice(m, 5000))
+        self.node_dock = self._dock("Node Editor", "nodetree", self.node_view, Qt.BottomDockWidgetArea)
+        self.node_dock.header.add(icon_button("zoom_all", "Frame all nodes  (Home)", self.node_view.frame_all))
+        self.node_dock.header.add(icon_button("add", "Add a node  (Tab or Shift+A in the editor)",
+                                              lambda: self.node_view.add_menu().popup(QCursor.pos())))
+        self.coupling_list = QListWidget()  # shown in Scene properties
+        self.coupling_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.coupling_list.setTextElideMode(Qt.ElideRight)
 
-    def _build_timeline(self):
-        self.timeline = QFrame()
-        self.timeline.setObjectName("timeline")
-        t = QHBoxLayout(self.timeline)
-        t.setContentsMargins(12, 8, 14, 8)
-        t.setSpacing(6)
+    def _build_viewport_area(self) -> QWidget:
+        area = Area("view3d", "Viewport")
+        area.setObjectName("viewportFrame")
+        hd = area.header
+        self.view_buttons: dict[str, QToolButton] = {}
+        views = QButtonGroup(self)
+        views.setExclusive(True)
+        buttons = []
+        for key, icon_name, label in VIEWS:
+            b = icon_button(icon_name, f"{label} view", checkable=True)
+            b.clicked.connect(lambda _=False, k=key: self.set_view(k))
+            views.addButton(b)
+            buttons.append(b)
+            self.view_buttons[key] = b
+        self.view_buttons["persp"].setChecked(True)
+        hd.add(join(buttons))
+        hd.add(icon_button("zoom_all", "Frame all  (F)", self.frame_all))
+        hd.stretch()
+        self.display_buttons: dict[str, QToolButton] = {}
+        buttons = []
+        for key, icon_name, label in DISPLAY:
+            b = icon_button(icon_name, f"Show {label.lower()}", checkable=True)
+            b.setChecked(True)
+            b.toggled.connect(lambda on, k=key: self.set_display(k, on))
+            buttons.append(b)
+            self.display_buttons[key] = b
+        hd.add(join(buttons))
+        hd.lay.addSpacing(6)
+        self.max_btn = icon_button("fullscreen_enter", "Maximize the viewport  (Ctrl+Space)", self.toggle_maximize)
+        hd.add(self.max_btn)
+        body = QFrame()
+        body.setObjectName("panel")
+        bl = QHBoxLayout(body)
+        bl.setContentsMargins(1, 0, 1, 1)
+        bl.setSpacing(0)
+        bl.addWidget(self._build_toolbar())
+        bl.addWidget(self.viewport, 1)
+        area.body_layout.addWidget(body, 1)
+        self.viewport.on_pick = self._on_pick
+        self.viewport.on_move = self._on_move
+        self.viewport.on_add = self._on_add
+        return area
 
-        def button(text, tip, slot, name="ghost"):
+    def _build_toolbar(self) -> QWidget:
+        """Blender's tool shelf: the active tool decides what the left mouse button does."""
+        bar = QFrame()
+        bar.setObjectName("panel")
+        lay = QVBoxLayout(bar)
+        lay.setContentsMargins(4, 6, 4, 6)
+        lay.setSpacing(2)
+        self.tool_buttons: dict[str, QToolButton] = {}
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for key, icon_name, tip in TOOLS:
+            b = icon_button(icon_name, tip, checkable=True, object_name="tool", size=20)
+            b.clicked.connect(lambda _=False, k=key: self.set_tool(k))
+            group.addButton(b)
+            lay.addWidget(b)
+            self.tool_buttons[key] = b
+        self.tool_buttons["select"].setChecked(True)
+        lay.addSpacing(10)
+        self.delete_btn = icon_button("trash", "Delete the selected object  (X)", self.delete_selected,
+                                      object_name="tool", size=20)
+        lay.addWidget(self.delete_btn)
+        lay.addStretch(1)
+        return bar
+
+    def set_tool(self, tool: str) -> None:
+        self.viewport.tool = tool
+        self.tool_buttons[tool].setChecked(True)
+        hints = {"select": "Click an object to select it", "move": "Drag an object to move its start position "
+                 "(Shift: up and down). The simulation re-cooks", "add": "Click the floor to drop a new box there"}
+        self.notice(hints[tool], 4000)
+
+    def _on_pick(self, name: str | None) -> None:
+        if name:
+            self.select(name)
+        else:
+            self.deselect()
+
+    def deselect(self) -> None:
+        self.node_view.select_object(None)
+        self.selected = None
+        self.viewport.selected = None
+        self.viewport.update()
+        self.outliner.blockSignals(True)
+        self.outliner.clearSelection()
+        self.outliner.blockSignals(False)
+        self._fill_props()
+
+    def _on_move(self, name: str, offset: list[float]) -> None:
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("translate_object", name=name, offset=offset)
+        self._scene_changed(target)
+
+    def _on_add(self, position: list[float]) -> None:
+        names = set(self.engine.scene.object_names())
+        n = 1
+        while f"box{n}" in names:
+            n += 1
+        name = f"box{n}"
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("create_object", kind="rigid_box", name=name, position=position, half_extents=[0.06, 0.06, 0.06],
+                  density=800.0)
+        if self.engine.scene.fluids and not any(r["source"] == "rigid" for r in self.engine.scene.coupling):
+            self.send("set_coupling", source="rigid", target="fluid", mode="lagged")
+        self._select_after = name
+        self._scene_changed(target)
+
+    def add_coupling(self, source: str, target: str) -> None:
+        target_frame = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("set_coupling", source=source, target=target, mode="lagged")
+        self._scene_changed(target_frame)
+
+    def remove_coupling(self, source: str, target: str) -> None:
+        target_frame = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("remove_coupling", source=source, target=target)
+        self._scene_changed(target_frame)
+
+    def add_object(self, kind: str) -> None:
+        if kind == "rigid_box":
+            tank = self.engine.scene.tank
+            if tank is not None:
+                c = [(a + b) / 2 for a, b in zip(tank.lo, tank.hi, strict=True)]
+                self._on_add([c[0], c[1], tank.lo[2] + 0.85 * (tank.hi[2] - tank.lo[2])])
+            else:
+                self._on_add([0.0, 0.0, 1.0])
+            return
+        names = set(self.engine.scene.object_names())
+        n = 1
+        while f"fluid{n}" in names:
+            n += 1
+        tank = self.engine.scene.tank
+        lo = list(tank.lo) if tank is not None else [0.0, 0.0, 0.0]
+        spacing = self.engine.scene.fluids[0].spacing if self.engine.scene.fluids else self.preset_spacing
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("create_object", kind="fluid_block", name=f"fluid{n}", lo=lo,
+                  hi=[lo[0] + 0.3, lo[1] + 0.3, lo[2] + 0.3], spacing=spacing)
+        self._select_after = f"fluid{n}"
+        self._scene_changed(target)
+
+    def _on_node_select(self, name) -> None:
+        if name:
+            self.select(name)
+        elif self.node_view.selected_coupling() is None:
+            self.deselect()
+
+    def delete_selected(self) -> None:
+        coupling = self.node_view.selected_coupling()
+        if coupling is not None:
+            self.remove_coupling(*coupling)
+            return
+        if not self.selected:
+            self.notice("Nothing selected to delete")
+            return
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("delete_object", name=self.selected)
+        self._scene_changed(target)
+
+    def _build_timeline(self) -> QWidget:
+        area = Area("time", "Timeline")
+        self.timeline = area
+        hd = area.header
+
+        def menu_button(title, actions):
             b = QToolButton()
-            b.setText(text)
-            b.setToolTip(tip)
-            b.setObjectName(name)
-            b.clicked.connect(slot)
-            t.addWidget(b)
-            return b
+            b.setObjectName("menu")
+            b.setText(title)
+            b.setPopupMode(QToolButton.InstantPopup)
+            m = QMenu(b)
+            for a in actions:
+                m.addSeparator() if a is None else m.addAction(a)
+            b.setMenu(m)
+            hd.add(b)
+            return m
 
-        button("⏮", "Reset to frame 0  (Home)", self.reset)
-        self.play_btn = button("▶  Play", "Play / pause  (Space)", self.toggle_play, "primary")
-        self.play_btn.setMinimumWidth(92)
-        button("⏭", "Step one frame  (.)", lambda: self.step(1))
-        t.addSpacing(10)
+        menu_button("Playback", [self.loop_btn, self.realtime_btn, None, self.act_cook, self.act_cancel,
+                                 self.act_reset])
+        self.marker_menu = menu_button("Marker", [self.act_marker, self.act_rename_marker, self.act_remove_marker])
+        hd.lay.addSpacing(6)
+        self.autocook_btn = icon_button(
+            "file_refresh", "On: after an edit, re-simulate up to the frame you were looking at.\n"
+            "Off: edits only rebuild frame 0; press Play to cook.", checkable=True, object_name="toggle",
+            text="Auto-cook")
+        self.autocook_btn.setChecked(True)
+        hd.add(self.autocook_btn)
+        hd.stretch()
+        self.play_btn = icon_button("play", "Play / pause  (Space)", self.toggle_play)
+        transport = [
+            icon_button("rew", "Jump to start of range  (Shift+Left)", self.jump_start),
+            icon_button("frame_prev", "Previous frame  (,)", self.prev_frame),
+            self.play_btn,
+            icon_button("frame_next", "Next frame, cooking it if needed  (.)", lambda: self.step(1)),
+            icon_button("ff", "Jump to the last cooked frame  (Shift+Right)", self.jump_end),
+        ]
+        hd.add(join(transport))
+        hd.stretch()
         self.frame_label = QLabel("F 000")
         self.frame_label.setObjectName("frame")
-        self.frame_label.setMinimumWidth(70)
-        t.addWidget(self.frame_label)
-        self.slider = CacheSlider()
-        self.slider.setRange(0, self.end_frame)
-        self.slider.valueChanged.connect(self._scrub)
-        t.addWidget(self.slider, 1)
+        self.frame_label.setMinimumWidth(52)
+        hd.add(self.frame_label)
         self.time_label = QLabel("0.00 s")
         self.time_label.setObjectName("mono")
-        self.time_label.setMinimumWidth(64)
-        self.time_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-        t.addWidget(self.time_label)
-        end = QLabel(f"/ {self.end_frame}  ·  24 fps")
-        end.setObjectName("faint")
-        t.addWidget(end)
+        self.time_label.setMinimumWidth(56)
+        hd.add(self.time_label)
+        self.rate_label = QLabel("24 fps")
+        self.rate_label.setObjectName("faint")
+        self.rate_label.setMinimumWidth(100)
+        self.rate_label.setToolTip("Scene frame rate, and the actual playback rate while playing")
+        hd.add(self.rate_label)
+        for label, attr, tip, value in (("Start", "in_spin", "Playback start frame", 0),
+                                        ("End", "out_spin", "Playback end frame (past the end extends the timeline)",
+                                         self.end_frame)):
+            lab = QLabel(label)
+            lab.setObjectName("fieldLabel")
+            hd.add(lab)
+            s = QSpinBox()
+            s.setRange(0, 100000)
+            s.setValue(value)
+            s.setButtonSymbols(QSpinBox.NoButtons)
+            s.setAlignment(Qt.AlignCenter)
+            s.setFixedWidth(56)
+            s.setToolTip(tip)
+            s.editingFinished.connect(self._on_range_typed)
+            setattr(self, attr, s)
+            hd.add(s)
+
+        self.slider = TimelineWidget()
+        self.slider.setRange(0, self.end_frame)
+        self.slider.set_play_range(0, self.end_frame)
+        self.slider.valueChanged.connect(self._scrub)
+        self.slider.rangeChanged.connect(self._on_range_dragged)
+        self.slider.markerActivated.connect(self.edit_marker)
+        body = QFrame()
+        body.setObjectName("panel")
+        bl = QVBoxLayout(body)
+        bl.setContentsMargins(6, 4, 6, 6)
+        bl.addWidget(self.slider)
+        area.body_layout.addWidget(body)
+        return area
 
     def _build_status(self):
         sb = self.statusBar()
         self.status_left = QLabel("Ready")
         self.status_right = QLabel("")
+        # short-lived feedback ("Undid …", "Cook cancelled …") that frame stats don't overwrite
+        self.notice_label = QLabel("")
+        self.notice_label.setStyleSheet(f"color: {TOKENS['text']};")
+        self._notice_timer = QTimer(self)
+        self._notice_timer.setSingleShot(True)
+        self._notice_timer.timeout.connect(lambda: self.notice_label.setText(""))
+        # cook progress lives in the status bar, as Blender shows job progress
+        self.cook_label = QLabel("")
+        self.cook_bar = QProgressBar()
+        self.cook_bar.setObjectName("cook")
+        self.cook_bar.setTextVisible(False)
+        self.cook_bar.setFixedWidth(140)
+        self.cancel_btn = icon_button("cancel", "Stop cooking  (Esc). Frames already cooked are kept",
+                                      self.cancel_cook, size=14)
         sb.addWidget(self.status_left, 1)
+        for w in (self.cook_label, self.cook_bar, self.cancel_btn):
+            w.setVisible(False)
+            sb.addPermanentWidget(w)
+        sb.addPermanentWidget(self.notice_label)
         sb.addPermanentWidget(self.status_right)
+        ver = QLabel(f"orrun-fx {__version__}  ")
+        sb.addPermanentWidget(ver)
 
-    def _build_actions(self):
-        for keys, slot in ((" ", self.toggle_play), (".", lambda: self.step(1)), ("Home", self.reset)):
-            a = QAction(self)
-            a.setShortcut(QKeySequence(keys) if keys != " " else QKeySequence(Qt.Key_Space))
-            a.triggered.connect(slot)
-            self.addAction(a)
+    def notice(self, text: str, ms: int = 5000) -> None:
+        self.notice_label.setText(text + "   ")
+        self._notice_timer.start(ms)
 
     # -- commands ----------------------------------------------------------------------------
     @property
     def busy(self) -> bool:
         return self.pending > 0
 
-    def send(self, command: str, source: str = "UI", **args) -> None:
+    def send(self, command: str, /, *, origin: str = "UI", **args) -> None:
+        """Queue a command for the worker. origin labels the Activity log (UI or agent);
+        every other keyword is the command's own argument (coupling commands take source=)."""
         self.pending += 1
-        self._log(source, command, args)
+        self._log(origin, command, args)
         self.command.emit(command, args)
 
     def load_preset(self, preset: str, **options) -> None:
+        self.stop()
+        self.cancel_cook()
+        self.preset = preset
+        if preset in self.preset_actions:
+            self.preset_actions[preset].setChecked(True)
+        self._clear_cache()
         self.send("new_scene", preset=preset, **options)
         self.send("build")
 
+    def new_scene(self) -> None:
+        self.stop()
+        self.cancel_cook()
+        self.preset = None
+        for a in self.preset_actions.values():
+            a.setChecked(False)
+        self._clear_cache()
+        self.send("new_scene")
+
+    def open_scene(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(self, "Open Scene", "", "orrun-fx scenes (*.json)")
+        if path:
+            self.stop()
+            self.cancel_cook()
+            self.preset = None
+            self._clear_cache()
+            self.send("load_scene", path=path)
+            self.send("build")
+
+    def save_scene(self) -> None:
+        path, _ = QFileDialog.getSaveFileName(self, "Save Scene As", "scene.json", "orrun-fx scenes (*.json)")
+        if path:
+            self.send("save_scene", path=path)
+
+    def about(self) -> None:
+        QMessageBox.about(
+            self, "About orrun-fx",
+            f"<b>orrun-fx {__version__}</b><br>Node-based simulation for film. GPL-3.0-or-later.<br><br>"
+            "The look follows Blender's default theme, and the icons are Blender's icon set "
+            "(GPL-2.0-or-later, Blender Authors). orrun-fx is not affiliated with the Blender Foundation.",
+        )
+
+    def undo(self) -> None:
+        if self.engine.get_history()["undo"]:
+            self.stop()
+            self.cancel_cook()
+            self.send("undo")
+
+    def redo(self) -> None:
+        if self.engine.get_history()["redo"]:
+            self.stop()
+            self.cancel_cook()
+            self.send("redo")
+
+    def _update_undo_buttons(self) -> None:
+        h = self.engine.get_history()
+        for btn, act, stack, verb, keys in ((self.undo_btn, self.act_undo, h["undo"], "Undo", "Ctrl+Z"),
+                                            (self.redo_btn, self.act_redo, h["redo"], "Redo", "Ctrl+Shift+Z")):
+            btn.setEnabled(bool(stack))
+            btn.setToolTip(f"{verb} {stack[-1]}  ({keys})" if stack else f"Nothing to {verb.lower()}")
+            act.setText(f"{verb} {stack[-1]}" if stack else verb)
+
+    def _clear_cache(self) -> None:
+        self.frames.clear()
+        self.slider.cached_to = 0
+        self.slider.has_cache = False
+        self.slider.update()
+
+    # -- cooking ------------------------------------------------------------------------------
+    @property
+    def auto_cook(self) -> bool:
+        return self.autocook_btn.isChecked()
+
+    def cook_to(self, frame: int) -> None:
+        """Simulate from the last cooked frame up to frame, with progress and cancel.
+
+        Uses the UI's own frame cache, never the engine (which belongs to the worker).
+        """
+        frame = min(frame, self.end_frame)
+        start = self.last_cooked
+        if frame <= start:
+            return
+        self.cook_id += 1
+        self.cooking = {"id": self.cook_id, "target": frame}
+        self.slider.cooking_to = frame
+        self.slider.update()
+        self.cook_bar.setRange(0, frame)
+        self.cook_bar.setValue(start)
+        self.cook_label.setText(f"Cooking {start} / {frame}")
+        for w in (self.cook_label, self.cook_bar, self.cancel_btn):
+            w.setVisible(True)
+        self.send("step", frames=frame - start, cook=self.cook_id)
+
+    def cancel_cook(self) -> None:
+        if self.cooking is None:
+            return
+        self.worker.cancel_through(self.cooking["id"])
+        done = self.last_cooked
+        self._end_cook(f"Cook cancelled at frame {done}. Frames 0–{done} are kept")
+
+    def _end_cook(self, message: str | None = None) -> None:
+        self.cooking = None
+        self.slider.cooking_to = None
+        self.slider.update()
+        for w in (self.cook_label, self.cook_bar, self.cancel_btn):
+            w.setVisible(False)
+        if message:
+            self.notice(message)
+
+    def escape(self) -> None:
+        if self.palette.isVisible():
+            self.palette.hide()
+        elif self.cooking is not None:
+            self.cancel_cook()
+        else:
+            self.stop()
+
+    def _scene_changed(self, target: int) -> None:
+        """The scene was edited: rebuild, then re-cook up to target if auto-cook is on."""
+        self._clear_cache()
+        self.send("build")
+        if self.auto_cook and target > 0:
+            self.cook_to(target)
+
+    # -- view controls ------------------------------------------------------------------------
+    def set_view(self, name: str) -> None:
+        self.viewport.set_view(name)
+        self.view_buttons[name].setChecked(True)
+
+    def frame_all(self) -> None:
+        self.viewport.frame_all()
+
+    def set_display(self, what: str, on: bool) -> None:
+        self.viewport.set_display(what, on)
+        b = self.display_buttons[what]
+        if b.isChecked() != on:
+            b.setChecked(on)
+
+    def toggle_maximize(self) -> None:
+        """Ctrl+Space: the viewport fills the window (and back), like Blender's maximize area."""
+        if getattr(self, "_max_state", None) is None:
+            self._max_state = self.saveState()
+            for d in (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock):
+                d.hide()
+            self.timeline.hide()
+            self.max_btn.setIcon(icon("fullscreen_exit"))
+        else:
+            self.restoreState(self._max_state)
+            self._max_state = None
+            self.timeline.show()
+            self.max_btn.setIcon(icon("fullscreen_enter"))
+
+    def set_workspace(self, name: str) -> None:
+        if name not in WORKSPACE_DOCKS:
+            return
+        self._workspace_states[self.workspace] = self.saveState()
+        self.workspace = name
+        self.workspace_buttons[name].setChecked(True)
+        saved = self._workspace_states.get(name)
+        if saved is not None:
+            self.restoreState(saved)
+            return
+        for dock in (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock):
+            dock.setVisible(dock.objectName() in WORKSPACE_DOCKS[name])
+
+    # -- command palette ----------------------------------------------------------------------
+    def open_palette(self) -> None:
+        self.palette.open()
+
+    def palette_entries(self) -> list[Entry]:
+        h = self.engine.get_history()
+        playing = self.play_timer.isActive()
+        e = [
+            Entry("Pause" if playing else "Play", "Action", self.toggle_play, "Space"),
+            Entry("Step one frame", "Action", lambda: self.step(1), "."),
+            Entry("Previous frame", "Action", self.prev_frame, ","),
+            Entry("Jump to start", "Action", self.jump_start, "Shift ←"),
+            Entry("Reset simulation", "Action", self.reset, "Home"),
+            Entry(f"Undo {h['undo'][-1]}" if h["undo"] else "Undo", "Action", self.undo, "Ctrl+Z", enabled=bool(h["undo"])),
+            Entry(f"Redo {h['redo'][-1]}" if h["redo"] else "Redo", "Action", self.redo, "Ctrl+Shift+Z",
+                  enabled=bool(h["redo"])),
+            Entry(f"Turn auto-cook {'off' if self.auto_cook else 'on'}", "Action", self.autocook_btn.toggle),
+            Entry(f"Cook to frame {self.slider.range_out}", "Action", lambda: self.cook_to(self.slider.range_out)),
+            Entry("Cancel cook", "Action", self.cancel_cook, "Esc", enabled=self.cooking is not None),
+            Entry("New scene", "File", self.new_scene, "Ctrl+N"),
+            Entry("Open scene…", "File", self.open_scene, "Ctrl+O"),
+            Entry("Save scene as…", "File", self.save_scene, "Ctrl+Shift+S"),
+            Entry("Frame everything", "View", self.frame_all, "F"),
+            Entry("Select tool", "Tool", lambda: self.set_tool("select"), "W"),
+            Entry("Add rigid box node", "Node", lambda: self.add_object("rigid_box"), "Tab"),
+            Entry("Add fluid block node", "Node", lambda: self.add_object("fluid_block"), "Tab"),
+            Entry("Frame all nodes", "Node", self.node_view.frame_all, "Home"),
+            Entry("Move tool", "Tool", lambda: self.set_tool("move"), "G"),
+            Entry("Add box tool", "Tool", lambda: self.set_tool("add"), "Shift+A"),
+            Entry("Delete selected", "Action", self.delete_selected, "X", enabled=self.selected is not None),
+            Entry("Maximize viewport", "View", self.toggle_maximize, "Ctrl+Space"),
+            Entry("Add marker at this frame", "Timeline", self.add_marker, "M"),
+            Entry(f"Turn loop {'off' if self.loop_btn.isChecked() else 'on'}", "Timeline", self.loop_btn.toggle, "L"),
+            Entry(f"{'Every-frame' if self.realtime_btn.isChecked() else 'Real-time'} playback", "Timeline",
+                  self.realtime_btn.toggle),
+        ]
+        e += [Entry(f"Go to marker {m['name'] or m['frame']} (frame {m['frame']})", "Timeline",
+                    lambda f=m["frame"]: self.go_to(f), hint=m.get("note", "")) for m in self.engine.scene.markers]
+        e += [Entry(f"{label} view", "View", lambda k=key: self.set_view(k)) for key, _, label in VIEWS]
+        for key, _, label in DISPLAY:
+            on = self.display_buttons[key].isChecked()
+            e.append(Entry(f"{'Hide' if on else 'Show'} {label.lower()}", "View",
+                           lambda k=key, v=not on: self.set_display(k, v)))
+        e += [Entry(f"{n} workspace", "Workspace", lambda n=n: self.set_workspace(n), enabled=n in WORKSPACE_DOCKS)
+              for n in WORKSPACES]
+        e += [Entry(f"Load preset: {p.label}", "Preset", lambda n=n: self.load_preset(n, spacing=self.preset_spacing),
+                    hint=p.description) for n, p in PRESETS.items()]
+        e += [Entry(f"Select {n}", "Object", lambda n=n: self.select(n)) for n in self.engine.scene.object_names()]
+        return e
+
+    # -- playback -------------------------------------------------------------------------------
+    @property
+    def last_cooked(self) -> int:
+        return max(self.frames) if self.frames else 0
+
     def step(self, frames: int = 1) -> None:
-        if self.engine.sim is not None and self.engine.sim.frame >= self.end_frame:
+        """Move the playhead forward, cooking any frames that are not cached yet."""
+        target = min(self.slider.value() + frames, self.end_frame)
+        if target <= self.slider.value():
             self.stop()
             return
-        self.send("step", frames=frames)
+        if target in self.frames:
+            self.slider.setValue(target)
+        elif not self.busy or frames > 1:
+            self.send("step", frames=target - self.last_cooked)
+
+    def prev_frame(self) -> None:
+        self.stop()
+        self.slider.setValue(self.slider.value() - 1)
+
+    def jump_start(self) -> None:
+        self.stop()
+        self.slider.setValue(min(self.slider.range_in, self.last_cooked))
+
+    def jump_end(self) -> None:
+        self.stop()
+        self.slider.setValue(self.last_cooked)
 
     def reset(self) -> None:
         self.stop()
-        self.frames.clear()
-        self.slider.cached_to = 0
+        self.cancel_cook()
+        self._clear_cache()
         self.send("reset")
+
+    def _update_play_interval(self) -> None:
+        fps = self.engine.scene.settings.fps or 24.0
+        self.play_timer.setInterval(round(1000 / fps) if self.realtime_btn.isChecked() else 0)
 
     def toggle_play(self) -> None:
         if self.play_timer.isActive():
             self.stop()
-        else:
-            self.play_timer.start()
-            self.play_btn.setText("❚❚  Pause")
+            return
+        cur = self.slider.value()
+        if not (self.slider.range_in <= cur < self.slider.range_out):
+            self.slider.setValue(min(self.slider.range_in, self.last_cooked))
+        self._update_play_interval()
+        self._play_times = []
+        self.play_timer.start()
+        self.play_btn.setIcon(icon("pause"))
+        self.play_btn.setChecked(False)
 
     def stop(self) -> None:
         self.play_timer.stop()
-        self.play_btn.setText("▶  Play")
+        self.play_btn.setIcon(icon("play"))
+        self._show_rate()
 
     def _tick(self):
-        if not self.busy:
-            self.step(1)
+        cur = self.slider.value()
+        nxt = cur + 1
+        if nxt > self.slider.range_out:
+            if self.loop_btn.isChecked():
+                self.slider.setValue(min(self.slider.range_in, self.last_cooked))
+            else:
+                self.stop()
+            return
+        if nxt in self.frames:
+            self.slider.setValue(nxt)
+            self._count_played_frame()
+        elif not self.busy and cur == self.last_cooked:
+            self.send("step", frames=1)
+
+    def _count_played_frame(self) -> None:
+        now = time.perf_counter()
+        self._play_times = [t for t in self._play_times if now - t < 1.0] + [now]
+        self._show_rate()
+
+    def _show_rate(self) -> None:
+        fps = self.engine.scene.settings.fps
+        times = self._play_times
+        if self.play_timer.isActive() and len(times) > 2:
+            actual = (len(times) - 1) / max(times[-1] - times[0], 1e-6)
+            self.rate_label.setText(f"{fps:g} fps · playing {actual:.1f}")
+        else:
+            self.rate_label.setText(f"{fps:g} fps")
+
+    # -- playback range and markers ---------------------------------------------------------
+    def set_play_range(self, start: int, end: int) -> None:
+        if end > self.end_frame:
+            self.end_frame = end
+            self.slider.setRange(0, end)
+        self.slider.set_play_range(start, end)
+        self._on_range_dragged(self.slider.range_in, self.slider.range_out)
+
+    def _on_range_typed(self) -> None:
+        self.set_play_range(self.in_spin.value(), self.out_spin.value())
+
+    def _on_range_dragged(self, a: int, b: int) -> None:
+        for s, v in ((self.in_spin, a), (self.out_spin, b)):
+            s.blockSignals(True)
+            s.setValue(v)
+            s.blockSignals(False)
+
+    def add_marker(self, name: str | None = None, note: str = "") -> None:
+        frame = self.slider.value()
+        n = len(self.engine.scene.markers) + 1
+        self.send("add_marker", frame=frame, name=name or f"M{n}", note=note)
+
+    def remove_marker(self) -> None:
+        frame = self.slider.value()
+        if any(m["frame"] == frame for m in self.engine.scene.markers):
+            self.send("remove_marker", frame=frame)
+        else:
+            self.notice(f"No marker at frame {frame}")
+
+    def edit_marker(self, frame: int) -> None:
+        """Double-click on the ruler: name (or rename) the marker at a frame."""
+        existing = next((m for m in self.engine.scene.markers if m["frame"] == frame), None)
+        name, ok = QInputDialog.getText(self, "Marker", f"Name for frame {frame}:",
+                                        text=existing["name"] if existing else "")
+        if ok:
+            self.send("add_marker", frame=frame, name=name, note=existing["note"] if existing else "")
+
+    def go_to(self, frame: int) -> None:
+        self.stop()
+        self.slider.setValue(frame)
+
+    def _refresh_markers(self) -> None:
+        self.slider.markers = self.engine.list_markers()
+        self.slider.update()
 
     # -- worker results -----------------------------------------------------------------------
     def _on_done(self, name: str, result) -> None:
         self.pending = max(0, self.pending - 1)
-        if name in ("new_scene", "load_scene", "create_object", "delete_object", "set_param", "set_tank"):
+        if name in ("new_scene", "load_scene", "create_object", "delete_object", "set_param", "set_tank",
+                    "set_coupling", "set_settings", "undo", "redo", "translate_object", "remove_coupling"):
             self._refresh_scene()
+        if name in ("new_scene", "load_scene", "add_marker", "remove_marker", "undo", "redo", "set_param",
+                    "set_settings", "create_object", "delete_object", "set_coupling", "set_tank", "translate_object",
+                    "remove_coupling", "set_node_layout"):
+            self._refresh_markers()
+            self._update_undo_buttons()
+        if name in ("undo", "redo"):
+            label = result.get("undone") or result.get("redone")
+            if result.get("resimulate", True):
+                self._scene_changed(self.slider.value())
+            self.notice(f"{'Undid' if name == 'undo' else 'Redid'} {label}")
+        if name == "save_scene":
+            self.notice(f"Saved {result['saved']}")
+        if name == "step" and self.cooking is not None and not (result or {}).get("cancelled"):
+            self._end_cook()
 
     def _on_failed(self, message: str) -> None:
         self.pending = max(0, self.pending - 1)
         self.stop()
+        if self.cooking is not None:
+            self._end_cook()
         self.status_left.setText(f"⚠ {message}")
         self._log("error", message, {})
 
     def _on_frame(self, snap: Snapshot) -> None:
         self.frames[snap.frame] = snap
         self.slider.cached_to = max(self.frames)
+        self.slider.has_cache = True
+        if self.play_timer.isActive() and snap.frame > 0:
+            self._count_played_frame()
         self.slider.blockSignals(True)
         self.slider.setValue(snap.frame)
         self.slider.blockSignals(False)
         self.slider.update()
+        if self.cooking is not None:
+            self.cook_bar.setValue(snap.frame)
+            self.cook_label.setText(f"Cooking {snap.frame} / {self.cooking['target']}")
         self._show(snap)
 
     def _scrub(self, frame: int) -> None:
@@ -352,59 +1144,97 @@ class MainWindow(QMainWindow):
         device = st.get("device", "cpu")
         self.device_badge.setText(device.upper().replace("CUDA:0", "RTX · CUDA"))
         fluid = st.get("fluid", {})
-        parts = [f"{len(self.engine.scene.rigid_boxes)} rigid bodies"]
+        n = len(self.engine.scene.rigid_boxes)
+        parts = [f"{n} rigid {'body' if n == 1 else 'bodies'}"]
         if fluid:
             parts.append(f"{fluid['particles']:,} particles")
-            parts.append(f"mean density {fluid['mean_density']:.0f} kg/m³")
+            if fluid["mean_density"] > 0:  # not computed until the first step
+                parts.append(f"mean density {fluid['mean_density']:.0f} kg/m³")
         if snap.step_ms:
             parts.append(f"{snap.step_ms:.0f} ms / frame")
         self.status_left.setText("   ·   ".join(parts))
-        self.status_right.setText(f"cached 0–{max(self.frames) if self.frames else 0}  ")
-        if self.selected:
+        self.status_right.setText(f"cached 0–{self.last_cooked}   ")
+        if self.selected and getattr(self, "live_label", None) is not None:
             self._fill_live(self.selected, snap)
 
-    # -- outliner and parameters ------------------------------------------------------------
+    # -- outliner ----------------------------------------------------------------------------
     def _refresh_scene(self) -> None:
         scene = self.engine.scene
         self.viewport.set_scene(scene)
-        self.scene_label.setText("fluid_tank_gate.json" if scene.fluids else "untitled")
+        self.scene_label.setText(PRESETS[self.preset].label if self.preset in PRESETS else "untitled")
+        self.viewport.hidden &= set(scene.object_names())
+        self.outliner.blockSignals(True)
         self.outliner.clear()
 
-        def group(title, colour, names, solver):
-            g = QTreeWidgetItem([title])
-            g.setForeground(0, QColor(TOKENS["text.faint"]))
+        def group(title, names, solver):
+            g = QTreeWidgetItem([title, ""])
+            g.setForeground(0, QColor(TOKENS["text.dim"]))
             g.setFlags(Qt.ItemIsEnabled)
             self.outliner.addTopLevelItem(g)
             for n in names:
-                it = QTreeWidgetItem([f"●  {n}"])
+                it = QTreeWidgetItem([n, ""])
                 it.setData(0, Qt.UserRole, n)
-                it.setForeground(0, QColor(TOKENS["text"]))
-                it.setToolTip(0, f"owned by the {solver} solver")
+                it.setIcon(0, icon(SOLVER_ICON[solver], f"solver.{solver}"))
+                it.setToolTip(0, f"simulated by the {solver} solver")
+                self._set_eye(it, n not in self.viewport.hidden)
                 g.addChild(it)
-                lab = QLabel(solver)
-                lab.setStyleSheet(f"color: {colour}; font-size: 11px; padding-right: 8px;")
-                lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
-                self.outliner.setItemWidget(it, 0, None)
+                if n == self.selected:
+                    it.setSelected(True)
             g.setExpanded(True)
 
-        group("RIGID BODIES", TOKENS["solver.rigid"], [b.name for b in scene.rigid_boxes], "rigid")
-        group("FLUIDS", TOKENS["solver.fluid"], [f.name for f in scene.fluids], "fluid")
+        if scene.rigid_boxes:
+            group("Rigid Bodies", [b.name for b in scene.rigid_boxes], "rigid")
+        if scene.fluids:
+            group("Fluids", [f.name for f in scene.fluids], "fluid")
         if scene.tank:
-            g = QTreeWidgetItem(["COLLIDERS"])
-            g.setForeground(0, QColor(TOKENS["text.faint"]))
+            g = QTreeWidgetItem(["Colliders", ""])
+            g.setForeground(0, QColor(TOKENS["text.dim"]))
             g.setFlags(Qt.ItemIsEnabled)
             self.outliner.addTopLevelItem(g)
-            t = QTreeWidgetItem(["▢  tank"])
+            t = QTreeWidgetItem(["tank", ""])
+            t.setIcon(0, icon("shading_bbox", "text.dim"))
             t.setFlags(Qt.ItemIsEnabled)
             t.setForeground(0, QColor(TOKENS["text.dim"]))
             g.addChild(t)
             g.setExpanded(True)
+        self.outliner.blockSignals(False)
+        self.node_view.set_graph(self.engine.describe_graph())
+        self.node_view.select_object(self.selected)
+        self.slider.lanes = [(s, f"solver.{s}") for s, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids)) if objs]
+        self.slider.fps = scene.settings.fps
+        self.slider.update()
+        self._show_rate()
         self.coupling_list.clear()
-        modes = {"lagged": "two-way (lagged)", "one_way": "one-way", "strong": "two-way (strong)"}
+        modes = {"lagged": "lagged", "one_way": "one-way", "strong": "strong"}
         for r in scene.coupling:
             self.coupling_list.addItem(f"{r['source']}  ⇄  {r['target']}    {modes.get(r['mode'], r['mode'])}")
-        if self.selected and self.selected in scene.object_names():
-            self._fill_params(self.selected)
+        pending = getattr(self, "_select_after", None)
+        if pending and pending in scene.object_names():
+            self._select_after = None
+            self.selected = pending
+            self.viewport.selected = pending
+        if self.selected and self.selected not in scene.object_names():
+            self.selected = None
+            self.viewport.selected = None
+        self._fill_props()
+
+    def _set_eye(self, item: QTreeWidgetItem, visible: bool) -> None:
+        item.setIcon(1, icon("hide_off" if visible else "hide_on", "text" if visible else "text.disabled"))
+        item.setToolTip(1, "Hide in viewport" if visible else "Show in viewport")
+
+    def _on_outliner_click(self, item: QTreeWidgetItem, column: int) -> None:
+        name = item.data(0, Qt.UserRole)
+        if name and column == 1:
+            self.set_hidden(name, name not in self.viewport.hidden)
+
+    def set_hidden(self, name: str, hidden: bool) -> None:
+        (self.viewport.hidden.add if hidden else self.viewport.hidden.discard)(name)
+        self.viewport.update()
+        for i in range(self.outliner.topLevelItemCount()):
+            g = self.outliner.topLevelItem(i)
+            for k in range(g.childCount()):
+                if g.child(k).data(0, Qt.UserRole) == name:
+                    self._set_eye(g.child(k), not hidden)
 
     def _on_select(self) -> None:
         items = self.outliner.selectedItems()
@@ -416,7 +1246,8 @@ class MainWindow(QMainWindow):
         self.selected = name
         self.viewport.selected = name
         self.viewport.update()
-        self._fill_params(name)
+        self.node_view.select_object(name)
+        self.show_props("object")
         for i in range(self.outliner.topLevelItemCount()):
             g = self.outliner.topLevelItem(i)
             for k in range(g.childCount()):
@@ -425,96 +1256,151 @@ class MainWindow(QMainWindow):
                     g.child(k).setSelected(True)
                     self.outliner.blockSignals(False)
 
+    # -- properties ------------------------------------------------------------------------------
+    def show_props(self, tab: str) -> None:
+        self.prop_tab = tab
+        self.prop_tabs[tab].setChecked(True)
+        self._fill_props()
+
     def _clear_params(self) -> None:
+        self.live_label = None
+        self.coupling_list.setParent(None)
         while self.params_layout.count():
             it = self.params_layout.takeAt(0)
             if it.widget():
+                it.widget().hide()
                 it.widget().deleteLater()
             elif it.layout():
                 _clear_layout(it.layout())
 
-    def _fill_params(self, name: str) -> None:
+    def _fill_props(self) -> None:
         self._clear_params()
-        obj = self.engine.get_object(name)
+        if self.prop_tab == "scene":
+            self._fill_scene_props()
+        elif self.selected:
+            self._fill_params(self.selected)
+        else:
+            hint = QLabel("Select an object in the outliner to see its properties.")
+            hint.setObjectName("faint")
+            hint.setWordWrap(True)
+            self.params_layout.addWidget(hint)
+            self.params_layout.addStretch(1)
+
+    def _title_row(self, icon_name, colour, title, kind_text) -> None:
         head = QHBoxLayout()
-        title = QLabel(name)
-        title.setObjectName("title")
-        head.addWidget(title)
+        ic = QLabel()
+        ic.setPixmap(icon(icon_name, colour).pixmap(16, 16))
+        head.addWidget(ic)
+        t = QLabel(title)
+        t.setObjectName("title")
+        head.addWidget(t)
         head.addStretch(1)
-        solver = obj["solver"]
-        head.addWidget(badge(obj["kind"].replace("_", " "), TOKENS[f"solver.{solver}"]))
+        if kind_text:
+            head.addWidget(badge(kind_text, TOKENS[colour] if colour in TOKENS else colour))
         self.params_layout.addLayout(head)
-        sub = QLabel(f"simulated by the {solver} solver")
-        sub.setObjectName("faint")
-        self.params_layout.addWidget(sub)
 
-        sec = QLabel("PHYSICAL")
-        sec.setObjectName("section")
-        self.params_layout.addWidget(sec)
-        form = QFormLayout()
-        form.setLabelAlignment(Qt.AlignLeft)
-        form.setHorizontalSpacing(14)
-        form.setVerticalSpacing(8)
-        for key, value in obj.items():
-            if key in ("kind", "name", "solver"):
-                continue
-            lab = QLabel(LABELS.get(key, key))
-            lab.setObjectName("dim")
-            lab.setMinimumWidth(78)
-            if key in VEC_PARAMS:
-                row = QHBoxLayout()
-                row.setSpacing(4)
-                for axis, v in zip("xyz", value, strict=False):
-                    row.addWidget(self._spin(name, key, v, axis))
-                form.addRow(lab, row)
+    def _rows(self, panel: PropPanel, kind: str, owner: str, values: dict, keys) -> None:
+        """Blender-style rows: right-aligned labels; vectors stack X, Y, Z under one label."""
+        grid = QGridLayout()
+        grid.setHorizontalSpacing(8)
+        grid.setVerticalSpacing(2)
+        grid.setColumnStretch(1, 1)
+        row = 0
+        for key in keys:
+            spec = P.spec(kind, key) or P.ParamSpec(key, vector=isinstance(values[key], list))
+            if spec.vector:
+                for i, (axis, v) in enumerate(zip("XYZ", values[key], strict=False)):
+                    lab = QLabel(f"{spec.label} {axis}" if i == 0 else axis)
+                    lab.setObjectName("fieldLabel")
+                    lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                    lab.setToolTip(spec.help)
+                    grid.addWidget(lab, row, 0)
+                    grid.addWidget(self._spin(owner, key, v, spec, axis.lower()), row, 1)
+                    row += 1
+                grid.setRowMinimumHeight(row, 6)
+                row += 1
             else:
-                form.addRow(lab, self._spin(name, key, value))
-        self.params_layout.addLayout(form)
+                lab = QLabel(spec.label)
+                lab.setObjectName("fieldLabel")
+                lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                lab.setToolTip(spec.help)
+                grid.addWidget(lab, row, 0)
+                grid.addWidget(self._spin(owner, key, values[key], spec), row, 1)
+                row += 1
+        panel.body_layout.addLayout(grid)
 
-        live = QLabel("LIVE")
-        live.setObjectName("section")
-        self.params_layout.addWidget(live)
+    def _fill_params(self, name: str) -> None:
+        obj = self.engine.get_object(name)
+        kind, solver = obj["kind"], obj["solver"]
+        self._title_row(SOLVER_ICON[solver], f"solver.{solver}", name, kind.replace("_", " "))
+        for title, keys in PANELS.get(kind, (("Properties", [k for k in obj if k not in ("kind", "name", "solver")]),)):
+            panel = PropPanel(title)
+            self._rows(panel, kind, name, obj, keys)
+            self.params_layout.addWidget(panel)
+        live = PropPanel("Live")
         self.live_label = QLabel("–")
         self.live_label.setObjectName("mono")
         self.live_label.setTextFormat(Qt.RichText)
-        self.params_layout.addWidget(self.live_label)
+        live.body_layout.addWidget(self.live_label)
+        self.params_layout.addWidget(live)
         self.params_layout.addStretch(1)
-        tip = QLabel("Drag a value to scrub it. Changes rebuild the sim from frame 0.")
+        tip = QLabel("Drag a value to scrub it (Shift for fine). With auto-cook on, edits re-simulate up to the "
+                     "current frame.")
         tip.setObjectName("faint")
         tip.setWordWrap(True)
         self.params_layout.addWidget(tip)
         if self.viewport.snapshot is not None:
             self._fill_live(name, self.viewport.snapshot)
 
-    def _spin(self, name, key, value, axis=None) -> QDoubleSpinBox:
-        s = QDoubleSpinBox()
-        s.setDecimals(3)
-        s.setRange(-1e6, 1e6)
-        s.setSingleStep(0.01 if key not in ("density",) else 10)
+    def _fill_scene_props(self) -> None:
+        s = self.engine.scene.settings
+        self._title_row("scene_data", "text", self.scene_label.text(), "")
+        sim = PropPanel("Simulation")
+        self._rows(sim, "settings", "__settings__", {"fps": s.fps, "gravity": list(s.gravity)}, ("fps", "gravity"))
+        dev = QLabel(f"Device: {s.device or 'best available (RTX if present)'}   ·   repeatable runs")
+        dev.setObjectName("faint")
+        sim.body_layout.addWidget(dev)
+        self.params_layout.addWidget(sim)
+        cp = PropPanel("Coupling")
+        self.coupling_list.setMaximumHeight(110)
+        cp.body_layout.addWidget(self.coupling_list)
+        self.params_layout.addWidget(cp)
+        self.params_layout.addStretch(1)
+
+    def _spin(self, name, key, value, spec: P.ParamSpec, axis=None) -> QDoubleSpinBox:
+        s = ScrubSpinBox()
+        s.setDecimals(spec.decimals)
+        s.setRange(max(spec.min, -1e6), min(spec.max, 1e6))
+        s.setSingleStep(spec.step)
         s.setValue(float(value))
+        limits = f"limits {P._fmt(spec.min)} to {P._fmt(spec.max)}"
+        s.setToolTip(f"{spec.help}\nDrag to scrub (Shift = fine) · {limits} {spec.unit}".strip())
         s.setButtonSymbols(QDoubleSpinBox.NoButtons)
-        s.setAlignment(Qt.AlignRight)
+        s.setAlignment(Qt.AlignCenter)
         s.setMinimumWidth(60)
-        if axis:
-            s.setPrefix(f"{axis}  ")
-        elif UNITS.get(key):
-            s.setSuffix(f"  {UNITS[key]}")
+        if spec.unit:
+            s.setSuffix(f" {spec.unit}")
         s.editingFinished.connect(lambda: self._edit(name, key, axis, s.value()))
         return s
 
     def _edit(self, name, key, axis, value) -> None:
-        current = self.engine.get_object(name)[key]
+        settings = name == "__settings__"
+        current = getattr(self.engine.scene.settings, key) if settings else self.engine.get_object(name)[key]
         if axis:
-            current = list(current)
-            current["xyz".index(axis)] = value
-            new = current
+            new = list(current)
+            new["xyz".index(axis)] = value
         else:
             new = value
-        if new == self.engine.get_object(name)[key]:
+        if (list(new) if axis else new) == (list(current) if axis else current):
             return
-        self.frames.clear()
-        self.send("set_param", name=name, param=key, value=new)
-        self.send("build")
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        if settings:
+            self.send("set_settings", **{key: new})
+        else:
+            self.send("set_param", name=name, param=key, value=new)
+        self._scene_changed(target)
 
     def _fill_live(self, name: str, snap: Snapshot) -> None:
         bodies = snap.stats.get("rigid", {}).get("bodies", {})
@@ -543,7 +1429,7 @@ class MainWindow(QMainWindow):
         item = QListWidgetItem(f"{source:<6}  {name}({short})" if short else f"{source:<6}  {name}")
         item.setData(Qt.UserRole, name)
         item.setData(Qt.UserRole + 1, args.get("frames", 1))
-        colour = {"UI": TOKENS["text.dim"], "agent": TOKENS["accent"], "error": TOKENS["state.error"]}.get(source)
+        colour = {"UI": TOKENS["text.dim"], "agent": TOKENS["active"], "error": TOKENS["state.error"]}.get(source)
         item.setForeground(QColor(colour or TOKENS["text.dim"]))
         self.log.addItem(item)
         self.log.scrollToBottom()
@@ -552,8 +1438,11 @@ class MainWindow(QMainWindow):
         super().showEvent(e)
         if not getattr(self, "_sized", False):
             self._sized = True
-            # viewport first: side panels start narrow
-            self.resizeDocks([self.outliner_dock, self.params_dock], [240, 340], Qt.Horizontal)
+            # viewport first: the right column starts narrow, outliner short
+            self.resizeDocks([self.params_dock], [360], Qt.Horizontal)
+            self.resizeDocks([self.outliner_dock, self.params_dock], [220, 600], Qt.Vertical)
+            self.resizeDocks([self.node_dock], [290], Qt.Vertical)
+            QTimer.singleShot(0, self.node_view.frame_all)
 
     def closeEvent(self, e):
         self.stop()
@@ -566,6 +1455,7 @@ def _clear_layout(layout) -> None:
     while layout.count():
         it = layout.takeAt(0)
         if it.widget():
+            it.widget().hide()
             it.widget().deleteLater()
         elif it.layout():
             _clear_layout(it.layout())

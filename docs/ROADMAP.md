@@ -2,6 +2,8 @@
 
 **The bar:** better than Houdini for simulation and better than Marvelous Designer for garments. Every gate is judged on how the shot looks and how the tool feels, not only on passing tests. When speed and quality conflict, quality wins.
 
+Feature coverage against Houdini FX, Nuke and Blender is tracked in [FEATURE_PARITY.md](FEATURE_PARITY.md); its "Add" items belong to the phases named there.
+
 Each phase ends with a **gate**: a test shot that must pass before the next phase starts. Every gate shot becomes a coupling regression test that all later phases re-run, so new solvers can't silently break old interactions. Durations are left open.
 
 ## Phase 1: Coupling framework and agent API

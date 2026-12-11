@@ -13,12 +13,20 @@ The interface is a core feature, not a wrapper. The bar is a tool a film artist 
 
 ## Visual language
 
-- **Dark, neutral base.** Near-black greys with a slight cool tint so colour-critical work isn't skewed. No pure black or pure white.
-- **One accent colour** for selection and focus; semantic colours only for state (cooking, error, warning, cached).
+**Decision (Tora, December 2026): the look and window layout are based on Blender's open-source UI**, then adapted to orrun-fx as it grows. Blender is GPL-2.0-or-later, which is compatible with our GPL-3.0-or-later, so we reuse:
+
+- **Theme values** from Blender's default theme (`release/datafiles/userdef/userdef_default_theme.c`, commit `065ab41f`). Each token in `src/orrunfx/app/theme.py` names the theme field it comes from. We change a value only where it fails our WCAG contrast checks (secondary and hint text, the error red).
+- **Icons**: Blender's SVG icon set, unmodified, in `src/orrunfx/app/icons/blender/` with a README giving source, commit, copyright (Blender Authors) and licence. They are tinted at run time with theme colours.
+- **Layout**: Blender's Layout workspace, rebuilt in Qt (Blender draws its own UI, so no Blender UI code is used): a top bar with menus and workspace tabs; rounded areas split by thin dark gaps, each with its own header; the viewport with the timeline below; the outliner top-right (tabbed with our Activity log, Blender's Info editor); the properties editor bottom-right with vertical tabs and collapsible panels; a status bar with job progress.
+- **Widgets**: grey rounded buttons and number fields, blue (#4772b3) for selection, toggled state and the playhead, orange for the active object, aligned button rows, stacked X/Y/Z fields with right-aligned labels.
+
+**Not used:** the Blender name and logo (trademarks of the Blender Foundation). orrun-fx keeps its own name and wordmark and says it is not affiliated with the Blender Foundation (Help, About).
+
+Other rules still hold:
+
 - **Design tokens.** All colours, spacing, radii, font sizes and motion timings live in one token file used by every widget, so the whole app can be re-themed and stays consistent.
-- **Typography.** One clean UI sans-serif and one monospace for values and code, with a strict type scale. Numbers in parameter fields use tabular figures so they don't jitter while scrubbing.
-- **Motion.** Short, purposeful transitions (100 to 200 ms) for panel changes and node creation; never on data the artist is scrubbing.
-- **Icons.** One consistent original icon set drawn on a shared grid.
+- **Typography.** Inter (as Blender 4 uses) and one monospace for values and code, with a strict type scale.
+- **Motion.** Short, purposeful transitions (100 to 200 ms); never on data the artist is scrubbing.
 
 ## Main surfaces
 
@@ -90,16 +98,16 @@ Studied from public documentation, December 2026. Images are linked, not copied,
 
 | Convention | orrun-fx version | When |
 | --- | --- | --- |
-| Shelf of one-click tools | A **preset strip** above the viewport (Fluid tank, Cloth drape, Pod crash, spell presets) with thumbnails | With the preset browser |
-| In-viewport tool and display strips | Slim icon rails on the viewport's left (select, move, pin, cut) and right (shading, overlays, solver views) | Next UI milestone |
+| Shelf of one-click tools | A **preset strip** above the viewport: Floating boxes, Dam break, Heavy splash; Cloth drape and Pod crash shown as coming. Thumbnails come with the preset browser | **Done** (milestone 2) |
+| In-viewport tool and display strips | Rails on the viewport's left (Persp, Front, Side, Top, Frame) and right (Grid, Tank, Points, Bodies). Move, pin and cut tools join the left rail with the tools that need them; drawn icons replace the text labels later | **Done** (milestone 2) |
 | Selected-node quick bar | Key parameters of the selection shown in a bar over the viewport | With the node editor |
-| Parameters above the network | Right column: parameters on top, **node network** below, tabbed with Activity | With the node editor |
-| Saved desktops and workspaces | **Workspace tabs** in the header (Layout, Cloth, FX, Review), each a saved dock layout | Next UI milestone |
-| Pane tabs, maximize, pin | Every dock gets tabs, a maximize button and a pin to the selected object | Next UI milestone |
-| Cook controls | **Auto-cook toggle** and cook progress with cancel in the status area | Next UI milestone |
+| Parameters above the network | Node editor along the bottom (Blender's Geometry Nodes workspace), parameters in the right column | **Done** (milestone 4) |
+| Saved desktops and workspaces | **Workspace tabs** in the header (Layout, Cloth, FX, Review), each a saved dock layout. Cloth is greyed out until phase 2 | **Done** (milestone 2) |
+| Pane tabs, maximize, pin | Every dock gets tabs, a maximize button and a pin to the selected object | Milestone 3 |
+| Cook controls | **Auto-cook toggle** in the timeline; cook progress with Cancel (Esc), keeping the frames already cooked | **Done** (milestone 2) |
 | Flags and badges | Node flags (output, bypass, freeze) and state badges (cooking, cached, error) in our token colours | With the node editor |
-| Tab menu | Tab in the network and Ctrl+K anywhere open one fuzzy search over nodes, presets and commands | Next UI milestone |
-| Rich timeline (Tora's note: the current one is plain) | Frame ruler with ticks and labels; editable start/end and playback range; per-solver cache bars (cached, stale, cooking); keyframe ticks for the selection; named markers and shot notes; loop, real-time / every-frame playback and fps display; hover a frame for a thumbnail | Next UI milestone |
+| Tab menu | **Ctrl+K** opens one fuzzy search over actions, views, workspaces, presets and objects. Tab in the network joins with the node editor | **Done** (milestone 2) |
+| Rich timeline (Tora's note: the current one is plain) | Frame ruler with ticks and labels; editable start/end and playback range; per-solver cache bars (cached, stale, cooking); keyframe ticks for the selection; named markers and shot notes; loop, real-time / every-frame playback and fps display; hover a frame for a thumbnail | **Done** except keyframes (no animated parameters yet) and hover thumbnails |
 
 ## Heuristic review
 
@@ -119,6 +127,36 @@ Each UI milestone ends with a written review against Nielsen's ten usability heu
 | Aesthetic and minimalist design | The viewport dominates and panels are quiet. The empty space under the parameters is wasted | Fill it with per-object sections (materials, coupling) as they arrive |
 | Help users recover from errors | Errors show in the status bar and the Activity log | Add inline field errors |
 | Help and documentation | Tooltips on the timeline only | Tooltips on every control, and a link to the docs from each node |
+
+**Milestone 3: rich timeline and Blender-based look (December 2026)**
+
+| Heuristic | Finding | Action |
+| --- | --- | --- |
+| Visibility of system status | Per-solver cache lanes, cooking overlay, playback fps, job progress in the status bar | Keep |
+| Match with the real world | Layout and controls match Blender, which most artists already know | Keep |
+| User control and freedom | Undo covers markers and scene settings too; Ctrl+Space maximize is reversible | Keep |
+| Consistency and standards | One icon set, one selection colour, Blender's shortcuts where they exist (Space, Ctrl+Space, Shift+arrows, M) | Keep |
+| Error prevention | Start/end fields are clamped; impossible ranges are corrected | Keep |
+| Recognition over recall | Menus (File, Edit, Presets, Window, Help) list every command with its shortcut | Keep |
+| Flexibility and efficiency | Workspaces, palette, menus and shortcuts reach the same actions | Remappable hotkeys still to do |
+| Aesthetic and minimalist design | Tool shelf added with Select (W), Move (G), Add box (Shift+A) and Delete (X); pin and cut join with cloth and destruction | Done for current solvers |
+| Help users recover from errors | Refused edits leave the scene untouched | Inline field errors next |
+| Help and documentation | Tooltips on every control and menu item | Docs links from nodes later |
+
+**Milestone 2: workspaces, presets, palette, undo, cooking (December 2026)**
+
+| Heuristic | Finding | Action |
+| --- | --- | --- |
+| Visibility of system status | Cooks show "Cooking n / N" with a progress bar; undo, redo and cancel confirm in the status bar for 5 s | Keep; per-solver cache bars come with the rich timeline |
+| Match with the real world | Fields show units; limits are in real units (density above 0 kg/m³, spacing 5 mm to 1 m) | Keep |
+| User control and freedom | Every scene edit is undoable (Ctrl+Z / Ctrl+Shift+Z), from the UI or an agent; cooks can be cancelled | Fixed |
+| Consistency and standards | Shortcuts follow DCC habits: Space, F, Home, Ctrl+K, Esc, Ctrl+Z | Keep |
+| Error prevention | The engine refuses values outside each parameter's limits and keeps fluid corners ordered; fields cannot be typed past them | Fixed; inline field errors next |
+| Recognition over recall | The palette lists every action with its shortcut and category | Fixed |
+| Flexibility and efficiency | Drag any number to scrub it (Shift for fine); workspaces keep your own panel layout | Remappable hotkeys still to do |
+| Aesthetic and minimalist design | The rails use short text labels | Replace with drawn icons in milestone 3 |
+| Help users recover from errors | Refused edits leave the scene and undo history untouched | Keep |
+| Help and documentation | Every parameter has a help tooltip with its limits; rails and chips have tooltips | Docs links from nodes later |
 
 ## Engineering rules
 

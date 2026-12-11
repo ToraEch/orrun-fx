@@ -72,6 +72,24 @@ class OrbitCamera:
         sy = h * 0.5 - (rel @ u) / zc * s
         return np.stack([sx, sy], 1), z
 
+    VIEWS = {  # yaw, pitch in degrees
+        "persp": (58.0, 24.0),
+        "front": (90.0, 0.0),  # looking along +Y
+        "side": (180.0, 0.0),  # looking along -X
+        "top": (90.0, 85.9),  # just under the pitch limit
+    }
+
+    def set_view(self, name: str) -> None:
+        yaw, pitch = self.VIEWS[name]
+        self.yaw, self.pitch = math.radians(yaw), math.radians(pitch)
+
+    def ray(self, x: float, y: float, w: int, h: int):
+        """Camera ray through a pixel: (origin, unit direction). Inverse of project()."""
+        f, r, u = self.basis()
+        s = 0.5 * h / math.tan(0.5 * self.fov)
+        d = f + ((x - w * 0.5) / s) * r + ((h * 0.5 - y) / s) * u
+        return self.eye(), d / np.linalg.norm(d)
+
     def frame(self, lo, hi):
         lo, hi = np.asarray(lo, float), np.asarray(hi, float)
         self.target = (lo + hi) / 2
@@ -79,7 +97,128 @@ class OrbitCamera:
         self.distance = radius / math.sin(0.5 * self.fov) * 1.05
 
 
-class Viewport(QWidget):
+class ViewportControls:
+    """Display toggles and camera views shared by the software and GPU viewports."""
+
+    TOOLS = ("select", "move", "add")
+
+    def _init_controls(self) -> None:
+        self.tool = "select"
+        # set by the window: on_pick(name | None), on_move(name, delta xyz), on_add(position xyz)
+        self.on_pick = self.on_move = self.on_add = None
+        self.ghost: tuple[str, np.ndarray] | None = None  # object being dragged, and its offset
+        self._tool_drag = None
+        self.show_grid = True
+        self.show_tank = True
+        self.show_particles = True
+        self.show_bodies = True
+        self.hidden: set[str] = set()  # object names hidden from the outliner's eye toggle
+
+    def set_display(self, what: str, on: bool) -> None:
+        setattr(self, f"show_{what}", bool(on))
+        self.update()
+
+    def frame_all(self) -> None:
+        if self.scene is None:
+            return
+        if self.scene.tank is not None:
+            self.camera.frame(self.scene.tank.lo, self.scene.tank.hi)
+        elif self.scene.rigid_boxes or self.scene.fluids:
+            pts = [np.array(b.position) for b in self.scene.rigid_boxes]
+            pts += [np.array(f.lo) for f in self.scene.fluids] + [np.array(f.hi) for f in self.scene.fluids]
+            self.camera.frame(np.min(pts, 0) - 0.1, np.max(pts, 0) + 0.1)
+        self.update()
+
+    def set_view(self, name: str) -> None:
+        self.camera.set_view(name)
+        self.frame_all()
+
+    # -- mouse: MMB / Alt+LMB orbit, Shift+MMB / RMB pan, wheel zoom, LMB uses the tool ------
+    def _ray(self, pos):
+        return self.camera.ray(pos.x(), pos.y(), max(1, self.width()), max(1, self.height()))
+
+    def mousePressEvent(self, e):
+        alt = e.modifiers() & Qt.AltModifier
+        if e.button() == Qt.LeftButton and not alt and self.scene is not None:
+            self._tool_press(e)
+            return
+        if e.button() == Qt.MiddleButton or (e.button() == Qt.LeftButton and alt):
+            mode = "pan" if e.modifiers() & Qt.ShiftModifier else "orbit"
+        else:
+            mode = "pan"
+        self._drag = (mode, e.position())
+
+    def mouseReleaseEvent(self, e):
+        self._drag = None
+        if self._tool_drag is not None:
+            name, _, _ = self._tool_drag
+            offset = self.ghost[1] if self.ghost else None
+            self._tool_drag, self.ghost = None, None
+            self.update()
+            if offset is not None and np.linalg.norm(offset) > 1e-6 and self.on_move:
+                self.on_move(name, [float(v) for v in offset])
+
+    def mouseMoveEvent(self, e):
+        if self._tool_drag is not None:
+            self._tool_move(e)
+            return
+        if not self._drag:
+            return
+        mode, last = self._drag
+        d = e.position() - last
+        self._drag = (mode, e.position())
+        if mode == "orbit":
+            self.camera.yaw -= d.x() * 0.008
+            self.camera.pitch = min(1.5, max(-0.2, self.camera.pitch + d.y() * 0.008))
+        else:
+            _, r, u = self.camera.basis()
+            k = self.camera.distance * 0.0015
+            self.camera.target += (-d.x() * r + d.y() * u) * k
+        self.update()
+
+    def _tool_press(self, e):
+        from .picking import pick, ray_plane_z
+
+        o, d = self._ray(e.position())
+        if self.tool == "add":
+            floor = self.scene.tank.lo[2] if self.scene.tank is not None else 0.0
+            hit = ray_plane_z(o, d, floor)
+            if hit is not None and self.on_add:
+                top = self.scene.tank.hi[2] if self.scene.tank is not None else floor + 1.0
+                self.on_add([float(hit[0]), float(hit[1]), float(floor + 0.85 * (top - floor))])
+            return
+        name = pick(self.scene, self.snapshot, o, d, self.hidden)
+        if self.on_pick:
+            self.on_pick(name)
+        if self.tool == "move" and name is not None:
+            from .picking import object_boxes
+
+            centre = next(c for n, c, _, _ in object_boxes(self.scene, self.snapshot, self.hidden) if n == name)
+            start = ray_plane_z(o, d, centre[2])
+            self._tool_drag = (name, start, e.position())
+            self.ghost = (name, np.zeros(3))
+
+    def _tool_move(self, e):
+        from .picking import ray_plane_z
+
+        name, start, press = self._tool_drag
+        if e.modifiers() & Qt.ShiftModifier:  # Shift: move up and down
+            dz = -(e.position().y() - press.y()) * self.camera.distance * 0.002
+            self.ghost = (name, np.array([0.0, 0.0, dz]))
+        elif start is not None:
+            o, d = self._ray(e.position())
+            hit = ray_plane_z(o, d, start[2])
+            if hit is not None:
+                off = hit - start
+                off[2] = 0.0
+                self.ghost = (name, off)
+        self.update()
+
+    def ghost_offset(self, name: str) -> np.ndarray | None:
+        return self.ghost[1] if self.ghost and self.ghost[0] == name else None
+
+
+class Viewport(ViewportControls, QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(320, 240)
@@ -88,7 +227,7 @@ class Viewport(QWidget):
         self.snapshot = None
         self.scene = None
         self.selected: str | None = None
-        self.show_grid = True
+        self._init_controls()
         self._drag = None
 
     # -- data -----------------------------------------------------------------------
@@ -113,10 +252,11 @@ class Viewport(QWidget):
         p.fillRect(self.rect(), g)
         if self.show_grid:
             self._draw_grid(p, w, h)
-        if self.scene is not None and self.scene.tank is not None:
+        tank = self.show_tank and self.scene is not None and self.scene.tank is not None
+        if tank:
             self._draw_tank(p, w, h, back=True)
         self._draw_contents(p, w, h)
-        if self.scene is not None and self.scene.tank is not None:
+        if tank:
             self._draw_tank(p, w, h, back=False)
         self._draw_axes(p, h)
         p.end()
@@ -161,19 +301,27 @@ class Viewport(QWidget):
     def _draw_contents(self, p, w, h):
         items = []  # (depth, kind, payload) drawn back to front
         snap = self.snapshot
-        if snap is not None and snap.points is not None and len(snap.points):
-            pts, z = self.camera.project(snap.points, w, h)
+        fluid_hidden = self.scene is not None and any(f.name in self.hidden for f in self.scene.fluids)
+        if self.show_particles and not fluid_hidden and snap is not None and snap.points is not None and len(snap.points):
+            off = self.ghost_offset(self.scene.fluids[0].name) if self.scene is not None and self.scene.fluids else None
+            pts, z = self.camera.project(snap.points + (off if off is not None else 0.0), w, h)
             sp = snap.speeds if snap.speeds is not None else np.zeros(len(pts))
             for i in range(len(pts)):
                 items.append((z[i], 0, (pts[i], z[i], sp[i])))
-        if snap is not None and snap.bodies is not None and self.scene is not None:
+        if not self.show_bodies:
+            pass
+        elif snap is not None and snap.bodies is not None and self.scene is not None:
             for i, b in enumerate(self.scene.rigid_boxes):
-                if i < len(snap.bodies):
-                    pos = snap.bodies[i, :3]
+                if i < len(snap.bodies) and b.name not in self.hidden:
+                    xf = snap.bodies[i].copy()
+                    off = self.ghost_offset(b.name)
+                    if off is not None:
+                        xf[:3] += off
+                    pos = xf[:3]
                     zc = (pos - self.camera.eye()) @ self.camera.basis()[0]
-                    items.append((zc, 1, (b, snap.bodies[i])))
+                    items.append((zc, 1, (b, xf)))
         elif self.scene is not None:
-            for b in self.scene.rigid_boxes:
+            for b in [b for b in self.scene.rigid_boxes if b.name not in self.hidden]:  # not built: start positions
                 pos = np.array(b.position)
                 zc = (pos - self.camera.eye()) @ self.camera.basis()[0]
                 items.append((zc, 1, (b, np.array([*b.position, 0, 0, 0, 1.0]))))
@@ -221,7 +369,7 @@ class Viewport(QWidget):
             shade = 0.45 + 0.55 * max(0.0, float(n @ _LIGHT))
             col = QColor.fromRgbF(base.redF() * shade, base.greenF() * shade, base.blueF() * shade, 1.0)
             p.setBrush(QBrush(col))
-            edge = QColor(TOKENS["accent"]) if selected else QColor(0, 0, 0, 90)
+            edge = QColor(TOKENS["active"]) if selected else QColor(0, 0, 0, 90)
             p.setPen(QPen(edge, 2.0 if selected else 1.0))
             p.drawPolygon(QPolygonF([QPointF(*pts[k]) for k in idx]))
         p.setPen(Qt.NoPen)
@@ -238,34 +386,12 @@ class Viewport(QWidget):
             p.drawText(o + d * 1.35 + QPointF(-4, 4), label)
 
     # -- interaction -----------------------------------------------------------------------
-    def mousePressEvent(self, e):
-        self._drag = (e.button(), e.position())
-
-    def mouseReleaseEvent(self, _):
-        self._drag = None
-
-    def mouseMoveEvent(self, e):
-        if not self._drag:
-            return
-        button, last = self._drag
-        d = e.position() - last
-        self._drag = (button, e.position())
-        if button == Qt.LeftButton:
-            self.camera.yaw -= d.x() * 0.008
-            self.camera.pitch = min(1.5, max(-0.2, self.camera.pitch + d.y() * 0.008))
-        else:
-            _, r, u = self.camera.basis()
-            k = self.camera.distance * 0.0015
-            self.camera.target += (-d.x() * r + d.y() * u) * k
-        self.update()
-
     def wheelEvent(self, e):
         self.camera.distance *= 0.9 ** (e.angleDelta().y() / 120.0)
         self.update()
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key_F and self.scene is not None and self.scene.tank is not None:
-            self.camera.frame(self.scene.tank.lo, self.scene.tank.hi)
-            self.update()
+        if e.key() == Qt.Key_F:
+            self.frame_all()
         else:
             super().keyPressEvent(e)
