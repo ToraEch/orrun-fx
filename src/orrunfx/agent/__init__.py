@@ -32,6 +32,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "cache": ("start_recording", "export_cache"),
     "history": ("undo", "redo", "get_history"),
     "markers": ("add_marker", "remove_marker", "list_markers"),
+    "sound": ("list_sound_materials", "object_modes", "render_sound"),
 }  # fmt: skip
 
 
