@@ -1,5 +1,7 @@
 # Roadmap
 
+**The bar:** better than Houdini for simulation and better than Marvelous Designer for garments. Every gate is judged on how the shot looks and how the tool feels, not only on passing tests. When speed and quality conflict, quality wins.
+
 Each phase ends with a **gate**: a test shot that must pass before the next phase starts. Every gate shot becomes a coupling regression test that all later phases re-run, so new solvers can't silently break old interactions. Durations are left open.
 
 ## Phase 1: Coupling framework and agent API
@@ -49,6 +51,28 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 - Differentiable art direction (`optimize_params`) using Warp autodiff.
 
 **Gate:** the full Orrun crash shot: impact, fire, smoke, storm and lightning, rendered in Cycles.
+
+## Studio features (approved December 2026)
+
+Spread across the phases so each lands when the parts it needs exist.
+
+| Feature | What it does | Lands |
+| --- | --- | --- |
+| Performance profiler | Per-node and per-solver timings, GPU vs CPU time, memory, and why a step is slow, shown as a heat map on the graph | Phase 2 (basic timings already in the status bar) |
+| Scene version control | Every change saved and diffable; roll any shot back to any point, branch a look and compare | Phase 2 |
+| Shot review tools | Flipbooks, side-by-side and wipe comparison of cache versions, frame notes and drawings, review sessions | Phase 2 to 3 |
+| Motion capture and character input | Import animated characters (FBX, USD, Alembic, BVH mocap) as colliders and attachment targets so cloth and effects react to real performances | Phase 2 |
+| Batch caching and render farm | Queue sim and render jobs, split frame ranges across machines on your network, run overnight, resume after a crash | Phase 3 |
+| AI-assisted look dev | Describe an effect in words; an agent builds the node setup, runs wedges, and you refine by hand | Phase 3, growing every phase |
+
+Also approved (proposed by Claude):
+
+| Feature | What it does | Lands |
+| --- | --- | --- |
+| Wedging | Run many variations of a sim (stiffness, wind, seed) in one go and compare them in a grid, the fastest way to find a look | Phase 2 |
+| Checkpoints and resume | Save full sim state at any frame; change a parameter and re-sim from there instead of frame 0 | Phase 2 |
+| Live link | Stream sims into Blender, Unreal and Omniverse while they cook, for layout and lighting | Phase 3 |
+| Scan and photo to garment | Turn a scanned or photographed garment into flat sewing patterns ready for cloth sim | Phase 4 |
 
 ## Windows app track (runs alongside every phase)
 

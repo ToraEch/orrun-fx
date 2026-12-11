@@ -1,0 +1,70 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Runs the engine on a background thread so the UI never waits on a cook.
+
+The UI sends commands as queued signals; the worker answers with frame
+snapshots (plain numpy arrays) that the viewport draws.
+"""
+
+from __future__ import annotations
+
+import time
+from dataclasses import dataclass, field
+
+import numpy as np
+from PySide6.QtCore import QObject, Signal, Slot
+
+from ..core.commands import Engine
+
+
+@dataclass
+class Snapshot:
+    frame: int
+    time: float
+    points: np.ndarray | None = None  # fluid particle positions (N, 3)
+    speeds: np.ndarray | None = None  # particle speeds (N,)
+    bodies: np.ndarray | None = None  # rigid transforms (B, 7): position + quaternion (x, y, z, w)
+    stats: dict = field(default_factory=dict)
+    step_ms: float = 0.0
+
+
+def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
+    sim = engine.sim
+    if sim is None:
+        return Snapshot(0, 0.0)
+    s = Snapshot(sim.frame, sim.time, stats=sim.stats(), step_ms=step_ms)
+    if "fluid" in sim.solvers:
+        f = sim.solvers["fluid"]
+        s.points = f.positions().copy()
+        s.speeds = np.linalg.norm(f.v.numpy(), axis=1)
+    if "rigid" in sim.solvers:
+        s.bodies = sim.solvers["rigid"].body_transforms().copy()
+    return s
+
+
+class SimWorker(QObject):
+    frameReady = Signal(object)  # Snapshot
+    commandDone = Signal(str, object)  # command name, result
+    failed = Signal(str)
+
+    def __init__(self, engine: Engine):
+        super().__init__()
+        self.engine = engine
+
+    @Slot(str, dict)
+    def run_command(self, name: str, args: dict) -> None:
+        try:
+            if name == "step":
+                # one snapshot per frame, so every frame is cached for scrubbing
+                result = None
+                for _ in range(args.get("frames", 1)):
+                    t0 = time.perf_counter()
+                    result = self.engine.step(1)
+                    self.frameReady.emit(snapshot(self.engine, (time.perf_counter() - t0) * 1000.0))
+                self.commandDone.emit(name, result)
+                return
+            result = getattr(self.engine, name)(**args)
+            self.commandDone.emit(name, result)
+            if self.engine.sim is not None and name in ("build", "reset"):
+                self.frameReady.emit(snapshot(self.engine))
+        except Exception as e:  # report to the UI instead of killing the thread
+            self.failed.emit(f"{name}: {e}")

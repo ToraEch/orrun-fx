@@ -128,6 +128,11 @@ class Engine:
         return self.describe_scene()
 
     # -- running -------------------------------------------------------------------
+    def build(self) -> dict:
+        """Build the simulation from the scene without stepping (frame 0)."""
+        self._ensure_sim()
+        return self.get_scene_stats()
+
     def step(self, frames: int = 1) -> dict:
         """Advance the simulation, building it first if the scene changed."""
         if frames < 1:
@@ -194,5 +199,5 @@ def _listify(v):
 COMMANDS = [
     "new_scene", "list_presets", "set_settings", "set_tank", "create_object", "delete_object",
     "get_object", "set_param", "get_param", "set_coupling", "describe_scene", "save_scene",
-    "load_scene", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
+    "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
 ]  # fmt: skip

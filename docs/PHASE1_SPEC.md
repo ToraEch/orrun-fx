@@ -76,7 +76,7 @@ These signatures are a starting point and will change during phase 1.
 
 ## Status (December 2026)
 
-Done in the first engine PR: shared scene (JSON), scheduler, coupling interfaces, coupler (one-way and lagged two-way), Newton rigid bodies (XPBD), SPH placeholder fluid with ghost-layer walls, command API, MCP server, USDA cache export, and the gate run as a regression test (`python -m orrunfx.gate`). It passes on CPU. Still to do: confirm the gate on an RTX GPU, the Qt app shell, and the Blender render script.
+Done in the first engine PR: shared scene (JSON), scheduler, coupling interfaces, coupler (one-way and lagged two-way), Newton rigid bodies (XPBD), SPH placeholder fluid with ghost-layer walls, command API, MCP server, USDA cache export, and the gate run as a regression test (`python -m orrunfx.gate`). It passes on CPU. Confirmed on an RTX 4090 (gate passes; GPU runs bit-repeatable). The first Qt app window followed in the next PR. Still to do: GPU viewport, node editor groundwork, and the Blender render script.
 
 Decisions taken:
 
