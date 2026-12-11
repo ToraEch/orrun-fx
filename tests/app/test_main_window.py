@@ -1,0 +1,121 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""UI tests: run headless (QT_QPA_PLATFORM=offscreen) on the CPU."""
+
+import os
+import time
+
+import pytest
+
+os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+pytest.importorskip("PySide6")
+from PySide6.QtWidgets import QApplication  # noqa: E402
+
+from orrunfx.app.main_window import MainWindow  # noqa: E402
+from orrunfx.app.theme import TOKENS, stylesheet  # noqa: E402
+from orrunfx.app.viewport import OrbitCamera, quat_to_matrix  # noqa: E402
+
+
+@pytest.fixture(scope="module")
+def app():
+    return QApplication.instance() or QApplication([])
+
+
+def wait(app, cond, timeout=300):
+    end = time.time() + timeout
+    while not cond():
+        assert time.time() < end, "timed out"
+        app.processEvents()
+        time.sleep(0.01)
+
+
+@pytest.fixture
+def window(app):
+    w = MainWindow(end_frame=48)
+    w.resize(1400, 900)
+    w.show()
+    w.load_preset("fluid_tank_gate", spacing=0.06, device="cpu")
+    wait(app, lambda: w.engine.sim is not None and not w.busy and 0 in w.frames)
+    yield w
+    w.close()
+
+
+def test_stylesheet_uses_tokens():
+    css = stylesheet()
+    assert TOKENS["accent"] in css and TOKENS["bg.app"] in css
+
+
+def test_camera_projects_target_to_centre():
+    cam = OrbitCamera()
+    cam.target[:] = (1.0, 2.0, 3.0)
+    xy, z = cam.project(cam.target, 800, 600)
+    assert xy[0] == pytest.approx([400, 300]) and z[0] == pytest.approx(cam.distance)
+
+
+def test_quat_identity():
+    assert (quat_to_matrix([0, 0, 0, 1]) == pytest.approx(__import__("numpy").eye(3)))
+
+
+def test_scene_loads_into_outliner_and_viewport(window):
+    top = [window.outliner.topLevelItem(i).text(0) for i in range(window.outliner.topLevelItemCount())]
+    assert top == ["RIGID BODIES", "FLUIDS", "COLLIDERS"]
+    assert window.outliner.topLevelItem(0).childCount() == 3
+    assert window.coupling_list.count() == 1
+    assert window.viewport.snapshot is not None and window.viewport.snapshot.points is not None
+
+
+def test_step_play_and_scrub(app, window):
+    window.step(2)
+    wait(app, lambda: not window.busy and max(window.frames) >= 2)
+    assert window.frame_label.text() == "F 002"
+    window.toggle_play()
+    wait(app, lambda: max(window.frames) >= 4)
+    window.toggle_play()
+    wait(app, lambda: not window.busy)
+    assert not window.play_timer.isActive()
+    window.slider.setValue(1)  # scrubbing shows a cached frame without simulating
+    assert window.viewport.snapshot.frame == 1
+
+
+def test_ui_never_blocks_while_stepping(app, window):
+    window.step(6)
+    t0 = time.perf_counter()
+    app.processEvents()
+    assert time.perf_counter() - t0 < 0.1  # the step runs on the worker thread
+    wait(app, lambda: not window.busy)
+
+
+def test_select_and_edit_parameter_rebuilds(app, window):
+    window.select("heavy")
+    assert window.viewport.selected == "heavy"
+    window._edit("heavy", "density", None, 2500.0)
+    wait(app, lambda: not window.busy and window.engine.sim is not None)
+    assert window.engine.get_param("heavy", "density") == 2500.0
+    assert window.engine.sim.frame == 0
+
+
+def test_activity_log_merges_steps(app, window):
+    window.step(1)
+    wait(app, lambda: not window.busy)
+    window.step(1)
+    wait(app, lambda: not window.busy)
+    assert window.log.item(window.log.count() - 1).text().endswith("step × 2")
+
+
+def test_errors_are_shown_not_raised(app, window):
+    window.send("set_param", name="nope", param="density", value=1)
+    wait(app, lambda: not window.busy)
+    assert "nope" in window.status_left.text()
+
+
+def test_reset(app, window):
+    window.step(2)
+    wait(app, lambda: not window.busy)
+    window.reset()
+    wait(app, lambda: not window.busy)
+    assert window.engine.sim.frame == 0 and list(window.frames) == [0]
+
+
+def test_screenshot(window, tmp_path):
+    img = window.grab()
+    assert img.width() > 1000
+    assert img.save(str(tmp_path / "ui.png"))

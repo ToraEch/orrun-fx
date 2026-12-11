@@ -1,5 +1,7 @@
 # Roadmap
 
+**The bar:** better than Houdini for simulation and better than Marvelous Designer for garments. Every gate is judged on how the shot looks and how the tool feels, not only on passing tests. When speed and quality conflict, quality wins.
+
 Each phase ends with a **gate**: a test shot that must pass before the next phase starts. Every gate shot becomes a coupling regression test that all later phases re-run, so new solvers can't silently break old interactions. Durations are left open.
 
 ## Phase 1: Coupling framework and agent API

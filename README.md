@@ -2,13 +2,17 @@
 
 An original, open-source, node-based simulation and VFX engine for film work, built on NVIDIA Warp and Newton.
 
-> **Status: phase 1 in progress.** The coupling framework, rigid-body and placeholder fluid solvers, command API and MCP server work, and the phase-1 gate passes on CPU. No UI yet.
+> **Status: phase 1 in progress.** The coupling framework, rigid-body and placeholder fluid solvers, command API and MCP server work, and the phase-1 gate passes on CPU. The first app window runs (see below).
 
 ## What it is
 
 orrun-fx is a GPU simulation engine with a node graph on top. Artists build effects as graphs of nodes; AI agents build and run the same graphs through an MCP API. Cloth, rigid bodies, destruction, smoke, fire, liquids and storms all run in **one shared scene** and interact through a common coupling layer.
 
 The first target shot is a **cryo pod crashing on the planet Orrun**: a rigid hull tearing through terrain, debris, a pilot's cryosuit and straps, then fire, smoke, lightning and a storm.
+
+## The bar
+
+Better than Houdini for simulation and better than Marvelous Designer for garments. That means film-quality results, a UI artists enjoy, and AI agents as first-class users. Quality comes before speed in every phase: a phase is done when its gate shot looks right, not when the code merely runs.
 
 ## Key decisions
 
@@ -26,6 +30,8 @@ The first target shot is a **cryo pod crashing on the planet Orrun**: a rigid hu
 ## Clean-room policy
 
 orrun-fx is an original work. It is built from published papers, public documentation and permissively or GPL-compatibly licensed open-source code. **No Houdini code, binaries, decompiled or reverse-engineered material** may be used or referenced in this repository.
+
+![orrun-fx app, first window](docs/screenshots/app-shell-v0.png)
 
 ## Documents
 
@@ -56,6 +62,7 @@ pip install -e .[dev]
 python -m orrunfx.gate --seconds 10 --usd gate.usda   # runs the phase-1 gate
 python -m pytest                                      # add -m "not slow" to skip simulations
 python -m orrunfx.mcp                                 # MCP server on stdio
+python -m orrunfx.app                                 # the app (first window)
 ```
 
 `gate.usda` opens in Blender (File > Import > Universal Scene Description).
