@@ -7,7 +7,7 @@ import warp as wp
 
 from ..coupling.coupler import Coupler, CouplingRule
 from ..coupling.scheduler import Scheduler
-from ..scene.scene import Scene
+from ..scene.scene import AnimatedBox, Scene
 
 
 def default_device(requested: str | None = None) -> str:
@@ -19,6 +19,18 @@ def default_device(requested: str | None = None) -> str:
     return "cuda:0" if wp.is_cuda_available() else "cpu"
 
 
+def resolve_cloth_backend(scene: Scene, requested: str | None = None) -> str:
+    """The cloth backend to use: the request, else the scene's setting; "auto" picks ZOZO where it fits."""
+    backend = requested or scene.settings.cloth_backend
+    if backend != "auto":
+        return backend
+    from ..solvers.cloth_zozo import available
+
+    sources = {r["source"] for r in scene.coupling if r["target"] == "cloth"}
+    two_way = any(o.solver in sources and not isinstance(o, AnimatedBox) for o in scene.colliders())
+    return "zozo" if available()[0] and not two_way else "vbd"
+
+
 class Simulation:
     def __init__(
         self,
@@ -26,7 +38,7 @@ class Simulation:
         substeps: int = 48,
         sync_steps: int | None = None,
         cloth_substeps: int = 48,
-        cloth_backend: str = "vbd",
+        cloth_backend: str | None = None,
     ):
         from ..solvers.rigid_newton import NewtonRigidSolver
         from ..solvers.sph_fluid import SPHFluidSolver
@@ -45,7 +57,13 @@ class Simulation:
         if scene.garments or scene.straps or scene.hardware:
             from ..solvers.cloth_vbd import ClothSolver
 
-            solvers["cloth"] = ClothSolver(substeps=cloth_substeps, backend=cloth_backend)
+            cloth_backend = resolve_cloth_backend(scene, cloth_backend)
+            if cloth_backend == "zozo":
+                from ..solvers.cloth_zozo import ZozoClothSolver
+
+                solvers["cloth"] = ZozoClothSolver(substeps=cloth_substeps)
+            else:
+                solvers["cloth"] = ClothSolver(substeps=cloth_substeps, backend=cloth_backend)
         for s in solvers.values():
             s.build(scene, self.device)
         rules = [CouplingRule.from_dict(r) for r in scene.coupling if r["source"] in solvers and r["target"] in solvers]
@@ -65,6 +83,12 @@ class Simulation:
         with wp.ScopedDevice(self.device):
             for _ in range(frames):
                 self.scheduler.step_frame()
+
+    def close(self) -> None:
+        """Release solver resources held outside Python (e.g. a ZOZO solver process)."""
+        for s in self.solvers.values():
+            if hasattr(s, "close"):
+                s.close()
 
     def reset(self) -> None:
         self.scheduler.reset()

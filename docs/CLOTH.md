@@ -1,7 +1,35 @@
 # Cloth engine (phase 2, first milestone)
 
-This is the garment side of phase 2: sewing-pattern garments, straps and rigid hardware, solved with Newton's VBD
-solver and plugged into the coupling layer. Destruction (the other half of phase 2) comes later.
+This is the garment side of phase 2: sewing-pattern garments, straps and rigid hardware, solved with the ZOZO
+contact solver (the hero backend) or Newton's VBD solver, and plugged into the coupling layer. Destruction (the other
+half of phase 2) comes later.
+
+## Backends
+
+| Backend | Use it for | Notes |
+| --- | --- | --- |
+| `zozo` | Hero garments, stiff leather, layered outfits | ZOZO contact solver (st-tech `ppf-contact-solver`, Apache 2.0): implicit, intersection-free contact for shells, rods and solids. Holds stiff leather at its real bending rigidity: a leather cantilever lands on the elastica at 1x, 10x and 100x stiffness, at any resolution, where VBD and position-based rods droop. CUDA on Windows and Linux (native, no WSL), plus a CPU backend. Colliders must be keyframed (`AnimatedBox`): coupling is one way. |
+| `vbd` | Fast previews, cloth pushing simulated rigid bodies | Newton VBD. Two-way lagged coupling with rigid bodies. Under-converges on stiff leather (see known limits). |
+| `auto` (default) | | `zozo` when it is installed and no simulated rigid body is coupled into the cloth, else `vbd`. |
+
+Pick one with `set_settings(cloth_backend=...)` over MCP, `Scene.settings.cloth_backend`, or
+`python -m orrunfx.cloth.gate --backend zozo`.
+
+**Installing ZOZO.** On Windows, download the latest release from the
+[ZOZO releases page](https://github.com/st-tech/ppf-contact-solver/releases) and unzip it (no Python, CUDA toolkit or
+admin rights needed). From source (Linux, or any OS for the CPU backend): clone the repository and run
+`cargo build --release --features cpu` (or `cuda`) with `CARGO_TARGET_DIR=target/<backend>`. Then
+`pip install -e ".[zozo]"` for the Python packages its frontend imports, and set `ORRUNFX_ZOZO_ROOT` to the ZOZO
+folder (and `CARGO_TARGET_DIR` to the build, for a source build). CI builds the CPU backend from a pinned commit and
+runs the ZOZO tests (`-m zozo`).
+
+**How the adapter maps things** (`solvers/cloth_zozo.py`): each garment is one shell object, its seams are ZOZO
+stitches, and its bending rest shape is the flat pattern. Sewing runs without gravity, friction or momentum
+(quasi-static), then they come on. Straps are shells, hardware pieces are stiff solids with their material's density,
+and strap ends are held on hardware with ties (exact, no stiffness). Keyframed colliders and anything riveted to them
+follow pin scripts sampled from their keys. Materials map as `density` = areal density, `young-mod` = stretch /
+density with the StVK membrane, and `bend` = 1.2e5 x D / density (calibrated against the elastica). ZOZO runs as a
+separate process held between frames; Orrun FX advances it one frame at a time and reads the vertices back.
 
 ## What works
 
@@ -17,7 +45,7 @@ solver and plugged into the coupling layer. Destruction (the other half of phase
 | Animated colliders | `AnimatedBox`, `solvers/animated.py` | Keyframed boxes (position, rotation) standing in for characters and props until animated meshes and mocap land. Driven by the clock, they push every solver coupled to them. |
 | Coupling | `solvers/cloth_vbd.py` | Colliders of other solvers are mirrored as kinematic bodies that keep moving between sync points. Contact forces the cloth puts on them are averaged over the sync interval and sent back (lagged two-way), so cloth weighs on a rigid crate. A body coupled to several solvers gets the sum of their reactions. |
 | Air drag | `ClothSolver(air_drag=...)` | Per-triangle air resistance, strong against the face and weak along it. Wind fields (phase 3) plug in here. |
-| Backends | `ClothSolver(backend=...)` | `vbd` now. `nedo` is reserved: it reports that Newton has no `SolverNeDO` yet. |
+| Backends | `settings.cloth_backend` | `zozo`, `vbd` and `auto` (see above). `nedo` is reserved: it reports that Newton has no `SolverNeDO` yet. |
 
 ## Gate
 
@@ -27,8 +55,16 @@ riveted to the hips carrying a brass and a plastic buckle. Ten checks: finite, s
 follows the torso, no cloth inside the body, fabric stretch, strap stretch, pins hold, heavy buckle loads its strap more,
 buckles hang below the roots. It runs as a regression test (`tests/coupling/test_cloth_gate.py`) on CPU in CI.
 
-Last CPU run (resolution 0.04 m, 640 points, 48 substeps): seam gap 0.2 mm, tunic follows the torso within 1.5 cm,
-no penetration, tunic stretch p99 0.5 % (worst 0.9 %), pins within 0.06 mm.
+Last CPU runs (resolution 0.04 m):
+
+| | VBD (48 substeps) | ZOZO |
+| --- | --- | --- |
+| Time for 3.5 s | about 140 s | about 65 s |
+| Seam gap | 0.2 mm | 2.1 mm (stitches close to contact distance) |
+| Tunic follows the torso | within 1.5 cm | within 0.4 cm |
+| Tunic stretch p99 / worst | 0.5 % / 0.9 % | 0.15 % / 0.4 % |
+| Brass buckle strap tension (weight 1.33 N) | about 10 N (under-converged) | 1.52 N (buckle plus strap) |
+| Pins | within 0.06 mm | exact |
 
 ## Known limits (next milestones)
 
@@ -38,11 +74,14 @@ no penetration, tunic stretch p99 0.5 % (worst 0.9 %), pins within 0.06 mm.
    (Newton's cable / rod joints solved with AVBD, or Stable Cosserat Rods via YarnBall), with sheets only for wide
    leather pieces. Until then, give strap-heavy shots more substeps. A side effect: a light buckle on a
    leather strap keeps whipping around after the body stops instead of settling, so the gate only asks the heavy
-   brass buckle to settle below its root. The ZOZO contact solver (core backend, next) is the first fix to try.
+   brass buckle to settle below its root. **Fixed by the `zozo` backend**, which holds the real stiffness.
 2. **Box colliders only.** Characters are boxes; animated meshes with SDFs, FBX/USD/Alembic/BVH import come next.
 3. **Hardware is box-shaped.** Mesh import (FBX, OBJ, USD, glTF) with convex decomposition comes next.
 4. **Seams are springs.** After sewing they stay as stiff springs rather than being welded into one mesh; welding and
    seam-line bending (seam allowance stiffness) come with the pattern editor.
-5. **No cloth self-contact by default** (`self_contact=True` turns on VBD's self-contact; it is slower on CPU).
+5. **No cloth self-contact by default in VBD** (`self_contact=True` turns it on; it is slower on CPU). ZOZO always
+   has full contact, including cloth on cloth.
 6. **Strap through buckle** (sliding attachments) is roadmap stage 2 and not started.
 7. Cloth is not yet written to the USD cache or drawn in the viewport (UI thread).
+8. **ZOZO limits for now:** one material per garment (the first panel's), colliders must be keyframed (no two-way
+   coupling with simulated rigid bodies), and one ZOZO simulation per machine at a time.

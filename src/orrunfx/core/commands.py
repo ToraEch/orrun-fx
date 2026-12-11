@@ -229,6 +229,8 @@ class Engine:
             if k not in valid:
                 raise CommandError(f"unknown setting {k!r}; valid: {sorted(valid)}")
         _validate_box("settings", {k: v for k, v in values.items() if k in ("fps", "gravity")})
+        if "cloth_backend" in values and values["cloth_backend"] not in ("auto", "vbd", "zozo", "nedo"):
+            raise CommandError(f"cloth_backend must be auto, vbd, zozo or nedo, got {values['cloth_backend']!r}")
         self._checkpoint("change settings")
         scene = Scene.from_dict(self.scene.to_dict())  # publish a new object; never change the drawn one
         for k, v in values.items():
@@ -599,6 +601,9 @@ class Engine:
             raise CommandError(str(e)) from None
 
     def _invalidate(self) -> None:
+        close = getattr(self.sim, "close", None)
+        if close is not None:
+            close()
         self.sim = None
 
     def _ensure_sim(self) -> Simulation:

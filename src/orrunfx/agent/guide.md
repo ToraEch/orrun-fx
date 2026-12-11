@@ -85,6 +85,21 @@ set_coupling(source="rigid", target="fluid", mode="one_way")  # boxes push water
 remove_coupling(source="rigid", target="fluid")
 ```
 
+### Garments, straps and hardware
+
+Cloth objects (`garment`, `strap`, `hardware`, `animated_box`) are scene objects, not graph nodes yet. Materials come from `list_materials` (sheets such as cotton, denim, leather, nylon_webbing; rigids such as brass, steel, plastic). A garment is flat sewing-pattern panels plus seams; see the `cloth_gate` preset for a full tunic.
+
+```
+list_materials()
+create_object(kind="strap", name="belt_tail", params={"start": [0.3, 0.3, 0.9], "end": [0.3, 0.3, 0.7], "material": "leather"})
+create_object(kind="hardware", name="buckle", params={"position": [0.3, 0.3, 0.694], "half_extents": [0.02, 0.004, 0.004], "material": "brass"})
+attach(object="belt_tail", where="start", target="world", length=0.02)   # riveted patch: holds bending
+attach(object="belt_tail", where="end", target="buckle")                   # the buckle hangs on the strap
+set_settings(params={"cloth_backend": "auto"})   # zozo (stiff leather, full contact) where installed, else vbd
+```
+
+The cloth backend: `zozo` is the ZOZO contact solver (hero quality: real leather stiffness, cloth never passes through cloth; colliders must be keyframed `animated_box` objects). `vbd` is faster and couples two ways with rigid bodies. Garments sew themselves during `sew_time` (gravity and friction off) before they fall onto the body.
+
 ## Good practice
 
 - Keep objects inside the tank and above its floor at frame 0; overlapping starts explode.

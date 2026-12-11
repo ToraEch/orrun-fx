@@ -19,7 +19,8 @@ Coupling:
   averaged over the sync interval and sent back (lagged two-way). Attachments
   to colliders are one way: the collider drives the cloth.
 
-Backends: ``vbd`` (Newton SolverVBD). ``nedo`` is reserved for the NeDO
+Backends: ``vbd`` (Newton SolverVBD, this module) and ``zozo`` (the ZOZO
+contact solver, ``cloth_zozo.ZozoClothSolver``, the hero backend). ``nedo`` is reserved for the NeDO
 learned cloth optimizer once Newton ships ``SolverNeDO``; selecting it before
 then raises ``BackendUnavailable`` with the reason.
 """
@@ -40,7 +41,7 @@ from .statics import add_static_colliders
 
 wp.set_module_options({"deterministic": wp.DeterministicMode.RUN_TO_RUN})
 
-BACKENDS = ("vbd", "nedo")
+BACKENDS = ("vbd", "zozo", "nedo")
 SEW_DAMPING = 20.0  # 1/s, velocity damping while sewing, so closing seams do not fling fabric
 
 
@@ -51,6 +52,10 @@ class BackendUnavailable(RuntimeError):
 def backend_available(backend: str) -> tuple[bool, str]:
     if backend == "vbd":
         return True, f"Newton {newton.__version__} SolverVBD"
+    if backend == "zozo":
+        from .cloth_zozo import available
+
+        return available()
     if backend == "nedo":
         if hasattr(newton.solvers, "SolverNeDO"):
             return False, "SolverNeDO found in Newton; its adapter is not wired in yet"
@@ -194,6 +199,8 @@ class ClothSolver:
         self_contact: bool = False,
         air_drag: float = 1.0,
     ):
+        if backend == "zozo":
+            raise ValueError("backend 'zozo' is ZozoClothSolver (orrunfx.solvers.cloth_zozo), not ClothSolver")
         ok, why = backend_available(backend)
         if not ok:
             raise BackendUnavailable(why)
@@ -662,6 +669,9 @@ class ClothSolver:
 
     def hardware_transform(self, name: str) -> np.ndarray:
         return self.state_0.body_q.numpy()[self.body_of[name]]
+
+    def hardware_mass(self, name: str) -> float:
+        return float(self.model.body_mass.numpy()[self.body_of[name]])
 
 
 __all__ = ["BACKENDS", "BackendUnavailable", "ClothSolver", "Hardware", "backend_available"]

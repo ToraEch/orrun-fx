@@ -1,0 +1,676 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Cloth, straps and garment hardware through the ZOZO contact solver.
+
+ZOZO (st-tech ``ppf-contact-solver``, Apache 2.0) is an implicit, intersection
+free contact solver for shells, rods and solids. It is the cloth engine's hero
+backend: it holds stiff leather at its real bending rigidity (where VBD and
+position-based rods droop), and its contact never lets layers pass through.
+It runs on NVIDIA GPUs (CUDA, Windows and Linux) and has a CPU backend.
+
+How it plugs in:
+
+* ZOZO is driven frame by frame (``run_until_frame``), held between frames.
+  This solver is stepped by the scheduler like any other, accumulates time,
+  and advances ZOZO to each frame as the clock crosses it.
+* Keyframed colliders (``AnimatedBox``) are scripted into ZOZO up front from
+  their keys, so they move exactly as the ``anim`` solver moves them. Strap
+  patches riveted to them follow the same script.
+* Seams are ZOZO stitches. The sewing phase runs without gravity.
+* Hardware is a stiff solid with its material's density; strap ends are held
+  on it by ties (no stiffness, exact).
+* Coupling is one way (colliders drive the cloth). Colliders owned by a
+  simulated solver (rigid bodies) are not supported yet and raise an error.
+
+Material mapping (verified against the elastica for a leather cantilever at
+1x, 10x and 100x bending rigidity, independent of resolution and density):
+``density`` = areal density, ``young-mod`` = stretch / density with the StVK
+membrane (a hanging weight gives the strap tension it should), and
+``bend`` = 1.2e5 * D / density for a bending rigidity D in N m.
+
+Install: set ``ORRUNFX_ZOZO_ROOT`` to a ZOZO source tree with a build in
+``target/<backend>/release`` or to an unzipped release.
+"""
+
+from __future__ import annotations
+
+import atexit
+import itertools
+import math
+import os
+import sys
+import time
+import weakref
+
+import numpy as np
+
+from ..cloth import materials as mats
+from ..cloth.pattern import build_garment, euler_matrix, place, strip_mesh
+from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Scene, Strap
+
+BEND_SCALE = 1.2e5  # ZOZO "bend" per (N m of rigidity / kg m^-2 of areal density)
+HARDWARE_STIFFNESS = 1.0e6  # ZOZO young-mod (per density) for hardware solids: effectively rigid
+COLLIDER_FRICTION = 0.5
+KEY_RATE = 60.0  # Hz at which keyframed colliders are sampled into ZOZO pin scripts
+
+_BOX_CORNERS = np.array(list(itertools.product((-1.0, 1.0), repeat=3)))
+# six tetrahedra sharing the (-,-,-) to (+,+,+) diagonal (corner index = 4x + 2y + z)
+_BOX_TETS = np.array([[0, 4, 6, 7], [0, 4, 5, 7], [0, 2, 6, 7], [0, 2, 3, 7], [0, 1, 5, 7], [0, 1, 3, 7]])
+_BOX_FACES = np.array(
+    [
+        [0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5],  # x- and x+
+        [0, 4, 5], [0, 5, 1], [2, 3, 7], [2, 7, 6],  # y- and y+
+        [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3],  # z- and z+
+    ]
+)  # fmt: skip
+
+
+_LIVE: weakref.WeakSet = weakref.WeakSet()
+
+
+@atexit.register
+def _close_all() -> None:
+    for s in list(_LIVE):
+        s.close()
+
+
+def zozo_root() -> str | None:
+    root = os.environ.get("ORRUNFX_ZOZO_ROOT")
+    return root if root and os.path.isdir(os.path.join(root, "frontend")) else None
+
+
+def available() -> tuple[bool, str]:
+    root = zozo_root()
+    if root is None:
+        return False, "ZOZO contact solver not found: set ORRUNFX_ZOZO_ROOT to a ZOZO tree or release (see docs/CLOTH.md)"
+    try:
+        _frontend()
+    except Exception as e:  # noqa: BLE001 - report any import failure as the reason
+        return False, f"ZOZO at {root} does not load: {e}"
+    return True, f"ZOZO contact solver at {root}"
+
+
+def _frontend():
+    root = zozo_root()
+    if root is None:
+        raise ImportError("ORRUNFX_ZOZO_ROOT is not set")
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    import frontend
+
+    return frontend
+
+
+def box_mesh(half_extents) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vertices, outward surface triangles and tetrahedra of a box centred at the origin."""
+    v = _BOX_CORNERS * np.asarray(half_extents, float)
+    return v, _BOX_FACES.copy(), _BOX_TETS.copy()
+
+
+def _quat_to_matrix(q) -> np.ndarray:
+    x, y, z, w = q
+    return np.array(
+        [
+            [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+            [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+            [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+        ]
+    )
+
+
+def _matrix_to_quat(m) -> np.ndarray:
+    """(x, y, z, w) of a rotation matrix."""
+    t = np.trace(m)
+    if t > 0:
+        s = 2.0 * math.sqrt(t + 1.0)
+        q = [(m[2, 1] - m[1, 2]) / s, (m[0, 2] - m[2, 0]) / s, (m[1, 0] - m[0, 1]) / s, 0.25 * s]
+    else:
+        i = int(np.argmax(np.diag(m)))
+        j, k = (i + 1) % 3, (i + 2) % 3
+        s = 2.0 * math.sqrt(max(1.0 + m[i, i] - m[j, j] - m[k, k], 1e-12))
+        q = [0.0, 0.0, 0.0, (m[k, j] - m[j, k]) / s]
+        q[i] = 0.25 * s
+        q[j] = (m[j, i] + m[i, j]) / s
+        q[k] = (m[k, i] + m[i, k]) / s
+    q = np.array(q)
+    return q / np.linalg.norm(q)
+
+
+def _best_fit(rest: np.ndarray, cur: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Rotation and translation taking centred ``rest`` points onto ``cur`` (Kabsch)."""
+    c = cur.mean(0)
+    h = rest.T @ (cur - c)
+    u, _, vt = np.linalg.svd(h)
+    d = np.sign(np.linalg.det(vt.T @ u.T))
+    r = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
+    return r, c
+
+
+class ZozoClothSolver:
+    """Same objects and data-out API as ``ClothSolver``, solved by ZOZO."""
+
+    backend = "zozo"
+
+    def __init__(
+        self,
+        name: str = "cloth",
+        substeps: int = 48,
+        dt: float = 1.0 / 240.0,
+        max_seconds: float = 60.0,
+        air_density: float | None = None,
+    ):
+        ok, why = available()
+        if not ok:
+            from .cloth_vbd import BackendUnavailable
+
+            raise BackendUnavailable(why)
+        self.name = name
+        self.substeps = substeps  # only sets how often the scheduler calls step(); ZOZO picks its own steps
+        self.dt = dt
+        self.max_seconds = max_seconds
+        self.air_density = air_density
+        self.session = None
+
+    # -- build ----------------------------------------------------------------------------
+    def build(self, scene: Scene, device: str) -> None:
+        self.device = device
+        self.scene = scene
+        self.fps = float(scene.settings.fps)
+        sources = {r["source"] for r in scene.coupling if r["target"] == self.name}
+        self.colliders: dict[str, AnimatedBox] = {}
+        for o in scene.colliders():
+            if o.solver == self.name or o.solver not in sources:
+                continue
+            if not isinstance(o, AnimatedBox):
+                raise ValueError(
+                    f"cloth backend 'zozo' takes keyframed colliders only for now; {o.name!r} is simulated by "
+                    f"{o.solver!r} (use backend 'vbd' for two-way cloth and rigid bodies)"
+                )
+            self.colliders[o.name] = o
+        self.hardware = [h for h in scene.hardware if h.solver == self.name]
+        self.objects: dict[str, dict] = {}
+        self.order: list[tuple[str, int]] = []  # (object name, vertex count) in ZOZO order
+        self.attachment_records: list[tuple] = []
+        self._start_session()
+
+    def _start_session(self) -> None:
+        fe = _frontend()
+        if fe.App.busy():
+            raise RuntimeError("another ZOZO simulation is running on this machine; ZOZO runs one at a time")
+        scene = self.scene
+        self.objects.clear()
+        self.order.clear()
+        self.attachment_records.clear()
+        self._seq = getattr(self, "_seq", 0) + 1
+        app = fe.App.create(f"orrunfx-{os.getpid()}-{id(self)}-{self._seq}")
+        self._app = app
+        zs = app.scene.create()
+        self._add_statics(zs)
+        self._zobj: dict[str, object] = {}
+        n_total = 0
+
+        for name, box in self.colliders.items():
+            local, f, _ = box_mesh(box.half_extents)
+            m0 = self._pose_matrix(box, 0.0)
+            # the asset is authored in world space (no object transform), so pin scripts take world positions
+            app.asset.add.tri(name, local @ m0[:3, :3].T + m0[:3, 3], f)
+            o = zs.add(name)
+            o.param.set("friction", COLLIDER_FRICTION)
+            pin = o.pin()
+            self._script(pin, box, local)
+            self._zobj[name] = o
+            self.objects[name] = {"kind": "collider", "start": n_total, "count": len(local), "local": local}
+            self.order.append((name, len(local)))
+            n_total += len(local)
+
+        for h in self.hardware:
+            v, f, t = box_mesh(h.half_extents)
+            app.asset.add.tet(h.name, v, f, t)
+            m = mats.rigid(h.material)
+            o = zs.add(h.name)
+            o.param.set("density", float(h.density or m.density)).set("young-mod", HARDWARE_STIFFNESS)
+            o.param.set("poiss-rat", 0.3).set("friction", float(m.friction))
+            mat = np.eye(4)
+            mat[:3, :3] = euler_matrix(h.rotation)
+            mat[:3, 3] = h.position
+            o.mat4x4(mat)
+            if any(h.velocity):
+                o.velocity(*h.velocity)
+            self._zobj[h.name] = o
+            self.objects[h.name] = {"kind": "hardware", "start": n_total, "count": len(v), "local": v}
+            self.order.append((h.name, len(v)))
+            n_total += len(v)
+
+        sew_time = 0.0
+        for g in scene.garments:
+            if g.solver == self.name:
+                n_total += self._add_garment(app, zs, g, n_total)
+                sew_time = max(sew_time, g.sew_time)
+        for s in scene.straps:
+            if s.solver == self.name:
+                n_total += self._add_strap(app, zs, s, n_total)
+
+        for a in scene.attachments:
+            if a.object in self.objects and self.objects[a.object]["kind"] in ("garment", "strap"):
+                self._attach(zs, a)
+
+        self.sew_time = sew_time
+        if sew_time > 0:
+            # frictionless sewing: friction against the body would lock the panels apart (friction-mode
+            # "min" takes the smaller coefficient, so zero on the colliders and garments is enough)
+            zs.set_param_anim_times([0.0, sew_time, sew_time + 0.05])
+            for name, o in self.objects.items():
+                if o["kind"] in ("collider", "garment"):
+                    mu = COLLIDER_FRICTION if o["kind"] == "collider" else o["friction"]
+                    self._zobj[name].set_param_anim("friction", [0.0, 0.0, mu])
+        fixed = zs.build()
+        ses = app.session.create(fixed)
+        g = list(scene.settings.gravity)
+        frames = int(math.ceil(self.max_seconds * self.fps)) + 1
+        ses.param.set("fps", self.fps).set("frames", frames).set("dt", self.dt)
+        if self.air_density is not None:
+            ses.param.set("air-density", self.air_density)
+        if sew_time > 0:
+            # sewing phase without gravity (as in Marvelous Designer), then gravity on
+            # and without momentum (quasi-static), so closing seams cannot fling or pop the garment
+            ses.param.set("gravity", [0.0, 0.0, 0.0]).set("inactive-momentum", True)
+            ses.param.dyn("gravity").time(sew_time).hold().time(sew_time + 0.05).change(g)
+            ses.param.dyn("inactive-momentum").time(sew_time).hold().change(False)
+        else:
+            ses.param.set("gravity", g)
+        self.session = ses.build()
+        _LIVE.add(self)
+        self._t = 0.0
+        self._frame = 0
+        raw = np.asarray(fixed.vertex(True), np.float64)
+        self._locate(raw)
+        self._x = raw[self._perm]
+
+    def _locate(self, raw: np.ndarray) -> None:
+        """Map ZOZO's output vertex order to ours: it may reorder objects and the vertices inside them."""
+        from scipy.spatial import cKDTree
+
+        mine = np.concatenate([np.asarray(self._zobj[name].vertex(True), float) for name, _ in self.order])
+        if len(mine) != len(raw):
+            raise RuntimeError(f"ZOZO holds {len(raw)} vertices, {len(mine)} were added")
+        tree = cKDTree(raw)
+        k = min(8, len(raw))
+        _, cand = tree.query(mine, k=k)
+        cand = cand.reshape(len(mine), k)
+        used = np.zeros(len(raw), bool)
+        perm = np.empty(len(mine), np.int64)
+        for i, row in enumerate(cand):
+            free = [c for c in row if not used[c] and np.allclose(raw[c], mine[i], atol=1e-6)]
+            if not free:
+                raise RuntimeError(f"vertex {i} not found in ZOZO's output")
+            perm[i] = free[0]
+            used[free[0]] = True
+        self._perm = perm
+
+    def _add_statics(self, zs) -> None:
+        if self.scene.tank is None:
+            zs.add.invisible.wall([0.0, 0.0, 0.0], [0.0, 0.0, 1.0])
+            return
+        lo, hi = np.array(self.scene.tank.lo, float), np.array(self.scene.tank.hi, float)
+        zs.add.invisible.wall(lo.tolist(), [0.0, 0.0, 1.0])
+        zs.add.invisible.wall(lo.tolist(), [1.0, 0.0, 0.0])
+        zs.add.invisible.wall(hi.tolist(), [-1.0, 0.0, 0.0])
+        zs.add.invisible.wall(lo.tolist(), [0.0, 1.0, 0.0])
+        zs.add.invisible.wall(hi.tolist(), [0.0, -1.0, 0.0])
+
+    @staticmethod
+    def _pose_matrix(box: AnimatedBox, t: float) -> np.ndarray:
+        from .animated import sample
+
+        p, q = sample(box, t)
+        m = np.eye(4)
+        m[:3, :3] = _quat_to_matrix(q)
+        m[:3, 3] = p
+        return m
+
+    def _key_times(self, box: AnimatedBox) -> np.ndarray:
+        t0 = min(k.time for k in box.keys)
+        t1 = max(k.time for k in box.keys)
+        if t1 <= t0:
+            return np.array([t0])
+        n = max(int(math.ceil((t1 - t0) * KEY_RATE)), 1)
+        return np.linspace(t0, t1, n + 1)
+
+    def _script(self, pin, box: AnimatedBox, local: np.ndarray) -> None:
+        """Script pinned vertices (given in the box's local frame) to ride along with an animated box."""
+        times = self._key_times(box)
+        for ta, tb in zip(times[:-1], times[1:], strict=True):
+            m = self._pose_matrix(box, tb)
+            pin.move_to(local @ m[:3, :3].T + m[:3, 3], float(ta), float(tb))
+
+    def _sheet_params(self, o, m: mats.SheetMaterial, h: float) -> None:
+        o.param.set("density", m.areal_density)
+        # StVK membrane, as in VBD: its stiffness is the material's (ZOZO's default Baraff-Witkin model
+        # reads young-mod as a softer stiffness: a strap then stretches about 2.5x as far under the same load)
+        o.param.set("model", "stvk")
+        o.param.set("young-mod", m.stretch / m.areal_density)
+        o.param.set("poiss-rat", min(m.poisson, 0.49))
+        o.param.set("bend", BEND_SCALE * m.bend / m.areal_density)
+        o.param.set("friction", m.friction)
+        o.param.set("contact-gap", min(1.0e-3, 0.25 * h))
+
+    def _add_garment(self, app, zs, g: Garment, start: int) -> int:
+        gm = build_garment(g.panels, g.seams, g.resolution)
+        flat = np.zeros_like(gm.positions)
+        offs = list(gm.panel_offset) + [len(gm.rest)]
+        for i, p in enumerate(g.panels):
+            lo, hi = offs[i], offs[i + 1]
+            flat[lo:hi] = place(gm.rest[lo:hi], p.position, p.rotation, 0.0)
+        app.asset.add.tri(g.name, gm.positions, gm.triangles)
+        if len(gm.seam_pairs):
+            n = len(gm.seam_pairs)
+            ind = np.column_stack([gm.seam_pairs[:, 0], gm.seam_pairs[:, 1], gm.seam_pairs[:, 1], gm.seam_pairs[:, 1]])
+            w = np.column_stack([np.ones(n), np.ones(n), np.zeros(n), np.zeros(n)])
+            app.asset.add.stitch(f"{g.name}__seams", (ind.astype(np.int64), w))
+        o = zs.add(g.name)
+        # one material per garment for now: the first panel's (per-panel materials need spatial params)
+        self._sheet_params(o, mats.sheet(g.panels[0].material), g.resolution)
+        o.set_bend_rest_vert(flat)  # panels rest flat, as cut
+        if len(gm.seam_pairs):
+            o.stitch(f"{g.name}__seams")
+        edges = {g.panels[i].name: gm.panel_edges[i] for i in range(len(g.panels))}
+        m0 = mats.sheet(g.panels[0].material)
+        self.objects[g.name] = {
+            "kind": "garment", "start": start, "count": len(gm.positions), "triangles": gm.triangles,
+            "flat": flat, "rest_uv": gm.rest, "edges": edges, "seam_pairs": gm.seam_pairs + start,
+            "stretch": m0.stretch, "thickness": m0.thickness, "friction": m0.friction,
+        }  # fmt: skip
+        self._zobj[g.name] = o
+        self.order.append((g.name, len(gm.positions)))
+        return len(gm.positions)
+
+    def _add_strap(self, app, zs, s: Strap, start: int) -> int:
+        m = strip_mesh(s.width, float(np.linalg.norm(np.subtract(s.end, s.start))), s.resolution)
+        start_p, end_p = np.array(s.start, float), np.array(s.end, float)
+        d = (end_p - start_p) / np.linalg.norm(end_p - start_p)
+        if s.across is not None:
+            across = np.array(s.across, float)
+            across = across - d * np.dot(across, d)
+        else:
+            across = np.cross(d, (0.0, 0.0, 1.0))
+            if np.linalg.norm(across) < 1e-6:
+                across = np.cross(d, (0.0, 1.0, 0.0))
+        across /= np.linalg.norm(across)
+        pos = start_p + np.outer(m.uv[:, 0], across) + np.outer(m.uv[:, 1], d)
+        app.asset.add.tri(s.name, pos, m.triangles)
+        o = zs.add(s.name)
+        mat = mats.sheet(s.material)
+        self._sheet_params(o, mat, s.resolution)
+        edges = {"start": m.edges[0], "end": m.edges[2], "right": m.edges[1], "left": m.edges[3]}
+        self.objects[s.name] = {
+            "kind": "strap", "start": start, "count": len(pos), "triangles": m.triangles, "flat": pos,
+            "rest_uv": m.uv, "edges": edges, "stretch": mat.stretch, "thickness": mat.thickness,
+        }  # fmt: skip
+        self._zobj[s.name] = o
+        self.order.append((s.name, len(pos)))
+        return len(pos)
+
+    # -- attachments -------------------------------------------------------------------------
+    def select(self, obj: str, where: str, length: float = 0.0) -> list[int]:
+        """Global vertex ids for an attachment location (same rules as ClothSolver.select)."""
+        from .cloth_vbd import ClothSolver
+
+        return ClothSolver.select(self, obj, where, length)
+
+    def _attach(self, zs, a: Attachment) -> None:
+        o = self.objects[a.object]
+        ids = self.select(a.object, a.where, a.length)
+        local_ids = [i - o["start"] for i in ids]
+        zo = self._zobj[a.object]
+        x = zo.vertex(True)[local_ids]
+        if a.target == "world":
+            pin = zo.pin(local_ids)
+            if a.stiffness is not None:
+                pin.pull(float(a.stiffness))
+            self.attachment_records.append(("world", ids, x.copy(), a.object, local_ids))
+        elif a.target in self.colliders:
+            box = self.colliders[a.target]
+            m = self._pose_matrix(box, 0.0)
+            local = (x - m[:3, 3]) @ m[:3, :3]
+            pin = zo.pin(local_ids)
+            if a.stiffness is not None:
+                pin.pull(float(a.stiffness))
+            self._script(pin, box, local)
+            self.attachment_records.append(("collider", ids, (a.target, local), a.object, local_ids))
+        elif a.target in self.objects and self.objects[a.target]["kind"] == "hardware":
+            fe = _frontend()
+            hw = self._zobj[a.target]
+            ind, w = fe.tie_weights(x, hw.vertex(True), k=8)
+            zs.tie(a.object, local_ids, a.target, ind, w)
+            self.attachment_records.append(("hardware", ids, (a.target, ind, w), a.object, local_ids))
+        else:
+            raise ValueError(
+                f"attachment target {a.target!r} is not 'world', hardware of this solver, or a collider coupled into it"
+            )
+
+    # -- stepping --------------------------------------------------------------------------------
+    def reset(self) -> None:
+        self.close()
+        self._start_session()
+
+    @property
+    def sewing(self) -> bool:
+        return self._t < self.sew_time
+
+    def step(self, dt: float) -> None:
+        self._t += dt
+        target = int(math.floor(self._t * self.fps + 1e-6))
+        if target > self._frame:
+            self.session.run_until_frame(target)
+            got = self.session.get.vertex(target)
+            if got is None:
+                raise RuntimeError(f"ZOZO wrote no frame {target}: " + " | ".join(self.session.get.log.stderr()[-5:]))
+            self._x = np.asarray(got[0], np.float64)[self._perm]
+            self._frame = target
+
+    def close(self) -> None:
+        ses, self.session = self.session, None
+        if ses is None:
+            return
+        try:
+            if ses.is_running():
+                ses.save_and_quit()
+                deadline = time.time() + 15.0
+                while ses.is_running() and time.time() < deadline:
+                    time.sleep(0.05)
+                if ses.is_running():
+                    _frontend().App.terminate()
+        finally:
+            try:
+                ses.delete()
+            except Exception:  # noqa: BLE001 - best effort cleanup of the session folder
+                pass
+
+    def __del__(self):
+        try:
+            self.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+    # -- coupling (one way: colliders are scripted from their keys) ------------------------------
+    def set_colliders(self, source, colliders) -> None:
+        return None
+
+    def reaction_forces(self, source):
+        return None
+
+    # -- data out --------------------------------------------------------------------------------
+    def stats(self) -> dict:
+        from .cloth_vbd import ClothSolver
+
+        out = {"backend": self.backend, "sewing": self.sewing, "frame": self._frame, "objects": {}, "hardware": {}}
+        for name, o in self.objects.items():
+            if o["kind"] not in ("garment", "strap"):
+                continue
+            p = self.positions(name)
+            d = {
+                "kind": o["kind"], "vertices": o["count"], "triangles": len(o["triangles"]),
+                "min_z": float(p[:, 2].min()), "centroid": p.mean(0).tolist(), "max_stretch": self.max_stretch(name),
+            }  # fmt: skip
+            if o["kind"] == "garment":
+                d["seam_gap"] = self.seam_gap(name)
+            else:
+                d["tension"] = ClothSolver.strap_tension(self, name)
+            out["objects"][name] = d
+        for h in self.hardware:
+            t = self.hardware_transform(h.name)
+            out["hardware"][h.name] = {"position": t[:3].tolist(), "rotation": t[3:].tolist()}
+        return out
+
+    def positions(self, name: str | None = None) -> np.ndarray:
+        if name is None:
+            return self._x
+        o = self.objects[name]
+        return self._x[o["start"] : o["start"] + o["count"]]
+
+    def triangles(self, name: str) -> np.ndarray:
+        return self.objects[name]["triangles"]
+
+    def max_stretch(self, name: str) -> float:
+        from .cloth_vbd import ClothSolver
+
+        return ClothSolver.max_stretch(self, name)
+
+    def strap_tension(self, name: str) -> float:
+        from .cloth_vbd import ClothSolver
+
+        return ClothSolver.strap_tension(self, name)
+
+    def seam_gap(self, name: str) -> float:
+        pairs = self.objects[name].get("seam_pairs")
+        if pairs is None or not len(pairs):
+            return 0.0
+        return float(np.linalg.norm(self._x[pairs[:, 0]] - self._x[pairs[:, 1]], axis=1).max())
+
+    def attachment_error(self) -> float:
+        """Largest distance between an attached vertex and where its attachment holds it [m]."""
+        worst = 0.0
+        t = self._frame / self.fps
+        for kind, ids, data, _, _ in self.attachment_records:
+            x = self._x[ids]
+            if kind == "world":
+                goal = data
+            elif kind == "collider":
+                name, local = data
+                m = self._pose_matrix(self.colliders[name], t)
+                goal = local @ m[:3, :3].T + m[:3, 3]
+            else:
+                name, ind, w = data
+                hv = self.positions(name)
+                goal = np.einsum("nk,nkd->nd", w, hv[ind])
+            worst = max(worst, float(np.linalg.norm(x - goal, axis=1).max()))
+        return worst
+
+    def hardware_names(self) -> list[str]:
+        return [h.name for h in self.hardware]
+
+    def hardware_transform(self, name: str) -> np.ndarray:
+        """(x, y, z, qx, qy, qz, qw) of a hardware piece, best fit to its (nearly rigid) solid."""
+        o = self.objects[name]
+        r, c = _best_fit(o["local"], self.positions(name))
+        return np.concatenate([c, _matrix_to_quat(r)])
+
+    def hardware_mass(self, name: str) -> float:
+        h = next(h for h in self.hardware if h.name == name)
+        return float((h.density or mats.rigid(h.material).density) * 8.0 * np.prod(h.half_extents))
+
+    def body_transforms(self) -> np.ndarray:
+        return np.array([self.hardware_transform(h.name) for h in self.hardware]).reshape(-1, 7)
+
+
+# -- installing a ZOZO release ----------------------------------------------------------------------
+RELEASES = "https://api.github.com/repos/st-tech/ppf-contact-solver/releases"
+
+
+def pick_asset(names: list[str], system: str | None = None, machine: str | None = None) -> str:
+    """The release asset for this machine: the Windows zip, or the Linux tarball for its architecture."""
+    import platform
+
+    system = (system or platform.system()).lower()
+    machine = (machine or platform.machine()).lower()
+    arm = machine in ("arm64", "aarch64")
+    def ok(n: str) -> bool:
+        n = n.lower()
+        if system == "windows":
+            return "win" in n and n.endswith(".zip") and (("arm" in n) == arm)
+        if system == "linux":
+            return "linux" in n and n.endswith((".tar.gz", ".tgz")) and (("aarch64" in n or "arm" in n) == arm)
+        return "mac" in n or "darwin" in n
+    hits = [n for n in names if ok(n)]
+    if not hits:
+        raise RuntimeError(f"no ZOZO release asset for {system}/{machine} among {names}")
+    return sorted(hits, key=len)[0]
+
+
+def find_root(folder: str) -> str:
+    """The folder inside an unpacked release that holds the ``frontend`` package."""
+    for dirpath, dirnames, filenames in os.walk(folder):
+        if os.path.basename(dirpath) == "frontend" and "__init__.py" in filenames:
+            return os.path.dirname(dirpath)
+        dirnames[:] = [d for d in dirnames if not d.startswith(".") and d != "__pycache__"]
+    raise RuntimeError(f"no ZOZO frontend found under {folder}")
+
+
+def install(dest: str, tag: str = "latest", token: str | None = None) -> str:
+    """Download and unpack the ZOZO release for this machine into ``dest``; returns ORRUNFX_ZOZO_ROOT."""
+    import json
+    import shutil
+    import tarfile
+    import urllib.request
+    import zipfile
+
+    token = token or os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": "orrunfx"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    url = f"{RELEASES}/latest" if tag == "latest" else f"{RELEASES}/tags/{tag}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers)) as r:
+        rel = json.load(r)
+    assets = {a["name"]: a["browser_download_url"] for a in rel["assets"]}
+    name = pick_asset(list(assets))
+    os.makedirs(dest, exist_ok=True)
+    marker = os.path.join(dest, ".orrunfx-zozo")
+    if os.path.exists(marker) and open(marker).read().strip() == name:
+        return find_root(dest)
+    archive = os.path.join(dest, name)
+    req = urllib.request.Request(assets[name], headers={"User-Agent": "orrunfx"})
+    with urllib.request.urlopen(req) as r, open(archive, "wb") as f:
+        shutil.copyfileobj(r, f, 1 << 20)
+    if name.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            z.extractall(dest)
+    else:
+        with tarfile.open(archive) as t:
+            t.extractall(dest, filter="data")
+    os.remove(archive)
+    with open(marker, "w") as f:
+        f.write(name)
+    return find_root(dest)
+
+
+def main(argv=None) -> int:
+    import argparse
+
+    ap = argparse.ArgumentParser(description="ZOZO contact solver for Orrun FX cloth")
+    sub = ap.add_subparsers(dest="cmd", required=True)
+    i = sub.add_parser("install", help="download the release for this machine; prints the folder for ORRUNFX_ZOZO_ROOT")
+    i.add_argument("--dest", required=True)
+    i.add_argument("--tag", default="latest")
+    sub.add_parser("check", help="report whether ZOZO loads")
+    a = ap.parse_args(argv)
+    if a.cmd == "install":
+        print(install(a.dest, a.tag))
+        return 0
+    ok, why = available()
+    print(why)
+    return 0 if ok else 1
+
+
+__all__ = ["BEND_SCALE", "ZozoClothSolver", "available", "box_mesh", "find_root", "install", "pick_asset"]
+
+if __name__ == "__main__":
+    sys.exit(main())

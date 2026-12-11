@@ -1,0 +1,148 @@
+# Garment feature checklist: Marvelous Designer
+
+This maps what Marvelous Designer (MD) does for garments to the Orrun FX roadmap, so nothing important is missed. It is the garment companion to [FEATURE_PARITY.md](FEATURE_PARITY.md). It was built from MD's **public user guide, help-centre articles and release notes only** (links at the end). Every feature is built in our own code, with our own UI and our own assets. No MD assets, presets, file internals or interface designs are copied.
+
+Marks are the same as in FEATURE_PARITY.md: **Built** (already in the code), **Covered** (in the roadmap), **Add** (new, added here with its phase), **Better** (we plan to beat MD, and say how), **Blender** (use Blender), **Skip**.
+
+Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
+
+**Where we start ahead.** MD is a garment tool with its own solver, and its garments end up as caches. In Orrun FX garments live in the same scene as rigid destruction, fluids, smoke and wind, so cloth on a crashing pod, wet cloth and cloth in smoke just work through the coupler. Every action is an MCP command, so an agent can drive the whole garment workflow. Hardware has real physical properties. The open questions are 2D pattern editing and the UI.
+
+---
+
+## 1. Pattern drafting (2D)
+
+| MD feature | What it does | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Polygon, rectangle and circle pattern tools | Draw panels as outlines | **Built**: any polygon outline (`Panel.outline`). **Add**: drawing tools in a 2D pattern window | 2 (UI) |
+| Curves (Bézier / smooth curve points) on pattern edges | Curved necklines, armholes | **Add**: curved outline segments (cubic Béziers, sampled at mesh resolution) | 2 |
+| Edit points, edit curvature, edit segment length | Precise pattern edits, numeric input | **Add**: point and segment editing with numeric fields, measurements and snapping | 2 (UI) |
+| Internal lines, internal shapes, holes | Fold lines, pockets, cut-outs inside a panel | **Add**: internal lines as mesh-conforming edges (for folds, pleats, topstitch), holes in outlines | 2 |
+| Darts | Shaping by taking in a wedge | **Add**: dart tool (cut wedge plus auto seam) | 2 |
+| Symmetric patterns and unfold | Edit one side, mirror the other | **Add**: linked symmetric panels | 2 |
+| Pattern trace and flatten | Draw on the 3D garment or avatar, get a flat pattern | **Covered** ("scan and photo to garment" is phase 4). **Add**: flatten a selected 3D area into a pattern (LSCM / ARAP flattening) | 3 |
+| Pattern Drafter, Pattern Archive (2025.1, 2026.0) | Parametric pattern blocks from measurements; library of patterns | **Add**: parametric pattern blocks (shirt, trousers, jacket, suit) driven by avatar measurements, as nodes | 3 |
+| Offset internal lines, seam allowance | Parallel lines inside or outside a panel | **Add** with internal lines | 2 |
+| Grading and sizes | One pattern, many sizes | **Add**: grade rules as parameters on pattern nodes | 4 |
+| Preserve 3D shape when scaling in 2D (2026.0) | Resize a pattern and keep the draped look | **Better**: pattern parameters are live inputs, so changing one re-sews from the previous drape (checkpoints) instead of restarting | 2 to 3 |
+
+## 2. Sewing
+
+| MD feature | What it does | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Segment and free sewing | Join two edges, or any lengths of edges | **Built**: `Seam` between outline edges, with matching vertex counts. **Add**: free sewing between any edge ranges | 2 |
+| M:N sewing | One edge to several (gathers, yokes) | **Add**: seam with uneven lengths (gather ratio) | 2 |
+| Seam line types: turned, folded, flat-felled, welded (2025.0, 2026.0) | How the seam sits and bends | **Add**: seam fold angle and seam stiffness (bending across the seam), and welding (merge seam vertices after sewing) | 2 |
+| Auto Sewing (2025.0) | Finds which edges to sew | **Add**: auto sewing as an agent tool: suggest seams by matching edge lengths and placement | 3 |
+| Sewing check, reversed sewing warning | Catches crossed seams | **Add**: validation that flags twisted or crossed seams before simulating | 2 |
+| Seam taping (physical property, 2025.0) | Stiffer, heavier seams | **Add** with seam stiffness | 2 |
+
+## 3. Arrangement and setup
+
+| MD feature | What it does | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Arrangement points and bounding volumes | Snap panels around the body before sewing | **Built** in part: `Panel.position / rotation / wrap_radius` roll panels around the body. **Add**: arrangement slots attached to the avatar's bones (front torso, back, sleeves, legs) | 2 |
+| Sewing simulation | Seams pull panels together | **Built**: sewing phase with gravity and friction off, damping and steady seam closing. **Better**: deterministic, frame-accurate, scriptable | 2 |
+| Layers (inner / outer garment) | Layered clothing without fighting | **Add**: layer order per garment, with contact offset between layers | 2 |
+| Freeze, deactivate, solidify, strengthen | Lock parts in place, or stiffen them while setting up | **Add**: per-part simulation state (frozen, inactive, stiffened), keyframable | 2 |
+| Pin, tack | Hold points in place, or stitch two points together | **Built**: attachments to world, hardware or colliders. **Add**: tacks (point to point between cloth parts) | 2 |
+| Fold arrangement, fold tool | Pre-fold cuffs and collars | **Add**: internal line fold angles (rest angle per internal line) | 2 |
+
+## 4. Fabric and physical properties
+
+| MD feature | What it does | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Fabric presets (cotton, denim, silk, leather and more) | Starting points for common fabrics | **Built**: material library with SI units per area, `list_materials` | 2 |
+| Stretch weft / warp, shear | Anisotropic in-plane stiffness | **Add**: anisotropic membrane (separate weft, warp and shear), with grain direction per panel. Newton's Style3D solver supports this; VBD needs an anisotropic energy | 2 |
+| Bending weft / warp / bias | Anisotropic bending | **Add** with grain direction | 2 |
+| Buckling ratio and buckling stiffness | Softer bending once fabric starts to fold, for fine wrinkles | **Add**: buckling model (reduced compression and bending past a threshold). Key for realistic small wrinkles | 2 |
+| Internal damping, density, friction, thickness | Motion and contact feel | **Built**: damping, areal density, friction, thickness per material | 2 |
+| Shrinkage weft / warp, keyframable (2025.2) | Shrink or grow fabric, often animated | **Add**: rest-shape scale per panel, keyframable | 2 |
+| Pressure (inflation) | Puffer jackets, pillows | **Add**: pressure on closed garments (volume constraint) | 2 |
+| Physical Property Creator / measured fabrics | Fit parameters to fabric test data | **Better**: fit material parameters from standard drape and stretch tests with Warp autodiff (the `optimize_params` plan) | 3 |
+| Fabric-aware strain maps (2026.0) | Show stretch against the fabric's limits | **Add**: strain, stress and fit maps in the viewport | 2 (UI) |
+| Wet / wash effects (Denim Wet Wash, 2025.1) | Wet-look fabric | **Better**: wetness as a real coupled property (heavier, stickier, darker) from the fluid solver | 4 |
+| Particle distance (mesh resolution) | Sim detail per panel | **Built**: `Garment.resolution`; materials are resolution independent. **Add**: per-panel resolution | 2 |
+
+## 5. Trims, hardware and details
+
+| MD feature | What it does | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Buttons, buttonholes | Rigid trims on cloth | **Built**: rigid hardware attached to cloth with real mass. **Add**: buttons that pass through buttonholes (hole edge as a loop constraint) | 2 |
+| Zippers, two-way zippers, custom zipper teeth (2025.0, 2026.0) | Closing garments | **Add**: zipper as a row of tacks that close in order (animatable), with optional teeth geometry | 2 to 3 |
+| Topstitch, piping, elastic, shirring / smocking | Decorative and functional stitches | **Add**: topstitch (stiffens internal lines, plus render geometry), elastic (shrinkage on a line), piping (a rod along an edge) | 3 |
+| Pleats tool (2025.2) | Knife, box and accordion pleats | **Add**: pleat node (internal lines with fold angles and tacks) | 3 |
+| Lacing tool (2026.0) | Laces through eyelets | **Covered**: rods through eyelets use the sliding attachments in the roadmap (straps through buckles, stage 2) | 2 |
+| Pattern to trim, register accessories (2025.2, 2026.0) | Turn a piece into a rigid accessory | **Built** in part: `Hardware`. **Add**: mesh import (FBX, OBJ, USD, glTF) with convex decomposition | 2 |
+| GPU trim simulation (2026.0) | Fast rigid trims | **Better**: hardware is solved together with the cloth on GPU and couples to every other solver | 2 |
+| Straps through buckles, latches | (MD has no equivalent) | **Better**: staged plan in the roadmap: pin (built), slide, switchable latches, on-camera adjustment | 2+ |
+
+## 6. Avatars and characters
+
+| MD feature | What it does | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Avatar import (OBJ, FBX, Alembic, glTF, VRM, MetaHuman DNA) | Bodies to dress | **Covered**: mocap and character input (FBX, USD, Alembic, BVH) in phase 2. **Add**: mesh colliders with SDFs; currently boxes only | 2 |
+| Auto rigging, partial rigging, IK, AI pose generator | Pose the avatar | **Blender** for rigging and posing; we read the animated result | – |
+| Soft-body avatars (2025.1) | Flesh that the garment presses into | **Add**: soft-body skin layer (VBD tets or a skin offset field) | 3 |
+| Avatar measurements and fitting | Resize garments to a body | **Covered**: cloth-fit retargeting is in the roadmap. **Add**: measurement-driven pattern blocks (see 1) | 3 |
+| Avatar animation and keyframes, timeline markers | Garments on animated bodies | **Built** in part: animated colliders, plus the app timeline with markers. **Add**: keyframes on cloth properties (pins, shrinkage, pressure) | 2 |
+
+## 7. Simulation
+
+| MD feature | What it does | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| CPU and GPU simulation, fitting suit, complete mode | Speed versus accuracy modes | **Built**: Warp CPU and RTX paths. **Add**: quality presets (draft, production, hero) that set substeps, iterations and resolution | 2 |
+| Self collision, cloth-to-cloth layers | No passing through | **Built** as an option (VBD self-contact). **Add**: on by default on GPU, plus layer offsets | 2 |
+| Animation recording and caching | Sim over a shot | **Built**: frame stepping, USD caches (cloth export to add). **Covered**: checkpoints, wedging | 2 |
+| Sculpt and steam / press tools (2025.0, 2026.0) | Hand-shape the drape, iron creases | **Add**: viewport cloth brushes (grab, smooth, press), which write rest-angle changes for creases | 3 |
+| 3D pen, 3D pencil (2025.1, 2026.0) | Draw lines on the garment | **Add** with viewport tools | 3 |
+| Stiff materials (leather, webbing) | (MD struggles; Blender won Tora's strap tests) | **Better**, built: the ZOZO backend holds leather at its real bending stiffness (matches the elastica at 1x to 100x); next, straps that slide through buckles | 2 |
+| Collision robustness | MD can let layers pass through under fast motion | **Built**: the ZOZO contact solver (st-tech `ppf-contact-solver`, Apache 2.0, CUDA) is a core cloth backend (`cloth_backend="zozo"`, the default where installed): intersection-free contact for hero garments, layers and stiff straps. VBD stays the fast interactive backend | 2 |
+
+## 8. Output
+
+| MD feature | What it does | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Export OBJ, FBX, Alembic, USD / USDZ, glTF | Hand garments to other tools | **Covered**: USD and Alembic caches. **Add**: cloth meshes in the USD cache (next) | 2 |
+| Retopology, quad mesh (2025.0, 2026.0) | Clean topology for animation and games | **Add**: quad remesh of the pattern (structured quads per panel, since patterns are flat) | 3 |
+| UV editor, pattern-based UVs | Texture layout from the flat patterns | **Better**: UVs come free from the flat pattern (`rest_uv`), with grain direction kept | 2 |
+| Textures, graphics, PBR maps, colour switch | Look development | **Covered**: each material names an OpenPBR / MaterialX look. Final look dev is in **Blender** | – |
+| Thickness for render | Fabric thickness in rendered geometry | **Add**: thickness extrusion on export | 2 |
+| Rendering, schematic render, toon shader | Images | **Blender** | – |
+
+---
+
+## 9. Describe an outfit (beyond MD)
+
+MD has no way to turn words or a picture into a garment. We add one, approved by Tora in December 2026.
+
+| Feature | What it does | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Text to outfit | "Kestrel's worn leather jacket with a high collar" becomes flat sewing patterns, seams and a fabric choice | **Add**: an outfit description is turned into a parametric pattern program (in the style of GarmentCode, MIT), then into our `Panel` / `Seam` / `Garment` objects and sewn by the existing sewing step. Runs through MCP, so Claude or the local Hermes agent can drive it | 2 |
+| Image to outfit | A concept painting or photo becomes patterns | **Add**: image-to-pattern models such as ChatGarment (Apache 2.0 code; model weights' licence to check) and AIpparel (licence to check), run locally on the 4090 | 2 |
+| Edit by conversation | "Make the sleeves longer, add a hood" | **Add**: edits change the pattern program's parameters, so the result stays clean and re-sewable | 2 |
+| Accessories and tools | Belts, buckles, holsters, pouches, a spell focus | **Add**: the description also names accessories; each comes from the hardware library or an imported model and is placed with the strap, hardware and attachment system (`attach`), with real masses from the material library | 2 |
+| Outfit presets per character | Save a character's whole outfit | **Add**: outfit files (patterns, fabrics, accessories, attachments) that load onto any body | 2 |
+
+## Top gaps to build next (in order)
+
+1. Straps that slide through buckles and loops, on the ZOZO backend (stiff leather itself is done), plus per-panel materials in ZOZO.
+2. Mesh colliders and animated characters (FBX / USD / Alembic), plus mesh hardware import.
+3. Anisotropic fabric (weft, warp, shear, bias) with grain direction, plus buckling for fine wrinkles.
+4. Curved outlines, internal lines (folds, darts, pleats), seam types and welding.
+5. Garment layers, tacks, freeze and stiffen, plus keyframable cloth properties (shrinkage, pressure, pins).
+6. Cloth in the USD cache and viewport, strain and stress maps, and the 2D pattern window (UI thread).
+7. Quality presets (draft, production, hero) and self-collision on by default on GPU.
+8. Describe an outfit: text or image to sewing patterns, plus accessories placed through the attachment system.
+
+## Sources
+
+- [ZOZO contact solver (st-tech/ppf-contact-solver, Apache 2.0)](https://github.com/st-tech/ppf-contact-solver)
+- [GarmentCode (MIT)](https://github.com/maria-korosteleva/GarmentCode), [ChatGarment (Apache 2.0, CVPR 2025)](https://github.com/biansy000/ChatGarment), [AIpparel](https://georgenakayama.github.io/AIpparel/)
+
+- [MD 2026.0 new feature list](https://support.marvelousdesigner.com/hc/en-us/articles/55837641308313-Marvelous-Designer-2026-0-New-Feature-List)
+- [MD 2025.0 and 2025.1 new feature list](https://support.marvelousdesigner.com/hc/en-us/articles/47358120307353-Marvelous-Designer-2025-0-2025-1-New-Feature-List)
+- [MD 2025.2 coverage (Digital Production)](https://digitalproduction.com/2025/11/18/marvelous-designer-2025-2-metahumans-pleats-keyframes/)
+- [MD 2024 new feature lists](https://support.marvelousdesigner.com/hc/en-us/articles/47358170563481-Marvelous-Designer-2024-0-2024-1-2024-2-New-Feature-Lists)
+- [MD user guide 2024](https://support.marvelousdesigner.com/hc/en-us/articles/47358161151129-Marvelous-Designer-User-Guide-2024)
+- MD help centre, fabric physical properties: [stretch weft / warp and shear](https://support.marvelousdesigner.com/hc/en-us/articles/47358420149017-FABRIC-PHYSICAL-PROPERTIES-Adjust-Stretch-Weft-Warp-Shear), [bending weft / warp](https://support.marvelousdesigner.com/hc/en-us/articles/47358432358809-FABRIC-PHYSICAL-PROPERTIES-Adjust-Bending-Weft-Warp), [buckling ratio](https://support.marvelousdesigner.com/hc/en-us/articles/47358420908313-FABRIC-PHYSICAL-PROPERTIES-Adjust-Buckling-Ratio)

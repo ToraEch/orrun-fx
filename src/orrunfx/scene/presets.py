@@ -110,7 +110,9 @@ def cloth_gate(
         x1 = x0 + sign * L
         s.straps.append(Strap(f"strap_{side}", (x0, -torso_he[1] - 0.01, zs), (x1, -torso_he[1] - 0.01, zs),
                               width=0.025, material="leather", resolution=0.0125))  # fmt: skip
-        s.hardware.append(Hardware(f"buckle_{side}", (x1 + sign * 0.02, -torso_he[1] - 0.01, zs), (0.025, 0.02, 0.004), material=mat))
+        # the buckle's near face sits 2 mm past the strap's end: the strap is held on it, not pushed through it
+        bx = x1 + sign * (0.025 + 0.002)
+        s.hardware.append(Hardware(f"buckle_{side}", (bx, -torso_he[1] - 0.01, zs), (0.025, 0.02, 0.004), material=mat))
         s.attachments += [
             Attachment(f"strap_{side}", "start", "torso", length=0.02),  # riveted patch
             Attachment(f"strap_{side}", "end", f"buckle_{side}"),

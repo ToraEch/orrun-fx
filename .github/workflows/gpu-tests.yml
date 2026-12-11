@@ -142,6 +142,18 @@ jobs:
       - name: Phase-1 gate on CUDA
         run: |
           "$VPY" -m orrunfx.gate --device cuda:0
+      - name: ZOZO contact solver (native release for this machine)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          "$VPY" -m pip install -q -e ".[zozo]"
+          ZROOT=$("$VPY" -m orrunfx.solvers.cloth_zozo install --dest "$RUNNER_TEMP/zozo" | tail -n1)
+          echo "ORRUNFX_ZOZO_ROOT=$ZROOT" >> "$GITHUB_ENV"
+          ORRUNFX_ZOZO_ROOT="$ZROOT" "$VPY" -m orrunfx.solvers.cloth_zozo check
+      - name: ZOZO tests and cloth gate on the GPU
+        run: |
+          "$VPY" -m pytest -q -m zozo tests/solvers/test_cloth_zozo.py
+          "$VPY" -m orrunfx.cloth.gate --backend zozo
 
   cleanup:
     needs: [start, test]

@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Phase-2 cloth gate, built and run through MCP calls only.
 
-    python -m orrunfx.cloth.gate [--seconds 3.5] [--device cuda:0] [--resolution 0.03]
+    python -m orrunfx.cloth.gate [--seconds 3.5] [--device cuda:0] [--resolution 0.03] [--backend zozo]
 
 A two-panel tunic is sewn from flat patterns onto a torso stand-in that then
 sways and turns; two leather straps riveted to the torso carry a brass
@@ -21,12 +21,15 @@ import numpy as np
 from ..gate import _call, _rotate_inv
 
 
-async def run_gate(seconds: float = 3.5, device: str | None = None, resolution: float = 0.03, motion: bool = True):
+async def run_gate(seconds: float = 3.5, device: str | None = None, resolution: float = 0.03, motion: bool = True,
+                   backend: str | None = None):  # fmt: skip
     from ..mcp.server import create_server
 
     server = create_server()
     t0 = time.time()
     await _call(server, "new_scene", {"preset": "cloth_gate", "params": {"resolution": resolution, "device": device, "motion": motion}})
+    if backend:
+        await _call(server, "set_settings", {"cloth_backend": backend})
     frames = int(round(seconds * 24))
     track = []  # per frame: torso x, tunic centroid x, buckle z (right, left), strap tension (right, left)
     stats = None
@@ -85,8 +88,7 @@ def check(engine, stats, track) -> list[tuple[str, bool, str]]:
     last = track[-24:]
     weights = {}
     for h in engine.scene.hardware:
-        m = sim.solvers["cloth"].model.body_mass.numpy()[cloth.body_of[h.name]]
-        weights[h.name] = float(m * 9.81)
+        weights[h.name] = cloth.hardware_mass(h.name) * 9.81
     tr, tl_ = float(last[:, 4].mean()), float(last[:, 5].mean())
     wr, wl = weights["buckle_right"], weights["buckle_left"]
     # VBD does not fully converge on stiff leather at 48 substeps, so the strain-based tension
@@ -121,10 +123,12 @@ def main(argv=None) -> int:
     ap.add_argument("--seconds", type=float, default=3.5)
     ap.add_argument("--device", default=None)
     ap.add_argument("--resolution", type=float, default=0.03)
+    ap.add_argument("--backend", default=None, help="cloth backend: auto (default), zozo or vbd")
     a = ap.parse_args(argv)
-    engine, stats, track, elapsed = asyncio.run(run_gate(a.seconds, a.device, a.resolution))
-    n = engine.sim.solvers["cloth"].model.particle_count
-    print(f"device {stats['device']}, {n} cloth points, {a.seconds:g} s simulated in {elapsed:.1f} s")
+    engine, stats, track, elapsed = asyncio.run(run_gate(a.seconds, a.device, a.resolution, backend=a.backend))
+    n = len(engine.sim.solvers["cloth"].positions())
+    backend = stats["cloth"]["backend"]
+    print(f"device {stats['device']}, cloth backend {backend}, {n} cloth points, {a.seconds:g} s simulated in {elapsed:.1f} s")
     ok = True
     for name, passed, detail in check(engine, stats, track):
         ok &= passed

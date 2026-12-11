@@ -23,6 +23,9 @@ dependencies = [
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov", "usd-core"]
 cloud = ["boto3"]
+# what the ZOZO contact solver's Python frontend imports (the solver itself: see docs/CLOTH.md)
+zozo = ["cbor2", "tqdm", "psutil", "pillow", "pyyaml", "tomli", "pandas", "ipywidgets", "pythreejs", "trimesh",
+        "tetgen", "triangle", "numba"]
 
 [project.scripts]
 orrunfx-mcp = "orrunfx.mcp.server:main"
@@ -38,4 +41,7 @@ packages = ["src/orrunfx"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
-markers = ["slow: runs a simulation for several seconds (deselect with -m 'not slow')"]
+markers = [
+  "slow: runs a simulation for several seconds (deselect with -m 'not slow')",
+  "zozo: needs the ZOZO contact solver (ORRUNFX_ZOZO_ROOT); skipped when it is not installed",
+]
