@@ -84,10 +84,15 @@ jobs:
           MINUTES: ${{ inputs.minutes || '60' }}
           PYTHONPATH: src
         run: |
-          GH_RUNNER_TOKEN=$(curl -fsSL -X POST \
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
             -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token" \
-            | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then
+            echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code). Give the token 'Administration: Read and write' on this repository."
+            exit 1
+          fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
           echo "::add-mask::$GH_RUNNER_TOKEN"
           export GH_RUNNER_TOKEN
           POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
