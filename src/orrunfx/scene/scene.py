@@ -82,6 +82,8 @@ class Panel:
     body-sized cylinder first; with ``cone_apex`` (the v of the apex on the
     centre line u = 0) it rolls the panel onto a cone instead, as for a
     flared skirt or a cape (``wrap_radius`` is then the radius at v = 0).
+    ``rings`` (each: v, centre x, centre y, half width, half depth, angle from, angle to) lays each
+    row around the body's parts instead, as for trousers (see ``pattern.arrange``).
     """
 
     name: str
@@ -91,6 +93,7 @@ class Panel:
     wrap_radius: float = 0.0
     material: str = "cotton"
     cone_apex: float | None = None
+    rings: list[tuple[float, ...]] | None = None
 
 
 @dataclass
@@ -174,6 +177,9 @@ class Attachment:
     # collider targets: while sewing, pull the pinned points in towards the target's vertical axis
     # to this fraction of their starting distance (a gathered waistband or a drawstring)
     gather: float = 1.0
+    # collider targets, one point only: slide the pinned point to this position in the target's own frame
+    # while sewing (a waistband drawn onto the body, each point to its own place)
+    slide_to: Vec3 | None = None
 
 
 @dataclass
@@ -278,7 +284,7 @@ class Scene:
             straps=[Strap(**fix(x)) for x in data.get("straps", [])],
             hardware=[Hardware(**fix(x)) for x in data.get("hardware", [])],
             animated_boxes=[animated_box_from_dict(x) for x in data.get("animated_boxes", [])],
-            attachments=[Attachment(**x) for x in data.get("attachments", [])],
+            attachments=[Attachment(**{k: _tup(v) for k, v in x.items()}) for x in data.get("attachments", [])],
             coupling=list(data.get("coupling", [])),
             markers=[dict(m) for m in data.get("markers", [])],
             node_layout={k: list(v) for k, v in data.get("node_layout", {}).items()},
@@ -300,7 +306,9 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    return Panel(**{k: (v if k == "outline" else _tup(v)) for k, v in d.items()})
+    if d.get("rings") is not None:
+        d["rings"] = [tuple(r) for r in d["rings"]]
+    return Panel(**{k: (v if k in ("outline", "rings") else _tup(v)) for k, v in d.items()})
 
 
 def garment_from_dict(d: dict) -> Garment:
