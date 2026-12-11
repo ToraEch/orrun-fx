@@ -64,14 +64,13 @@ from GitHub -> Settings -> Actions -> Runners -> New self-hosted runner
 
 ## Which GPU a job gets
 
-Tora's rules (December 2026): the local 4090 costs nothing, so it goes to the big jobs, and nothing
-waits for it that a pod could do now.
+Tora's rules (December 2026): only big renders, expected to run longer than 30 minutes, wait for the
+free local 4090. Nothing else waits for it.
 
 | Job | Kind | Where it runs |
 | --- | --- | --- |
-| Push and PR checks (`gpu-tests`, default) | short | the local 4090 if it is idle with no job queued for it; otherwise its own 4090 pod at once |
-| Nightly, soak, big sims (`gpu-tests` with kind=long) | long | the local 4090, waiting for it if busy; a pod only if it is offline |
-| Renders (`look-test`) | long | the local 4090, waiting for it if busy; a pod only if it is offline or force_cloud is set |
+| Checks, nightly, soak, big sims (`gpu-tests`), renders up to 30 min (`look-test`) | short | the local 4090 if it is idle with no job queued for it; otherwise its own 4090 pod at once |
+| Renders over 30 min (`look-test` with render_minutes > 30) | long | the local 4090, waiting for it if busy; a pod only if it is offline or force_cloud is set |
 
 - No cap on pods running at once: each short run starts its own. Push runs no longer queue behind
   each other either (each has its own concurrency group); a new PR push still cancels that PR's older run.
