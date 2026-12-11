@@ -18,13 +18,13 @@ from orrunfx.core.commands import Engine
 pytestmark = pytest.mark.gpu
 
 
-def _run(preset_or_fn, device, frames):
+def _run(preset_or_fn, device, frames, repeatable=False):
     e = Engine()
     if isinstance(preset_or_fn, str):
         e.new_scene(preset_or_fn, spacing=0.05, device=device)
     else:
         preset_or_fn(e)
-        e.set_settings(device=device)
+    e.set_settings(device=device, repeatable=repeatable)
     e.step(frames)
     return e
 
@@ -62,6 +62,7 @@ def test_fluid_shots_agree(gpu, preset):
 
 
 def test_gpu_runs_repeat_bit_for_bit(gpu):
-    a, b = _run("heavy_splash", gpu, 12), _run("heavy_splash", gpu, 12)
+    """Repeatable mode (for caches and renders) must give identical runs; fast mode (the default) need not."""
+    a, b = _run("heavy_splash", gpu, 12, True), _run("heavy_splash", gpu, 12, True)
     assert np.array_equal(a.sim.solvers["fluid"].positions(), b.sim.solvers["fluid"].positions())
     assert np.array_equal(a.sim.solvers["rigid"].body_transforms(), b.sim.solvers["rigid"].body_transforms())
