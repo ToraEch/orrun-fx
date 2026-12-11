@@ -420,3 +420,20 @@ def test_cli_foley(tmp_path, capsys):
     assert "small-sfx-base" in json.loads(capsys.readouterr().out)["command"]
     assert main(["foley-dataset", str(lib), "--out", str(tmp_path / "ds")]) == 0
     assert "licence.json" in json.loads(capsys.readouterr().out)["refused"][0]
+
+
+def test_reads_the_sound_engines_event_lists(tmp_path):
+    """The physical sound engine's events.json (orrunfx.audio.events) is the foley input as is."""
+    ev = pytest.importorskip("orrunfx.audio.events")
+    el = ev.EventList([
+        ev.SoundEvent(0.5, "impact", "pipe", "ground", "steel", "concrete", (0, 0, 0), (0, 0, 1), 2.0, 3.0, 0.1),
+        ev.SoundEvent(1.0, "slide", "crate", "ground", "oak", "concrete", (0, 0, 0), (0, 0, 1), 0.5, 0.1, 2.0,
+                      duration=0.8),
+        ev.SoundEvent(2.0, "splash", "rock", "tank", "granite", "water", (0, 0, 0), (0, 0, 1), 5.0, 4.0, 0.0),
+    ])
+    el.to_json(tmp_path / "events.json")
+    cues = spot(spotting.load_events(tmp_path / "events.json"), SpotSettings())
+    assert [c.kind for c in cues] == ["impact", "slide", "splash"]
+    assert cues[0].objects == ("pipe", "ground")
+    assert "wood slide on stone, fast" in cues[1].prompt and cues[1].duration == pytest.approx(0.8)
+    assert "water splash" in cues[2].prompt

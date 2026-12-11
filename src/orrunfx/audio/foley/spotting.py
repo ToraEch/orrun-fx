@@ -105,7 +105,7 @@ class Event:
         if kind not in KINDS:
             kind = {"hit": "impact", "contact": "impact", "fracture": "break", "slip": "slide"}.get(kind, "impact")
         mats = d.get("materials") or (d.get("material_a", ""), d.get("material_b", ""))
-        objs = d.get("objects") or (d.get("object_a", ""), d.get("object_b", ""))
+        objs = d.get("objects") or (d.get("object_a", d.get("a", "")), d.get("object_b", d.get("b", "")))
         mats = tuple((list(mats) + ["", ""])[:2])
         objs = tuple((list(objs) + ["", ""])[:2])
         dur = float(d.get("duration", 0.0) or 0.0)
@@ -125,7 +125,9 @@ class Event:
 def caption(kind: str, mat_a: str, mat_b: str, impulse: float, speed: float = 0.0) -> str:
     """The prompt for one cue, in the training vocabulary. Same inputs, same words."""
     fa, fb = family(mat_a), family(mat_b)
-    a, b = sorted((fa, fb)) if fa != "object" and fb != "object" else (fa, fb)
+    # a hit sounds the same either way round, so the pair is sorted (one caption per pair); for a slide, roll or
+    # scrape the first material is the one that moves, as in orrunfx.audio.events
+    a, b = sorted((fa, fb)) if fa != "object" and fb != "object" and kind not in CONTINUOUS else (fa, fb)
     if kind == "cloth":
         body = f"{next((f for f in (fa, fb) if f == 'fabric'), fa if fa != 'object' else fb)} cloth movement"
     else:
