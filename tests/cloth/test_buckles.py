@@ -202,6 +202,7 @@ def threaded(p: np.ndarray, h: Hardware, reach: float = 1.0) -> np.ndarray:
 
 
 @needs_zozo
+@pytest.mark.zozo
 @pytest.mark.parametrize("side", [0.0, 0.12])
 def test_a_strap_slides_through_a_fixed_buckle_when_pulled(side):
     s = pulled_strap(side)
@@ -226,6 +227,7 @@ def cinch(pull: float) -> Scene:
 
 
 @needs_zozo
+@pytest.mark.zozo
 def test_pulling_the_tail_cinches_a_loop_around_a_post():
     s = cinch(0.16)
     _, p = run(s, 2.0)
