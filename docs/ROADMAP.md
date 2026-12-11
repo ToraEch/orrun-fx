@@ -58,7 +58,8 @@ orrun-fx installs and runs like any Windows program: an installer, a Start menu 
 Any AI model can drive orrun-fx through MCP, which is model-neutral: Claude, local models such as a Hermes agent (for example Qwen 4 35B-A3B with a 128k context), or anything else that speaks MCP.
 
 - **Verified clients:** each release is tested end to end with Claude and with a local Hermes agent: build the gate scene, run it, and read the results through MCP alone.
-- **Small-model friendly tools:** tools come in groups (scene, run, cache, and later nodes, presets, render) that a client can load one at a time. Short descriptions and compact results keep the tool list and replies small enough for a local model's context window.
+- **Full API by default:** the MCP server always exposes everything the app can do; nothing is held back for any model.
+- **Optional small-context mode:** a client can choose to load tools in groups (scene, run, cache, and later nodes, presets, render) and ask for compact results. This is only a loading option for models with small context windows, never a cap on what the API can do.
 - **Shipped agent skill:** a guide that ships with the app and is readable by any agent. It covers what each node and tool does, step-by-step recipes (fluid tank, cryo pod crash, spell presets) and best practices (units, substeps, coupling choices). The same text is served as an MCP resource and installed as a Claude skill.
 - **Agent panel in the UI:** shows every call any agent makes, with one-click undo (see UI_DESIGN.md).
 
