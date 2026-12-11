@@ -1,6 +1,6 @@
 # Tunes and checks the sound engine against real impact recordings (Stanford ObjectFolder Real).
 # The recordings are downloaded onto the runner for the job and never stored in the repository or as artifacts:
-# only numbers (fitted damping, comparison scores) leave the job, as notices on the run.
+# only numbers (per-recording partial pitches and decays, fitted damping) leave the jobs, as notices and small JSON artifacts.
 #
 # Runs on PRs labelled "sound-reference" and by hand (Actions tab -> sound-reference -> Run workflow).
 name: sound-reference
@@ -12,7 +12,7 @@ on:
     inputs:
       batches:
         description: Object batches to fetch, e.g. "1_10 11_20" (each is 10 objects)
-        default: "1_10"
+        default: "1_10 11_20 31_40"
 
 permissions:
   contents: read
@@ -25,10 +25,25 @@ env:
   BASE: https://download.cs.stanford.edu/viscam/ObjectFolder_Real
 
 jobs:
-  reference:
+  batches:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'sound-reference')
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    outputs:
+      list: ${{ steps.b.outputs.list }}
+    steps:
+      - id: b
+        env:
+          BATCHES: ${{ inputs.batches || '1_10 11_20 31_40' }}
+        run: echo "list=$(python3 -c 'import json,os; print(json.dumps(os.environ["BATCHES"].split()))')" >> "$GITHUB_OUTPUT"
+
+  extract:
+    needs: batches
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        batch: ${{ fromJSON(needs.batches.outputs.list) }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -37,35 +52,34 @@ jobs:
           cache: pip
       - name: Install
         run: python -m pip install -e ".[dev]"
-      - name: What the dataset looks like
-        run: |
-          set +e +o pipefail
-          f=audio/audio_data_1_10.tar.gz
-          curl -s "$BASE/$f" | head -c 2000000000 > /tmp/head.bin
-          echo "::notice title=magic $f::$(head -c 16 /tmp/head.bin | od -An -tx1 | tr -d '\n')"
-          listing=$( (tar -tvf /tmp/head.bin 2>&1 || true) | awk '{print $3, $6}' | head -400 | tr '\n' ';')
-          echo "::notice title=layout $f::$listing"
-          python - <<'PY'
-          import io, tarfile, numpy as np, wave
-          f = open("/tmp/head.bin", "rb")
-          try:
-              t = tarfile.open(fileobj=f, mode="r|*")
-              n = 0
-              for m in t:
-                  if m.isfile() and (m.name.endswith(".wav") or m.name.endswith(".npy") or m.name.endswith(".txt") or m.name.endswith(".json")) and n < 6:
-                      data = t.extractfile(m).read()
-                      info = ""
-                      if m.name.endswith(".wav"):
-                          w = wave.open(io.BytesIO(data))
-                          info = f"rate={w.getframerate()} ch={w.getnchannels()} width={w.getsampwidth()} frames={w.getnframes()}"
-                      elif m.name.endswith(".npy"):
-                          a = np.load(io.BytesIO(data), allow_pickle=False)
-                          info = f"shape={a.shape} dtype={a.dtype} first={a.ravel()[:6].tolist()}"
-                      else:
-                          info = data[:300].decode("utf-8", "replace").replace("\n", " | ")
-                      print(f"::notice title=file {m.name}::{info}")
-                      n += 1
-          except Exception as e:
-              print(f"::notice title=tar error::{e!r}")
-          PY
-          exit 0
+      # Streams the archive (tens of GB, mostly camera frames) and keeps only pitch/decay numbers.
+      - name: Measure partials of the microphone recordings
+        run: python -m orrunfx.audio.modal.objectfolder extract --batch ${{ matrix.batch }} --out rows_${{ matrix.batch }}.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: rows-${{ matrix.batch }}
+          path: rows_${{ matrix.batch }}.json
+          retention-days: 7
+
+  fit:
+    needs: extract
+    if: always() && needs.extract.result != 'skipped'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[dev]"
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: rows-*
+          merge-multiple: true
+      - name: Fit damping per material
+        run: python -m orrunfx.audio.modal.objectfolder fit rows_*.json --notices | tee fit.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: damping-fit
+          path: fit.txt

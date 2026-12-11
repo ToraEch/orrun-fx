@@ -84,3 +84,13 @@ third as long as steel.
 3. Liquids (bubbles). 4. Metal shells and polish
 (nodes, OTIO handoff to DaVinci Resolve free, Steam Audio reverb). 5. Tuning against recordings.
 6. Blender bridge add-on.
+
+## Tuning against real recordings
+
+`orrunfx.audio.modal.objectfolder` streams the Stanford ObjectFolder Real impact archives (100 real
+objects, struck at many points, 48 kHz microphone recordings), measures each recording's partials
+(pitch, decay, level) and fits Rayleigh damping plus a loss factor per material. The
+`sound-reference` workflow runs it on GitHub runners for PRs labelled `sound-reference` or by hand,
+and prints per material the fitted `alpha`, `beta`, `eta` and `library_decay_ratio` (above 1 means
+our library's sounds die away faster than the real objects). The recordings never leave the runner:
+only the numbers do. The dataset's licence is not stated, so it is used for private tuning only.
