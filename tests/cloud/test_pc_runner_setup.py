@@ -34,7 +34,10 @@ def test_services_restart_themselves():
     text = _text()
     assert "--runasservice" in text
     assert re.search(r"sc\.exe failure .*restart/", text)
-    assert "GitHubRunners-watchdog" in text and "/ru SYSTEM" in text
+    assert "GitHubRunners-watchdog" in text and 'New-ScheduledTaskPrincipal -UserId "SYSTEM"' in text
+    # schtasks /tr loses the quotes around "Program Files" under PowerShell 5.1; the cmdlets don't.
+    assert "schtasks /create" not in text
+    assert 'throw "The watchdog task was not created."' in text
     assert "start= delayed-auto" in text
 
 

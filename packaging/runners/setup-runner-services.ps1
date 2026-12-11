@@ -13,11 +13,12 @@
 # the watchdog task and PATH are refreshed).
 #
 # Security: the repo is public. Self-hosted runners must never run code from fork pull requests;
-# the workflows only send same-repo PRs and pushes to these runners, and Actions is set to ask
-# for approval before outside contributors' runs.
+# gpu-tests only sends same-repo PRs here, but a fork PR can edit workflows, so the repo's
+# Actions setting must ask for approval before every outside contributor's run (or the repo
+# must be private). See docs/CLOUD_GPU.md.
 #
 # Undo: in an admin prompt, run each runner folder's  config.cmd remove --token <removal token>
-# and  schtasks /delete /tn GitHubRunners-watchdog /f
+# and  Unregister-ScheduledTask GitHubRunners-watchdog -Confirm:$false
 
 param(
     [string]$Repo = "ToraEch/orrun-fx",
@@ -135,8 +136,16 @@ Get-Service "actions.runner.*" | Where-Object { $_.Status -eq "Stopped" -and $_.
         Start-Service $_.Name
     }
 '@ | Set-Content -Encoding UTF8 $wd
-schtasks /create /tn GitHubRunners-watchdog /ru SYSTEM /rl HIGHEST /sc minute /mo 5 /f `
-    /tr "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$wd`"" | Out-Null
+# Scheduled-task cmdlets take the path as one argument, so the space in "Program Files" is safe.
+$action = New-ScheduledTaskAction -Execute "powershell.exe" `
+    -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$wd`""
+$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date) -RepetitionInterval (New-TimeSpan -Minutes 5)
+$principal = New-ScheduledTaskPrincipal -UserId "SYSTEM" -LogonType ServiceAccount -RunLevel Highest
+Register-ScheduledTask -TaskName "GitHubRunners-watchdog" -Action $action -Trigger $trigger `
+    -Principal $principal -Force | Out-Null
+if (-not (Get-ScheduledTask -TaskName "GitHubRunners-watchdog" -ErrorAction SilentlyContinue)) {
+    throw "The watchdog task was not created."
+}
 Write-Host "GitHubRunners-watchdog: every 5 minutes as SYSTEM"
 
 # 7. Old logon task is no longer needed once both services run.
