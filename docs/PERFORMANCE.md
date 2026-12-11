@@ -58,7 +58,21 @@ On the 4090 that is 39x faster than before the fast/repeatable switch and 17x fa
 On the CPU the gain shrinks as scenes grow (about 7% here), because CPU time is kernel work, not launches.
 On CUDA, fast runs with and without graphs differ only by the usual noise of unordered atomics.
 
+## Rigid substeps
+
+Rigid bodies now take 24 substeps a frame and the fluid keeps 48 (`Simulation(rigid_substeps=24)`); the
+rigid solver was most of a frame's kernel launches. The gate's box heights after 10 s (CPU, spacing
+0.05) barely move:
+
+| Rigid substeps | light | neutral | heavy | surface |
+| ---: | ---: | ---: | ---: | ---: |
+| 48 | 0.396 | 0.287 | 0.107 | 0.379 |
+| 24 | 0.405 | 0.284 | 0.107 | 0.377 |
+| 16 | 0.402 | 0.285 | 0.107 | 0.378 |
+
+On the CPU it changes nothing (fluid kernels are 90% of the time); the gain is on the GPU.
+
 ## Next
 
-- Fewer rigid substeps, or a separate substep rate per solver.
-- Frame graphs for cloth (VBD) once its host reads are moved out of the step.
+- Cloth: VBD steps read the clock on the host (sewing, keyframed bodies), so cloth scenes step directly.
+  Moving that time onto the device would let them replay too. ZOZO runs in its own process.

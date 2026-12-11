@@ -83,7 +83,7 @@ One standalone desktop app, `orrunfx.app`, built on Qt 6 (PySide6). It is a clie
 
 ## Rendering
 
-Final frames are rendered outside the engine: export USD + VDB and render in Blender Cycles. A Cycles library or Hydra delegate can come later.
+Final frames are rendered outside the engine: export USD + VDB and render in Blender Cycles. `orrunfx-blender` does this for caches ([RENDERING.md](RENDERING.md)). A Cycles library or Hydra delegate can come later.
 
 ## Language split
 

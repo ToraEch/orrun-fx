@@ -48,3 +48,24 @@ def test_quaternion_order():
 def test_identifiers():
     assert _ident("crate 1") == "crate_1"
     assert _ident("1st") == "_1st"
+
+
+def test_tank_written_as_guide_cube(tmp_path):
+    from orrunfx.scene.scene import Tank
+
+    s = scene()
+    s.tank = Tank((0, 0, 0), (1.2, 0.6, 1.0))
+    sim, rec = FakeSim(s), CacheRecorder()
+    rec.record(sim)
+    text = (tmp_path / "t.usda").read_text() if rec.write_usda(tmp_path / "t.usda", s) else ""
+    assert 'def Cube "tank"' in text and 'purpose = "guide"' in text
+    assert "xformOp:translate = (0.6, 0.3, 0.5)" in text and "xformOp:scale = (0.6, 0.3, 0.5)" in text
+
+
+def test_no_tank_no_tank_prim(tmp_path):
+    s = scene()
+    s.tank = None
+    rec = CacheRecorder()
+    rec.record(FakeSim(s))
+    rec.write_usda(tmp_path / "n.usda", s)
+    assert '"tank"' not in (tmp_path / "n.usda").read_text()

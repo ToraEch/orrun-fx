@@ -236,6 +236,18 @@ class ClothSolver:
             self.mirror_ids.setdefault(o.solver, []).append(body)
             self.body_of[o.name] = body
 
+        # mesh bodies: still ones only (a deforming body needs the zozo backend)
+        from .cloth_zozo import body_frames
+
+        for mc in scene.mesh_colliders:
+            if mc.solver != self.name:
+                continue
+            times, frames, tris, mu = body_frames(mc)
+            if len(times) > 1:
+                raise ValueError(f"mesh collider {mc.name!r} moves; a moving body needs the zozo cloth backend")
+            mesh = newton.Mesh(frames[0].astype(np.float32), tris.astype(np.int32).ravel(), is_solid=False)
+            b.add_shape_mesh(-1, mesh=mesh, cfg=newton.ModelBuilder.ShapeConfig(mu=mu), label=mc.name)
+
         # hardware: dynamic rigid pieces solved with the cloth
         self.hardware = [h for h in scene.hardware if h.solver == self.name]
         self._hw_init_vel = []

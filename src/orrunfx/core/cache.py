@@ -51,6 +51,21 @@ class CacheRecorder:
             'def Xform "World"',
             "{",
         ]
+        if scene.tank is not None:
+            # the static tank, as a guide cube (not rendered by default) that renderers rebuild as glass
+            lo, hi = np.array(scene.tank.lo, float), np.array(scene.tank.hi, float)
+            out += [
+                '    def Cube "tank" (',
+                '        customData = {string orrunfx = "tank"}',
+                "    )",
+                "    {",
+                "        double size = 2",
+                '        uniform token purpose = "guide"',
+                f"        double3 xformOp:translate = ({_v((lo + hi) / 2)})",
+                f"        float3 xformOp:scale = ({_v((hi - lo) / 2)})",
+                '        uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:scale"]',
+                "    }",
+            ]
         boxes = [b for b in scene.rigid_boxes if b.solver == "rigid"]
         for i, b in enumerate(boxes):
             out += [

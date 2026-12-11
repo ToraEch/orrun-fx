@@ -1,0 +1,35 @@
+#usda 1.0
+(
+    defaultPrim = "TestBody"
+    doc = "InsideOut looks: materials and lookdev controls"
+    metersPerUnit = 1
+    upAxis = "Z"
+)
+
+over "TestBody"
+{
+    def Scope "Looks"
+    {
+
+        def Material "Skin"
+        {
+            token outputs:surface.connect = </TestBody/Looks/Skin/Surface.outputs:surface>
+            custom string insideout:blenderName = "Skin"
+
+            def Shader "Surface"
+            {
+                uniform token info:id = "UsdPreviewSurface"
+                color3f inputs:diffuseColor = (0.8, 0.8, 0.8)
+                float inputs:roughness = 0.5
+                float inputs:metallic = 0
+                float inputs:opacity = 1
+                custom float insideout:subsurface = 0
+                token outputs:surface
+            }
+        }
+    }
+
+    over "Geo"
+    {
+    }
+}

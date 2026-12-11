@@ -29,7 +29,7 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
   3. Switchable constraints: latches, snaps and pins that engage or release at a chosen frame or when parts touch, keyframable or triggered by a character's hand (stretch goal).
   4. Interactive adjustment: a character tightens or unbuckles a strap in a shot, driven by animation contacts (stretch goal). Until then, animate the adjustment with a rig and let the sim handle the loose parts.
 
-**Progress:** the cloth engine's first milestone is in (pattern garments, sewing, straps, hardware, materials, animated colliders, VBD adapter in the coupler) with its own cloth gate: see [CLOTH.md](CLOTH.md). The ZOZO contact solver is in as the core cloth backend and holds stiff leather at its real stiffness. Describe an outfit is in (a sentence becomes a sewn, belted, layered outfit with hanging items, with its own outfit gate), now with trousers, hoods, stand collars and a JSON Schema for agents and vision models. Straps now slide through buckle frames (stage 2 below). Next: mesh colliders and hardware, destruction. Garment checklist against Marvelous Designer: [GARMENT_PARITY.md](GARMENT_PARITY.md).
+**Progress:** the cloth engine's first milestone is in (pattern garments, sewing, straps, hardware, materials, animated colliders, VBD adapter in the coupler) with its own cloth gate: see [CLOTH.md](CLOTH.md). The ZOZO contact solver is in as the core cloth backend and holds stiff leather at its real stiffness. Describe an outfit is in (a sentence becomes a sewn, belted, layered outfit with hanging items, with its own outfit gate), now with trousers, hoods, stand collars and a JSON Schema for agents and vision models. Straps now slide through buckle frames (stage 2 below). Characters from InsideOut's USD packages are now cloth colliders, skinned per frame through a shot. Next: sizing garments from a character's measurements, latches, mesh hardware, destruction. Garment checklist against Marvelous Designer: [GARMENT_PARITY.md](GARMENT_PARITY.md).
 
 **Gate:** the cryo pod hull breaks apart on impact while a pilot in a cryosuit with straps is thrown around inside; cloth collides with debris through the coupler.
 
@@ -67,6 +67,17 @@ Space shots (nebulae, planets, star fields) are mostly volumes and lights, so th
 - **Phase 5:** planet surfaces and gas giants (2D fluid on a sphere), cloud layers, rings (disk plus instanced rocks, shadows both ways), galaxy generator (density-wave spirals with star, gas and dust channels), comets, auroras, solar flares, asteroid fields, black-hole lensing pass for comp, compact Gaussian-primitive nebulae for fast previews. Space presets join the preset library.
 
 **Space gate (phase 5):** a flyby past a ringed planet with a lit atmosphere into a glowing nebula, rendered in Cycles with no visible jitter or banding.
+
+## Physical sound track (approved December 2026)
+
+Sims make their own sound: modal synthesis (finite elements in Warp) driven by contacts recorded every substep, rendered on the GPU into 48 kHz stems per object. Free and open dependencies only. Details: [SOUND.md](SOUND.md) and the [design doc](https://claude.ai/artifact/8qxtN4HwM9yh4A5bav3ADc).
+
+1. **Rigid impacts (built):** acoustic material library, tet meshes, quadratic-element modes (bar and plate pitches within 1.5% of theory), sub-sample impulse events shared with the foley tools, GPU modal synthesis, stems and REAPER/CSV markers, MCP group `sound`, sound gate (five materials). **Gate:** pitches within 2% of textbook values, hits within one or two samples of contact time, and Tora approves the gate stems by ear.
+2. **Clicks, floor, friction, tuning tools (built):** loss factors so wood knocks and metal rings, contact damping, the contact click (acceleration noise), a floor that thuds, slide and roll sound, a preview room, tools that fit a material's damping from real recordings, and a one-at-a-time gate. Fracture bursts wait for the destruction solver.
+3. **Liquids:** bubble tracking in the fluid solver, coupled-bubble sound (FluidSound, MIT).
+4. **Metal shells and polish:** shell modes for hull panels, metal crumple, sound nodes, OTIO timeline handoff to DaVinci Resolve (free edition; Ardour as fallback), Steam Audio reverb.
+5. **Tuning:** material presets tuned against recordings.
+6. **Blender bridge:** an add-on that runs the same engine on Blender's rigid-body and fluid caches, reads the sim-ready material tags and places stems as speaker objects. The engine core never imports the Qt app, so the add-on can use it as is.
 
 ## Studio features (approved December 2026)
 

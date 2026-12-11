@@ -45,6 +45,15 @@ Two ways to build, and you can mix them:
 - To keep results: `start_recording`, step, then `export_cache(path)` writes USD (`.usda`): rigid bodies as transforms, fluid as points.
 - `save_scene(path)` writes a `.orrun` file the app opens; `load_scene(path)` reads one.
 
+## Sound
+
+Rigid boxes ring with physically based impact sound (modal synthesis from their real size and material).
+
+- `render_sound(seconds=2.0, out_dir="...", materials={"crate": "steel"})` simulates the rigid bodies from frame 0 and writes one 48 kHz stem per box, `mix.wav`, `events.json` (every impact, slide and roll, for foley) and REAPER `markers.csv`. Stems are 32-bit float, in pascals at 1 m; normalise in your DAW. Pass `listener=[x, y, z]` for distance and delay. Hits also click and thud the floor (its own stem; `floor_material="wood"` for a hollow floor, `floor=False` for none), slides and drags scrape, and `room="room"` (or booth, workshop, hangar) adds `mix_room.wav` with a preview reverb.
+- `list_sound_materials` lists the acoustic materials (steel, glass, wood, ceramic...). Boxes without one get the material nearest their density.
+- `object_modes(name="crate", material="steel")` lists a box's pitches (Hz) and ring times, a quick check before a full render.
+- Small chunky objects ring very high (a 6 cm glass cube is above hearing range); thin plates and long bars ring low. That is physics, not a bug.
+
 ## Recipes
 
 ### The gate scene: boxes of three densities in a tank
@@ -97,6 +106,8 @@ attach(object="belt_tail", where="start", target="world", length=0.02)   # rivet
 attach(object="belt_tail", where="end", target="buckle")                   # the buckle hangs on the strap
 set_settings(params={"cloth_backend": "auto"})   # zozo (stiff leather, full contact) where installed, else vbd
 ```
+
+A real character body comes from InsideOut: `import_character(path=...)` takes the character's folder, a package's root `.usda`, or a shot `.usda` that animates it, adds its collision proxy as a `mesh_collider` (skinned with UsdSkel at every time code), and returns its measurements (height_cm, mass_kg, bmi, age_years) and bounds, so you can place garments on it. A moving body needs the zozo backend.
 
 A strap threads through a buckle frame (`shape="frame"`, a ring `bar` wide with its slot along local z) by being laid through it with `path`, the points it passes between `start` and `end`. On the zozo backend it then slides through by contact friction: pull the tail (attach it to an animated box) and the strap tightens. Don't let the strap start touching the frame.
 
