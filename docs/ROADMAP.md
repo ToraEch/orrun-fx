@@ -68,6 +68,17 @@ Space shots (nebulae, planets, star fields) are mostly volumes and lights, so th
 
 **Space gate (phase 5):** a flyby past a ringed planet with a lit atmosphere into a glowing nebula, rendered in Cycles with no visible jitter or banding.
 
+## Physical sound track (approved December 2026)
+
+Sims make their own sound: modal synthesis (finite elements in Warp) driven by contacts recorded every substep, rendered on the GPU into 48 kHz stems per object. Free and open dependencies only. Details: [SOUND.md](SOUND.md) and the [design doc](https://claude.ai/artifact/8qxtN4HwM9yh4A5bav3ADc).
+
+1. **Rigid impacts (built):** acoustic material library, tet meshes, quadratic-element modes (bar and plate pitches within 1.5% of theory), sub-sample impulse events shared with the foley tools, GPU modal synthesis, stems and REAPER/CSV markers, MCP group `sound`, sound gate (five materials). **Gate:** pitches within 2% of textbook values, hits within one or two samples of contact time, and Tora approves the gate stems by ear.
+2. **Slide, roll and fracture:** scrape and roll excitation from the recorded slides and rolls, fracture bursts, debris clicks.
+3. **Liquids:** bubble tracking in the fluid solver, coupled-bubble sound (FluidSound, MIT).
+4. **Metal shells and polish:** shell modes for hull panels, metal crumple, sound nodes, OTIO timeline handoff to DaVinci Resolve (free edition; Ardour as fallback), Steam Audio reverb.
+5. **Tuning:** material presets tuned against recordings.
+6. **Blender bridge:** an add-on that runs the same engine on Blender's rigid-body and fluid caches, reads the sim-ready material tags and places stems as speaker objects. The engine core never imports the Qt app, so the add-on can use it as is.
+
 ## Studio features (approved December 2026)
 
 Spread across the phases so each lands when the parts it needs exist.

@@ -45,6 +45,15 @@ Two ways to build, and you can mix them:
 - To keep results: `start_recording`, step, then `export_cache(path)` writes USD (`.usda`): rigid bodies as transforms, fluid as points.
 - `save_scene(path)` writes a `.orrun` file the app opens; `load_scene(path)` reads one.
 
+## Sound
+
+Rigid boxes ring with physically based impact sound (modal synthesis from their real size and material).
+
+- `render_sound(seconds=2.0, out_dir="...", materials={"crate": "steel"})` simulates the rigid bodies from frame 0 and writes one 48 kHz stem per box, `mix.wav`, `events.json` (every impact, slide and roll, for foley) and REAPER `markers.csv`. Stems are 32-bit float, in pascals at 1 m; normalise in your DAW. Pass `listener=[x, y, z]` for distance and delay.
+- `list_sound_materials` lists the acoustic materials (steel, glass, wood, ceramic...). Boxes without one get the material nearest their density.
+- `object_modes(name="crate", material="steel")` lists a box's pitches (Hz) and ring times, a quick check before a full render.
+- Small chunky objects ring very high (a 6 cm glass cube is above hearing range); thin plates and long bars ring low. That is physics, not a bug.
+
 ## Recipes
 
 ### The gate scene: boxes of three densities in a tank
