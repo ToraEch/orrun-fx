@@ -1,7 +1,15 @@
 # Cloud GPU (RunPod)
 
-Orrun FX uses short-lived RunPod pods for work that needs a GPU outside Tora's
-local RTX 4090: GPU CI, long sim caches, and overflow Blender renders.
+**Rule: the local RTX 4090 comes first.** RunPod is used only when the local
+GPU is busy or offline, or when a job needs more than one GPU (for example a
+render split across several pods).
+
+- GPU CI: Tora's PC is a self-hosted GitHub runner labelled `local-gpu`. If it
+  is online and idle, GPU tests run there for free; otherwise a RunPod pod.
+  To keep the PC free (gaming, heavy Blender work), stop the runner service;
+  tests then fall back to RunPod. Manual runs have a `force_cloud` switch.
+- Renders: render locally in Blender; `orrunfx-render` is for multi-GPU
+  overflow when a deadline needs it.
 
 ## Cost guide (December 2026 list prices, per GPU-hour, billed per second)
 
@@ -23,7 +31,14 @@ A GPU test run takes about 10 minutes on a 4090, so roughly $0.15 per run.
    repository access **only orrun-fx**, permission **Administration: Read and
    write** (needed to register a self-hosted runner). Save it as `GH_RUNNER_PAT`.
 
-Until both secrets exist the `gpu-tests` workflow skips with a notice.
+`GH_RUNNER_PAT` is needed for both paths (it checks whether the local runner is
+free). Without `RUNPOD_API_KEY` there is no cloud fallback.
+
+## Local runner (Tora's PC, Windows)
+
+Needs Python 3.12+, Git for Windows (for bash) and an NVIDIA driver. Register it
+from GitHub -> Settings -> Actions -> Runners -> New self-hosted runner
+(Windows x64), adding the label `local-gpu` and installing it as a service.
 
 ## When GPU tests run
 

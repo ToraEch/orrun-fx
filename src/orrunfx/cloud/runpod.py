@@ -16,6 +16,7 @@ Usage::
         --token REG_TOKEN [--gpu "NVIDIA GeForce RTX 4090"] [--minutes 60]
     python -m orrunfx.cloud.runpod wait-runner --repo OWNER/NAME --label L
     python -m orrunfx.cloud.runpod terminate POD_ID
+    python -m orrunfx.cloud.runpod pick --repo OWNER/NAME [--local-label local-gpu]
 
 Environment: ``RUNPOD_API_KEY`` (scope pods:write), and for ``wait-runner``
 ``GH_RUNNER_PAT`` (fine-grained token, repository Administration: read/write).
@@ -139,9 +140,7 @@ def runner_pod_spec(
     }
 
 
-def github_runner_online(
-    repo: str, label: str, pat: str, transport: Transport = _urllib_transport
-) -> bool:
+def _github_runners(repo: str, pat: str, transport: Transport) -> list[dict[str, Any]]:
     headers = {
         "Authorization": f"Bearer {pat}",
         "Accept": "application/vnd.github+json",
@@ -150,10 +149,32 @@ def github_runner_online(
     status, raw = transport("GET", f"{GITHUB_API}/repos/{repo}/actions/runners?per_page=100", headers, None)
     if status != 200:
         raise RunPodError(f"GitHub runners API -> HTTP {status}")
-    for r in json.loads(raw).get("runners", []):
-        if r.get("name") == label and r.get("status") == "online":
+    return json.loads(raw).get("runners", [])
+
+
+def github_runner_online(
+    repo: str, label: str, pat: str, transport: Transport = _urllib_transport
+) -> bool:
+    return any(r.get("name") == label and r.get("status") == "online"
+               for r in _github_runners(repo, pat, transport))
+
+
+def local_runner_free(
+    repo: str, label: str, pat: str, transport: Transport = _urllib_transport
+) -> bool:
+    """True if a runner carrying ``label`` is online and not running a job."""
+    for r in _github_runners(repo, pat, transport):
+        labels = {lb.get("name") for lb in r.get("labels", [])}
+        if label in labels and r.get("status") == "online" and not r.get("busy"):
             return True
     return False
+
+
+def pick_target(*, local_free: bool, cloud_ready: bool, gpus_needed: int = 1) -> str:
+    """Local 4090 first; RunPod only when it is busy/offline or more GPUs are needed."""
+    if gpus_needed <= 1 and local_free:
+        return "local"
+    return "cloud" if cloud_ready else "none"
 
 
 def wait_for(predicate: Callable[[], bool], timeout_s: float, interval_s: float = 10.0,
@@ -190,6 +211,10 @@ def main(argv: list[str] | None = None) -> int:
     w.add_argument("--repo", required=True)
     w.add_argument("--label", required=True)
     w.add_argument("--timeout", type=float, default=900)
+    k = sub.add_parser("pick", help="print local, cloud or none (local GPU runner first)")
+    k.add_argument("--repo", required=True)
+    k.add_argument("--local-label", default="local-gpu")
+    k.add_argument("--gpus", type=int, default=1)
     t = sub.add_parser("terminate", help="terminate a pod (no error if already gone)")
     t.add_argument("pod_id")
     a = p.parse_args(argv)
@@ -199,6 +224,13 @@ def main(argv: list[str] | None = None) -> int:
         ok = wait_for(lambda: github_runner_online(a.repo, a.label, pat), a.timeout)
         print("runner online" if ok else "runner did not come online in time", file=sys.stderr)
         return 0 if ok else 1
+
+    if a.cmd == "pick":
+        pat = os.environ.get("GH_RUNNER_PAT", "")
+        free = bool(pat) and local_runner_free(a.repo, a.local_label, pat)
+        cloud_ready = bool(pat) and bool(os.environ.get("RUNPOD_API_KEY"))
+        print(pick_target(local_free=free, cloud_ready=cloud_ready, gpus_needed=a.gpus))
+        return 0
 
     client = RunPodClient(_env("RUNPOD_API_KEY"))
     if a.cmd == "start-runner":
