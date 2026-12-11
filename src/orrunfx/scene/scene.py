@@ -38,6 +38,9 @@ class Settings:
     # cloth solver: "zozo" (ZOZO contact solver, the hero backend), "vbd" (Newton VBD, fast, two-way with
     # rigid bodies) or "auto" (ZOZO when it is installed and the scene suits it, else VBD)
     cloth_backend: str = "auto"
+    # repeatable: bit-identical re-runs (for caches, renders and tests); fast: up to several times quicker
+    # on the GPU while working. See core/determinism.py.
+    repeatable: bool = False
 
 
 @dataclass
@@ -81,7 +84,9 @@ class Panel:
     Edge i runs from outline[i] to outline[i + 1] (the last edge closes the loop).
     Placement: (u, v) maps to local (x, y), then ``rotation`` (XYZ Euler,
     degrees) and ``position`` place it; ``wrap_radius`` > 0 rolls it around a
-    body-sized cylinder first.
+    body-sized cylinder first; with ``cone_apex`` (the v of the apex on the
+    centre line u = 0) it rolls the panel onto a cone instead, as for a
+    flared skirt or a cape (``wrap_radius`` is then the radius at v = 0).
     """
 
     name: str
@@ -90,6 +95,7 @@ class Panel:
     rotation: Vec3 = (0.0, 0.0, 0.0)
     wrap_radius: float = 0.0
     material: str = "cotton"
+    cone_apex: float | None = None
 
 
 @dataclass
@@ -116,6 +122,11 @@ class Garment:
     resolution: float = 0.02  # target triangle edge length [m]
     sew_time: float = 0.5  # seconds at the start with frictionless contact so seams can close
     solver: str = "cloth"
+    # rest size factors reached by the end of sewing (Marvelous Designer's shrinkage): weft across
+    # the pattern (u), warp along it (v). A belt cut loose enough to start clear of the layers
+    # under it shrinks across to cinch them.
+    shrink_weft: float = 1.0
+    shrink_warp: float = 1.0
 
 
 @dataclass
@@ -165,6 +176,9 @@ class Attachment:
     target: str = "world"
     stiffness: float | None = None
     length: float = 0.0
+    # collider targets: while sewing, pull the pinned points in towards the target's vertical axis
+    # to this fraction of their starting distance (a gathered waistband or a drawstring)
+    gather: float = 1.0
 
 
 @dataclass

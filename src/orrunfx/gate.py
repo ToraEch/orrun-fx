@@ -30,6 +30,7 @@ async def run_gate(seconds: float = 10.0, device: str | None = None, usd: str | 
     server = create_server()
     t0 = time.time()
     await _call(server, "new_scene", {"preset": "fluid_tank_gate", "params": {"spacing": spacing, "device": device}})
+    await _call(server, "set_settings", {"params": {"repeatable": True}})  # the gate is a film-cache run
     if usd:
         await _call(server, "start_recording")
     frames = int(round(seconds * 24))

@@ -104,6 +104,8 @@ def validate_scene(scene, known: set | None = None) -> None:
     check_int(s.seed, "seed", 0, MAX_SEED)
     check_device(s.device)
     check_choice(s.cloth_backend, CLOTH_BACKENDS, "cloth backend")
+    if not isinstance(getattr(s, "repeatable", False), bool):
+        raise ValueError("repeatable is true or false")
     if scene.tank is not None:
         check_box(scene.tank.lo, scene.tank.hi, "tank")
     seen: set[str] = set()

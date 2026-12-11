@@ -37,8 +37,10 @@ separate process held between frames; Orrun FX advances it one frame at a time a
 | --- | --- | --- |
 | Physical material library | `orrunfx/cloth/materials.py` | Sheets (silk, cotton, denim, spandex, cryosuit shell, nylon webbing, leather, rubber) and rigids (steel, brass, aluminium, titanium, plastic, wood). SI units per unit area, so a material behaves the same at any mesh resolution. Each preset names a look for the renderer. `list_materials` over MCP. |
 | Flat sewing patterns | `orrunfx/cloth/pattern.py` | Any simple polygon outline (concave too) is meshed with a hexagonal lattice and Delaunay triangulation; every outline segment is checked to be a mesh edge. Seamed edges get matching vertex counts so seams pair one to one. |
-| Panel placement | `Panel.position / rotation / wrap_radius` | Panels are placed around the body and can be rolled around a cylinder before sewing. The **flat pattern stays the rest shape**: no wrinkles or stretch baked in from a draped mesh (the lesson from the NeDO tests). |
+| Panel placement | `Panel.position / rotation / wrap_radius / cone_apex` | Panels are placed around the body and can be rolled around a cylinder, or a cone (flared skirts, capes, A-line robes), before sewing; both rolls keep every length of the flat pattern. The **flat pattern stays the rest shape**: no wrinkles or stretch baked in from a draped mesh (the lesson from the NeDO tests). |
 | Sewing | `Seam`, `Garment.sew_time` | During the sewing phase gravity and friction are off, velocities are damped and each seam is drawn shut at a steady pace (seam rest length shrinks from the starting gap to zero), as in Marvelous Designer. Then gravity and friction come on. |
+| Shrinkage and gathering | `Garment.shrink_weft / shrink_warp`, `Attachment.gather` | A garment's rest shape shrinks across (weft) or along (warp) during sewing, as Marvelous Designer's shrinkage: a belt cut loose enough to start clear of the layers under it cinches them. A gathered pin pulls a waistband or drawstring in towards its collider while sewing. ZOZO does both while sewing; VBD starts the garment already shrunk and ignores gathering. |
+| Describe an outfit | `orrunfx/cloth/outfit.py`, `describe.py`, `dress` and `plan_outfit` commands | See below. |
 | Straps | `Strap` | A strip of sheet material between two points; `across` sets which way its width faces. |
 | Hardware | `Hardware` | Rigid pieces (box-shaped for now) with density from their material; solved in the same implicit solve as the cloth, so a heavy buckle drags its strap and the strap holds it, with no lag. |
 | Attachments | `Attachment`, `attach` command | Pin a strap end or a garment edge (or one point of it) to the world, a hardware piece, or a collider. `length` pins a patch (riveted or stitched, holds bending) instead of one row (a hinge, like a strap looped over a buckle bar). Hard or with a stiffness. |
@@ -46,6 +48,51 @@ separate process held between frames; Orrun FX advances it one frame at a time a
 | Coupling | `solvers/cloth_vbd.py` | Colliders of other solvers are mirrored as kinematic bodies that keep moving between sync points. Contact forces the cloth puts on them are averaged over the sync interval and sent back (lagged two-way), so cloth weighs on a rigid crate. A body coupled to several solvers gets the sum of their reactions. |
 | Air drag | `ClothSolver(air_drag=...)` | Per-triangle air resistance, strong against the face and weak along it. Wind fields (phase 3) plug in here. |
 | Backends | `settings.cloth_backend` | `zozo`, `vbd` and `auto` (see above). `nedo` is reserved: it reports that Newton has no `SolverNeDO` yet. |
+
+## Describe an outfit
+
+`dress("a knee-length linen tunic with long sleeves, a leather belt with a brass buckle, a pouch, a knife and a
+canteen, and a wool cloak")` builds the outfit in three steps:
+
+1. **Words to a spec.** `plan_outfit` (or `describe.parse_outfit`) turns the sentence into an outfit spec and reports
+   every word it used, assumed or ignored ("boots: not supported yet"). An agent can also write the spec itself, for
+   example from a picture it has looked at, and pass it to `dress(outfit=...)`.
+2. **Spec to sewing patterns.** Each piece is drafted from the body's measurements as real flat panels: front and back
+   with armholes and a neckline (round, V or boat), sleeves whose caps match the armholes, flare as a share of the
+   length, skirts as two flared panels, a cape as a sector of a circle, a belt as a strip. Pieces are placed around a
+   box mannequin in layers (skirt, then top, then belt, then cape), each rolled onto a cylinder or cone just clear of
+   what is under it, and seams are oriented so the nearer ends sew together.
+3. **Sewing and wearing.** The sewing phase closes the seams, the belt shrinks across to cinch the top at the waist
+   and rests on the hips, the skirt's waist is gathered onto the waist, the cape is pinned along its top, and belt
+   items hang from the belt: pouches and sheaths are tied to it, a canteen hangs on a short strap from a ring.
+
+The spec:
+
+```
+{"name": "kestrel", "resolution": 0.035, "motion": "still | sway",
+ "body": {"height": 1.75, "chest": 0.96, "waist": 0.80, "hips": 0.98, "arm_angle": 45, "position": [0, 0]},
+ "pieces": [
+   {"kind": "top", "material": "linen", "length": "waist | hip | thigh | knee | calf | ankle",
+    "sleeves": "none | short | elbow | long", "neckline": "round | v | boat", "fit": "fitted | regular | loose", "flare": null},
+   {"kind": "skirt", "length": "knee", "fit": "regular", "flare": null},
+   {"kind": "cape", "length": "knee", "flare": 0.3},
+   {"kind": "belt", "material": "leather", "buckle": "brass | null",
+    "items": [{"kind": "pouch | sheath | canteen", "material": null, "side": "auto | left | right | front | back"}]}]}
+```
+
+The mannequin is boxes (chest, waist, hips, neck, head, arms in an A-pose, legs) sized from the measurements, named
+`<name>_torso`, `<name>_waist` and so on, so the outfit can be posed or swapped for an animated character later. The
+character faces -y; its left is +x.
+
+### Outfit gate
+
+`python -m orrunfx.cloth.outfit_gate --backend zozo` dresses the sentence above through MCP calls only and checks:
+the sentence became the right garments and hardware, seams shut (under 12 mm), no cloth inside the body, fabric
+stretch p99 under 5 % (the cinched belt under 10 %), the belt cinched in by more than 20 % and resting on the hips,
+the buckle in front and the items hanging from the belt, the tunic's hem at the knee, the cloak behind and pinned, and
+(with `--motion sway`) the tunic following the body. Last CPU run (resolution 0.04 m, 1.5 s still, 2252 points):
+passes in about 150 s; seams 7.5 mm (the widest is where the sleeve cap, shoulder and armhole meet in the A-pose),
+tunic stretch p99 1.1 %, belt cut 1.41 m and worn 1.08 m, hem 0.3 cm from the knee.
 
 ## Gate
 
@@ -83,5 +130,10 @@ Last CPU runs (resolution 0.04 m):
    has full contact, including cloth on cloth.
 6. **Strap through buckle** (sliding attachments) is roadmap stage 2 and not started.
 7. Cloth is not yet written to the USD cache or drawn in the viewport (UI thread).
-8. **ZOZO limits for now:** one material per garment (the first panel's), colliders must be keyframed (no two-way
+8. **Outfits, first milestone:** tops, skirts, capes and belts with box-shaped items; one of each per outfit; no
+   trousers, hoods, collars, cuffs or open fronts yet; seams where sleeve cap, shoulder and armhole meet close to
+   about 1 cm in the A-pose (fabric elsewhere closes to a few mm); the belt's leather takes its load at the buckle
+   ties (local stretch up to about 10 %) until straps slide through buckles; images go through an agent that writes
+   the spec (no local image-to-pattern model yet).
+9. **ZOZO limits for now:** one material per garment (the first panel's), colliders must be keyframed (no two-way
    coupling with simulated rigid bodies), and one ZOZO simulation per machine at a time.

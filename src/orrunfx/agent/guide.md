@@ -98,6 +98,18 @@ attach(object="belt_tail", where="end", target="buckle")                   # the
 set_settings(params={"cloth_backend": "auto"})   # zozo (stiff leather, full contact) where installed, else vbd
 ```
 
+To dress a character, describe the outfit; check the plan first when the wording is loose:
+
+```
+plan_outfit(description="a knee-length linen tunic with long sleeves, a leather belt with a brass buckle and a pouch, and a wool cloak")
+dress(description="a knee-length linen tunic with long sleeves and a wool cloak", name="kestrel", motion="sway")
+step(frames=48)
+```
+
+`dress(outfit=...)` takes the plan's `outfit` after you edit it. `dress` reports the words it ignored ("boots: not supported yet"). From a picture, look at it and write the outfit spec
+yourself (pieces: top, skirt, cape, belt with items pouch, sheath, canteen). Calling `dress` again with the same name
+replaces the outfit, so edits are re-sewn cleanly.
+
 The cloth backend: `zozo` is the ZOZO contact solver (hero quality: real leather stiffness, cloth never passes through cloth; colliders must be keyframed `animated_box` objects). `vbd` is faster and couples two ways with rigid bodies. Garments sew themselves during `sew_time` (gravity and friction off) before they fall onto the body.
 
 ## Good practice
@@ -105,5 +117,5 @@ The cloth backend: `zozo` is the ZOZO contact solver (hero quality: real leather
 - Keep objects inside the tank and above its floor at frame 0; overlapping starts explode.
 - Prefer `lagged` coupling. `strong` is reserved for heavy bodies in deep water and is not implemented yet.
 - A box with a half size under about the particle spacing barely interacts with the fluid; make it larger or the spacing smaller.
-- Use a fixed `seed` in settings and on Randomize nodes for repeatable shots.
+- Use a fixed `seed` in settings and on Randomize nodes for repeatable shots, and `set_settings(params={"repeatable": True})` before recording a cache you need to match exactly later. Scenes run in fast mode by default, which is several times quicker on the GPU but not bit-identical run to run.
 - When something looks wrong, read `describe_graph` warnings and `graph_status` before changing numbers.

@@ -43,6 +43,7 @@ def test_repeatable(device):
     for _ in range(2):
         e = Engine()
         e.new_scene("fluid_tank_gate", spacing=0.05, device=device)
+        e.set_settings(repeatable=True)
         e.step(24)
         runs.append((e.sim.solvers["fluid"].positions(), e.sim.solvers["rigid"].body_transforms()))
     assert np.array_equal(runs[0][0], runs[1][0])

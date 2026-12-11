@@ -39,7 +39,7 @@ from ..coupling.interfaces import BoxColliders, ForceBatch
 from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Scene, Strap
 from .statics import add_static_colliders
 
-wp.set_module_options({"deterministic": wp.DeterministicMode.RUN_TO_RUN})
+from ..core import determinism  # noqa: E402  (fast or repeatable; sets this module's option)
 
 BACKENDS = ("vbd", "zozo", "nedo")
 SEW_DAMPING = 20.0  # 1/s, velocity damping while sewing, so closing seams do not fling fabric
@@ -286,7 +286,7 @@ class ClothSolver:
             particle_enable_self_contact=self.self_contact,
             particle_self_contact_radius=0.5 * min(thickness) if self.self_contact else None,
             particle_self_contact_margin=1.0 * min(thickness) if self.self_contact else None,
-            deterministic=wp.DeterministicMode.RUN_TO_RUN,
+            deterministic=determinism.mode(),
         )
         self.pipeline = newton.CollisionPipeline(self.model, include_static_kinematic_pairs=False)
         self.contacts = self.pipeline.contacts()
@@ -379,6 +379,9 @@ class ClothSolver:
 
     def _add_garment(self, b, g: Garment) -> None:
         gm = build_garment(g.panels, g.seams, g.resolution)
+        if g.shrink_weft != 1.0 or g.shrink_warp != 1.0:
+            # VBD's rest shape is fixed at build: the garment starts already shrunk (ZOZO shrinks it while sewing)
+            gm.rest = gm.rest * np.array([g.shrink_weft, g.shrink_warp])
         flat = np.zeros_like(gm.positions)
         ranges = {}
         offs = gm.panel_offset + [len(gm.rest)]
