@@ -18,10 +18,17 @@ def _add_batch(f: wp.array[wp.vec3], t: wp.array[wp.vec3], out_f: wp.array[wp.ve
     out_t[i] = out_t[i] + t[i]
 
 
-def sum_batches(batches: list[ForceBatch]) -> ForceBatch:
-    """Add reaction forces from several solvers acting on the same bodies."""
+def sum_batches(batches: list[ForceBatch], out: ForceBatch | None = None) -> ForceBatch:
+    """Add reaction forces from several solvers acting on the same bodies.
+
+    Pass ``out`` (buffers of the right size) to write into it instead of allocating.
+    """
     first = batches[0]
-    out = ForceBatch(wp.clone(first.force), wp.clone(first.torque))
+    if out is None:
+        out = ForceBatch(wp.clone(first.force), wp.clone(first.torque))
+    else:
+        wp.copy(out.force, first.force)
+        wp.copy(out.torque, first.torque)
     for b in batches[1:]:
         wp.launch(_add_batch, out.force.shape[0], [b.force, b.torque, out.force, out.torque], device=out.force.device)
     return out
@@ -48,6 +55,7 @@ class Coupler:
     def __init__(self, solvers: dict, rules: list[CouplingRule]):
         self.solvers = solvers
         self.rules = list(rules)
+        self._sums: dict[str, ForceBatch] = {}  # per-source sum buffers, reused every sync step
         for r in self.rules:
             if r.mode is CouplingMode.STRONG:
                 raise NotImplementedError("strong two-way coupling is planned for a later phase")
@@ -85,4 +93,11 @@ class Coupler:
                 if batch is not None:
                     per_source.setdefault(r.source, []).append(batch)
         for source, batches in per_source.items():
-            self.solvers[source].apply_forces(batches[0] if len(batches) == 1 else sum_batches(batches))
+            if len(batches) == 1:
+                self.solvers[source].apply_forces(batches[0])
+                continue
+            out = self._sums.get(source)
+            if out is None or out.force.shape != batches[0].force.shape:
+                first = batches[0]
+                out = self._sums[source] = ForceBatch(wp.empty_like(first.force), wp.empty_like(first.torque))
+            self.solvers[source].apply_forces(sum_batches(batches, out))
