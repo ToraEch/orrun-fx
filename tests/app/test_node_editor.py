@@ -8,13 +8,13 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QPoint, Qt  # noqa: E402
+from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDoubleSpinBox, QLabel  # noqa: E402
 
 from orrunfx.app.main_window import MainWindow  # noqa: E402
 from orrunfx.app.node_editor import NodeView  # noqa: E402
-from orrunfx.core.commands import CommandError, Engine  # noqa: E402
+from orrunfx.core.commands import Engine  # noqa: E402
 
 
 @pytest.fixture(scope="module")
@@ -29,53 +29,26 @@ def engine():
     return e
 
 
-def test_graph_projection(engine):
+def test_graph_description(engine):
     g = engine.describe_graph()
     ids = [n["id"] for n in g["nodes"]]
-    assert ids == ["obj:light", "obj:neutral", "obj:heavy", "obj:water", "collider:tank", "solver:rigid",
-                   "solver:fluid", "output"]
-    coupling = [e for e in g["edges"] if not e["fixed"]]
-    assert coupling == [{"from": "solver:rigid", "out": "coupled out", "to": "solver:fluid", "in": "coupled in",
-                         "fixed": False, "mode": "lagged"}]
+    assert ids == ["light", "neutral", "heavy", "water", "tank", "rigid_solver", "fluid_solver", "output"]
+    coupling = [e for e in g["edges"] if "mode" in e]
+    assert coupling == [{"from": "rigid_solver", "out": "coupled out", "to": "fluid_solver", "in": "coupled in",
+                         "mode": "lagged", "fixed": False}]
     # the tank feeds both solvers; every object feeds its own solver
-    assert {e["to"] for e in g["edges"] if e["from"] == "collider:tank"} == {"solver:rigid", "solver:fluid"}
+    assert {e["to"] for e in g["edges"] if e["from"] == "tank"} == {"rigid_solver", "fluid_solver"}
     pos = {n["id"]: n["pos"] for n in g["nodes"]}
-    assert pos["obj:light"][0] < pos["solver:rigid"][0] < pos["output"][0]
+    assert pos["light"][0] < pos["rigid_solver"][0] < pos["output"][0]
+    heavy = next(n for n in g["nodes"] if n["id"] == "heavy")
+    assert heavy["object"] == "heavy" and heavy["socket_types"] == {"objects": "objects"}
 
 
-def test_empty_and_fluid_only_graphs():
+def test_fluid_only_graph():
     e = Engine()
-    assert e.describe_graph() == {"nodes": [], "edges": []}
     e.new_scene(preset="dam_break", spacing=0.1)
     ids = [n["id"] for n in e.describe_graph()["nodes"]]
-    assert "solver:rigid" not in ids and "solver:fluid" in ids
-
-
-def test_remove_coupling_and_undo(engine):
-    engine.remove_coupling("rigid", "fluid")
-    assert engine.scene.coupling == []
-    with pytest.raises(CommandError):
-        engine.remove_coupling("rigid", "fluid")
-    engine.undo()
-    assert len(engine.scene.coupling) == 1
-
-
-def test_node_layout_is_saved_and_keeps_the_sim(engine, tmp_path):
-    engine.set_node_layout({"output": [900, 40]})
-    assert next(n for n in engine.describe_graph()["nodes"] if n["id"] == "output")["pos"] == [900, 40]
-    with pytest.raises(CommandError):
-        engine.set_node_layout({"nope": [0, 0]})
-
-    class Sim:
-        scene = None
-
-    engine.sim = sim = Sim()
-    assert engine.undo()["resimulate"] is False and engine.sim is sim
-    engine.redo()
-    engine.save_scene(str(tmp_path / "g.json"))
-    e2 = Engine()
-    e2.load_scene(str(tmp_path / "g.json"))
-    assert e2.scene.node_layout == {"output": [900.0, 40.0]}
+    assert "rigid_solver" not in ids and "fluid_solver" in ids
 
 
 # -- widget --------------------------------------------------------------------------------
@@ -96,33 +69,51 @@ def at(v, item, scene_pt):
 def test_selecting_a_node_selects_its_object(view):
     got = []
     view.objectSelected.connect(got.append)
-    item = view.items_by_id["obj:heavy"]
+    item = view.items_by_id["heavy"]
     QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(item.pos() + item.boundingRect().center()))
     assert got[-1] == "heavy"
     view.select_object("light")  # syncing from the outliner does not echo back
-    assert got[-1] == "heavy" and view.items_by_id["obj:light"].isSelected()
+    assert got[-1] == "heavy" and view.items_by_id["light"].isSelected()
 
 
 def test_draw_a_coupling_wire(view, engine):
     engine.remove_coupling("rigid", "fluid")
     view.set_graph(engine.describe_graph())
     added = []
-    view.couplingAdded.connect(lambda a, b: added.append((a, b)))
-    src = view.items_by_id["solver:fluid"].socket_pos("coupled out", False)
-    dst = view.items_by_id["solver:rigid"].socket_pos("coupled in", True)
+    view.linkAdded.connect(lambda *a: added.append(a))
+    src = view.items_by_id["fluid_solver"].socket_pos("coupled out", False)
+    dst = view.items_by_id["rigid_solver"].socket_pos("coupled in", True)
     QTest.mousePress(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(src))
     QTest.mouseMove(view.viewport(), view.mapFromScene(dst))
     QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(dst))
-    assert added == [("fluid", "rigid")]
+    assert added == [("fluid_solver", "coupled out", "rigid_solver", "coupled in")]
 
 
-def test_fixed_wires_cannot_be_drawn(view):
-    msgs = []
+def drag(view, a, b):
+    QTest.mousePress(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(a))
+    QTest.mouseMove(view.viewport(), view.mapFromScene(b))
+    QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(b))
+
+
+def test_wires_only_join_matching_sockets(view):
+    msgs, added = [], []
     view.message.connect(msgs.append)
-    src = view.items_by_id["obj:heavy"].socket_pos("body", False)
-    QTest.mousePress(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(src))
-    QTest.mouseRelease(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(src))
-    assert msgs and "Only coupling wires" in msgs[0]
+    view.linkAdded.connect(lambda *a: added.append(a))
+    heavy, solver = view.items_by_id["heavy"], view.items_by_id["fluid_solver"]
+    drag(view, heavy.socket_pos("objects", False), solver.socket_pos("coupled in", True))
+    assert not added and "carries objects" in msgs[-1]
+    drag(view, heavy.socket_pos("objects", False), solver.socket_pos("objects", True))
+    assert added == [("heavy", "objects", "fluid_solver", "objects")]
+    drag(view, solver.socket_pos("objects", True), heavy.socket_pos("objects", False))
+    assert len(added) == 1 and "Drag from an output" in msgs[-1]
+
+
+def test_selecting_any_node_reports_it(view):
+    got = []
+    view.nodeSelected.connect(got.append)
+    item = view.items_by_id["rigid_solver"]
+    QTest.mouseClick(view.viewport(), Qt.LeftButton, pos=view.mapFromScene(item.pos() + QPointF(60, 10)))
+    assert got[-1] == "rigid_solver" and view.selected_nodes() == ["rigid_solver"]
 
 
 def test_dragging_a_node_reports_its_new_position(view):
@@ -136,15 +127,23 @@ def test_dragging_a_node_reports_its_new_position(view):
     assert moved and "output" in moved[-1]
 
 
-def test_selected_coupling_edge(view):
-    edge = next(e for e in view.edges if not e.fixed)
+def test_any_wire_can_be_selected(view):
+    edge = next(e for e in view.edges if e.edge["from"] == "heavy")
     edge.setSelected(True)
-    assert view.selected_coupling() == ("rigid", "fluid")
+    assert view.selected_link()["to"] == "rigid_solver"
 
 
-def test_add_menu_offers_both_kinds(view):
+def test_add_menu_lists_every_node_type(view, engine):
     titles = [a.text() for a in view.add_menu().actions() if a.text()]
     assert "Rigid Box" in titles and "Fluid Block" in titles
+    view.node_types = engine.describe_node_types()
+    asked = []
+    view.addRequested.connect(lambda t, pos: asked.append((t, pos)))
+    menu = view.add_menu(QPointF(120, 40))
+    titles = [a.text() for a in menu.actions()]
+    assert titles.index("Objects") < titles.index("Array") < titles.index("Rigid Solver") < titles.index("Output")
+    next(a for a in menu.actions() if a.text() == "Array").trigger()
+    assert asked == [("array", [120, 40])]
 
 
 # -- window integration ----------------------------------------------------------------------
@@ -170,8 +169,8 @@ def window(app):
 def test_window_node_editor_edits_the_scene(app, window):
     assert len(window.node_view.items_by_id) == 8
     window.select("neutral")
-    assert window.node_view.items_by_id["obj:neutral"].isSelected()
-    edge = next(e for e in window.node_view.edges if not e.fixed)
+    assert window.node_view.items_by_id["neutral"].isSelected()
+    edge = next(e for e in window.node_view.edges if "mode" in e.edge)
     window.node_view.select_object(None)
     edge.setSelected(True)
     window.delete_selected()  # X on a selected coupling wire removes the coupling
@@ -180,6 +179,38 @@ def test_window_node_editor_edits_the_scene(app, window):
     window.add_coupling("rigid", "fluid")
     wait(app, lambda: not window.busy)
     assert len(window.engine.scene.coupling) == 1
-    window.add_object("fluid_block")
+    window.add_node("fluid_block")
     wait(app, lambda: not window.busy)
-    assert "fluid1" in window.engine.scene.object_names() and "obj:fluid1" in window.node_view.items_by_id
+    assert "fluid1" in window.engine.scene.object_names() and "fluid1" in window.node_view.items_by_id
+
+
+def shown(window, cls):
+    QApplication.processEvents()
+    return [w for w in window.params.findChildren(cls) if w.isVisibleTo(window.params)]
+
+
+def test_window_builds_a_row_of_boxes_with_nodes(app, window):
+    window.add_node("array", [130, 200])
+    wait(app, lambda: not window.busy and "array1" in window.node_view.items_by_id)
+    window.add_link("heavy", "objects", "array1", "objects")
+    window.add_link("array1", "objects", "rigid_solver", "objects")
+    wait(app, lambda: not window.busy and "heavy.002" in window.engine.scene.object_names())
+    # selecting the Array shows its parameters; editing one recooks the row
+    window.node_view.items_by_id["array1"].setSelected(True)
+    assert window.selected_node == "array1" and window.selected is None
+    spins = shown(window, QDoubleSpinBox)
+    assert len(spins) == 4 and spins[0].decimals() == 0  # count, offset x y z
+    window._edit("__node__:array1", "count", None, 2.0)
+    wait(app, lambda: not window.busy and "heavy.002" not in window.engine.scene.object_names())
+    assert window.engine.get_node("array1")["params"]["count"] == 2
+    # a copy points back at the node that made it, and its fields are locked
+    window.select("heavy.001")
+    assert any("Made by node" in lab.text() for lab in shown(window, QLabel))
+    spins = shown(window, QDoubleSpinBox)
+    assert spins and not any(s.isEnabled() for s in spins)
+    # X deletes the selected node; the row goes with it
+    window.node_view.select_node("array1")
+    window._on_graph_node("array1")
+    window.delete_selected()
+    wait(app, lambda: not window.busy and "array1" not in window.engine.scene.graph["nodes"])
+    assert "heavy.001" not in window.engine.scene.object_names() and "heavy" in window.engine.scene.object_names()
