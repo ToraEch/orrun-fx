@@ -22,6 +22,8 @@ import pytest
 from orrunfx_testing import cuda_device
 from orrunfx.core.commands import Engine
 
+pytestmark = pytest.mark.serial  # timing checks: they need the machine to themselves
+
 PRESETS = ["fluid_tank_gate", "dam_break", "heavy_splash"]
 
 

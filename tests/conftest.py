@@ -53,3 +53,7 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason="heavy test: run with --nightly"))
         if "gpu" in item.keywords and not gpu:
             item.add_marker(pytest.mark.skip(reason="CUDA test: run with --gpu"))
+        if "zozo" in item.keywords:
+            # ZOZO runs one simulation per machine at a time: under pytest-xdist (-n auto --dist loadgroup)
+            # all ZOZO tests go to the same worker, so they never run side by side
+            item.add_marker(pytest.mark.xdist_group("zozo"))

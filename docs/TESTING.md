@@ -22,6 +22,14 @@ Every PR runs three short sessions plus targeted bursts (rapid undo/redo, 60 nod
 
 Bugs it found when it was added: a property field for an object that a queued undo had removed, a stale selection after a node edit, fast repeated adds picking the same name, the viewport drawing a scene the worker was changing, and `create_object` changing the graph and then reporting failure when the solver was cut off from the Output.
 
+## Running fast
+
+CI runs the suite in parallel with pytest-xdist, one worker per core. Tests marked `serial` measure time or
+speed (soak, huge scenes, "the UI never blocks"), so they run alone afterwards where nothing else slows them.
+ZOZO tests share one worker, because ZOZO runs one simulation per machine at a time. Coverage is measured on
+one CI job only (it slows a run by about a fifth), and compiled Warp kernels are cached between CI runs.
+No test is skipped to save time.
+
 ## Extreme tests
 
 "A buggy tool is a bad tool." Besides the unit, UI and gate tests, Orrun FX has
@@ -42,7 +50,9 @@ eight kinds of extreme tests. The fast versions run on every pull request
 ### Running them
 
 ```bash
-pytest                          # everything fast (what CI runs)
+pytest                          # everything fast, one process
+pytest -n auto --dist loadgroup -m "not serial" && pytest -m serial
+                                # the same, in parallel (what CI runs; about 2.5x faster on 4 cores)
 pytest --nightly                # add the heavy tests
 pytest --gpu                    # add CUDA tests (CPU vs GPU, GPU limits, GPU viewport)
 ORRUNFX_FUZZ_SCALE=100 pytest tests/fuzz tests/property   # fuzz harder

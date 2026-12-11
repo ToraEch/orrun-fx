@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov", "usd-core", "jsonschema", "hypothesis>=6.100", "psutil"]
+dev = ["pytest", "pytest-cov", "usd-core", "jsonschema", "hypothesis>=6.100", "psutil", "pytest-xdist>=3.6"]
 cloud = ["boto3"]
 # what the ZOZO contact solver's Python frontend imports (the solver itself: see docs/CLOTH.md)
 # (its mesh helpers want tetgen / triangle too; Orrun FX builds its own meshes, so they are left out)
@@ -47,5 +47,6 @@ markers = [
   "slow: runs a simulation for several seconds (deselect with -m 'not slow')",
   "nightly: heavy test (soak, huge scene, long fuzz, AI agent); runs with --nightly",
   "gpu: needs CUDA; runs with --gpu",
+  "serial: measures time or speed; CI runs these alone, after the parallel run",
   "zozo: needs the ZOZO contact solver (ORRUNFX_ZOZO_ROOT); skipped when it is not installed",
 ]

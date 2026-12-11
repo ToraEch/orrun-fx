@@ -50,4 +50,4 @@ jobs:
           [ -z "$seeds" ] && seeds=$(seq -s, $base $((base + 29)))
           echo "seeds: $seeds"
           ORRUNFX_STRESS_SEEDS="$seeds" ORRUNFX_STRESS_STEPS="${{ github.event.inputs.steps || '300' }}" \
-            python -m pytest -q tests/stress
+            python -m pytest -q -n auto --dist loadgroup tests/stress

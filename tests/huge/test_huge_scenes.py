@@ -19,6 +19,8 @@ from orrunfx.core.commands import Engine
 from orrunfx.core.validate import MAX_PARTICLES
 from orrunfx.scene.scene import RigidBox, Scene
 
+pytestmark = pytest.mark.serial  # timing checks: they need the machine to themselves
+
 
 def _grid_scene(n: int) -> Scene:
     s = Scene()
