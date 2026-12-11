@@ -123,6 +123,11 @@ class NewtonRigidSolver:
         if self.model.body_count:
             wp.launch(_limit_spin, self.model.body_count, [self.state_0.body_qd, MAX_SPIN], device=self.device)
 
+    def graph_safe(self) -> bool:
+        """A captured frame replays on fixed buffers, so it must end with state_0 where it began:
+        an even number of steps (each step swaps the two states)."""
+        return self.substeps % 2 == 0
+
     def stats(self) -> dict:
         q = self.state_0.body_q.numpy()
         return {

@@ -87,7 +87,10 @@ class Simulation:
         rules = [CouplingRule.from_dict(r) for r in scene.coupling if r["source"] in solvers and r["target"] in solvers]
         self.solvers = solvers
         self.coupler = Coupler(solvers, rules)
-        self.scheduler = Scheduler(solvers, self.coupler, scene.settings.fps, sync_steps)
+        # Frame graphs replay a recorded frame in one launch. Repeatable CUDA runs read counts back to the
+        # host after every atomic launch, which a graph cannot hold, so those step directly.
+        graphs = not (self.device.startswith("cuda") and scene.settings.repeatable)
+        self.scheduler = Scheduler(solvers, self.coupler, scene.settings.fps, sync_steps, graphs=graphs)
 
     @property
     def frame(self) -> int:
@@ -121,7 +124,7 @@ class Simulation:
         return out
 
     def stats(self) -> dict:
-        out = {"frame": self.frame, "time": self.time, "device": self.device}
+        out = {"frame": self.frame, "time": self.time, "device": self.device, "frame_graph": self.scheduler.graphs}
         for name, s in self.solvers.items():
             out[name] = s.stats()
         return out

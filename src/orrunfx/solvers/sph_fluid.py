@@ -261,6 +261,7 @@ class SPHFluidSolver:
         self._reactions: dict[str, tuple[wp.array, wp.array, int]] = {}
         self._hits: dict[str, wp.array] = {}
         self._inf_mass: dict[str, wp.array] = {}
+        self._out: dict[str, ForceBatch] = {}
 
     def build(self, scene: Scene, device: str) -> None:
         self.device = device
@@ -394,6 +395,10 @@ class SPHFluidSolver:
             )
             self._reactions[src] = (f, t, k + 1)
 
+    def graph_safe(self) -> bool:
+        """A frame of this solver can be captured and replayed: no host reads, fixed buffers."""
+        return True
+
     def stats(self) -> dict:
         if self.n == 0:  # a block that seeds no particles (e.g. it sits entirely outside the tank)
             return {"particles": 0, "mean_density": 0.0, "surface_height": 0.0}
@@ -426,13 +431,18 @@ class SPHFluidSolver:
         f, t, k = self._reactions[source]
         if k == 0:
             return None
-        # average over the substeps since the last pull, hand out copies, restart accumulation
+        # average over the substeps since the last pull, hand out copies, restart accumulation.
+        # The copies go into buffers kept per source, so a captured frame allocates nothing.
+        if source not in self._out:
+            self._out[source] = ForceBatch(wp.empty_like(f), wp.empty_like(t), wp.zeros(len(f), dtype=float, device=self.device))
+        out = self._out[source]
         wp.launch(k_scale, len(f), [f, t, 1.0 / k], device=self.device)
+        wp.copy(out.force, f)
+        wp.copy(out.torque, t)
         cols, hits = self._colliders[source], self._hits[source]
-        added = wp.zeros(len(f), dtype=float, device=self.device)
+        out.added_mass.zero_()  # bodies this fluid does not touch get no added mass
         wp.launch(k_added_mass, cols.count, [hits, float(k), cols.half_extents, cols.body, self.radius, self.spacing,
-                                             self.rho0, added], device=self.device)
-        out = ForceBatch(wp.clone(f), wp.clone(t), added)
+                                             self.rho0, out.added_mass], device=self.device)
         f.zero_()
         t.zero_()
         hits.zero_()
