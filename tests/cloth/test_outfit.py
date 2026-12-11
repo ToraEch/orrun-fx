@@ -9,8 +9,8 @@ import numpy as np
 import pytest
 
 from orrunfx.cloth.describe import parse_outfit
-from orrunfx.cloth.outfit import Outfit, OutfitError, build, clearance, dress, frame, Body
-from orrunfx.cloth.pattern import build_garment, euler_from_matrix, euler_matrix, mesh_panel, place
+from orrunfx.cloth.outfit import Body, Outfit, OutfitError, Piece, build, clearance, dress, frame, outfit_schema
+from orrunfx.cloth.pattern import GAP_AT_SEAM, build_garment, euler_from_matrix, euler_matrix, mesh_panel, place, ring_points
 from orrunfx.core.commands import CommandError, Engine
 from orrunfx.scene.scene import Scene
 
@@ -60,6 +60,35 @@ def test_cone_wrap_puts_the_hem_on_a_wider_circle():
     assert ang[2] == pytest.approx(ang[3])
     with pytest.raises(ValueError):
         place(pts, (0, 0, 0), (0, 0, 0), 0.3, 0.2)  # a radius beyond the apex distance
+
+
+def test_ring_lays_a_row_along_it_by_arc_length():
+    ring = (0.1, 0.0, 0.08, 0.09, 180.0, 360.0)
+    u = np.linspace(0.0, 0.2, 41)
+    xy = ring_points(u, 0.0, 0.2, ring)
+    # the ends stop just short of the ring's sides, where the seams are
+    assert xy[0, 0] == pytest.approx(0.02, abs=GAP_AT_SEAM + 1e-3) and abs(xy[0, 1]) < 0.01
+    assert xy[-1, 0] == pytest.approx(0.18, abs=GAP_AT_SEAM + 1e-3)
+    assert np.all(xy[1:-1, 1] < 0)  # 180 to 360 degrees goes round the front (-y)
+    steps = np.linalg.norm(np.diff(xy, axis=0), axis=1)
+    assert steps.std() < 0.1 * steps.mean()  # evenly spaced: laid by length, not by angle
+
+
+def test_a_longer_row_takes_a_deeper_ring_with_the_sides_in_place():
+    ring = (0.0, 0.0, 0.1, 0.1, 0.0, 180.0)
+    short = ring_points(np.linspace(0, 0.3, 31), 0.0, 0.3, ring)
+    long = ring_points(np.linspace(0, 0.6, 31), 0.0, 0.6, ring)
+    assert long[:, 1].max() > 1.5 * short[:, 1].max()
+    assert np.allclose(long[[0, -1], 0], short[[0, -1], 0], atol=0.01)
+    arc = np.linalg.norm(np.diff(long, axis=0), axis=1).sum()
+    assert arc == pytest.approx(0.6 - 2 * GAP_AT_SEAM, rel=0.02)  # not stretched
+
+
+def test_a_lead_lays_the_start_of_a_row_in_towards_the_centre():
+    ring = (0.0, 0.0, 0.2, 0.12, 270.0, 360.0, 0.95, 0.0)
+    xy = ring_points(np.linspace(0, 0.4, 41), 0.0, 0.4, ring)
+    assert abs(xy[0, 0]) < 0.01 and xy[0, 1] > -0.03  # starts near the middle
+    assert xy[5, 0] == pytest.approx(0.0, abs=0.01) and xy[5, 1] < xy[0, 1]  # runs straight out to the front
 
 
 # -- mannequin and spec -------------------------------------------------------------------------
@@ -171,11 +200,18 @@ def test_belt_without_buckle_is_sewn_closed():
     assert len(s.garments[0].seams) == 1
 
 
-def test_skirt_waist_is_gathered_onto_the_waist():
+def test_skirt_waist_is_drawn_onto_the_waist():
     s = Scene()
     dress(s, Outfit.from_dict({"pieces": [{"kind": "skirt"}]}))
     pins = [a for a in s.attachments if a.object.endswith("skirt")]
-    assert pins and all(a.target == "character_waist" and 0.5 < a.gather < 1.0 for a in pins)
+    assert pins and all(a.target == "character_waist" and a.slide_to is not None for a in pins)
+    f = frame(Body())
+    xy = np.array([a.slide_to[:2] for a in pins])
+    # every target sits just outside the waist box, and together they go all the way round
+    outside = np.maximum(np.abs(xy[:, 0]) - f.waist[0], np.abs(xy[:, 1]) - f.waist[1])
+    assert np.all((outside > 0.005) & (outside < 0.02))
+    ang = np.degrees(np.arctan2(xy[:, 0], -xy[:, 1]))
+    assert ang.min() < -80 and ang.max() > 80
 
 
 def test_items_go_to_distinct_places_and_sides():
@@ -215,6 +251,130 @@ def test_sway_motion_moves_every_body_part_together():
     assert np.linalg.norm(d0) == pytest.approx(np.linalg.norm(d1), abs=1e-9)  # rigid: distances kept
 
 
+# -- trousers, hoods, collars --------------------------------------------------------------------
+def _start(spec):
+    s = Scene()
+    dress(s, Outfit.from_dict(spec))
+    return s
+
+
+def _seam_gaps(g):
+    gm = build_garment(g.panels, g.seams, g.resolution)
+    d = np.linalg.norm(gm.positions[gm.seam_pairs[:, 0]] - gm.positions[gm.seam_pairs[:, 1]], axis=1)
+    return gm, {f"{s.a}:{s.a_edge}-{s.b}:{s.b_edge}": float(d[gm.seam_of_pair == i].max()) for i, s in enumerate(g.seams)}
+
+
+def _inside(s, x, margin=0.0):
+    hits = {}
+    for b in s.animated_boxes:
+        k = b.keys[0]
+        m = euler_matrix(k.rotation)
+        local = (x - np.asarray(k.position)) @ m
+        n = int(np.all(np.abs(local) < np.asarray(b.half_extents) + margin, axis=1).sum())
+        if n:
+            hits[b.name] = n
+    return hits
+
+
+@pytest.mark.parametrize("length", ["thigh", "knee", "ankle"])
+def test_trousers_start_sewn_around_each_leg_and_clear_of_the_body(length):
+    s = _start({"resolution": 0.04, "pieces": [{"kind": "pants", "length": length}]})
+    g = s.garments[0]
+    assert sorted(p.name for p in g.panels) == ["back_l", "back_r", "front_l", "front_r"]
+    gm, gaps = _seam_gaps(g)
+    # every seam starts (almost) closed: the inseams between the legs, the crotch under the body
+    assert max(gaps.values()) < 0.025, gaps
+    assert not _inside(s, gm.positions)
+    f = frame(Body())
+    legs = gm.positions[gm.positions[:, 2] < f.z_crotch - 0.06]
+    left = np.array([g.panels[i].name.endswith("_l") for i in gm.vertex_panel])[gm.positions[:, 2] < f.z_crotch - 0.06]
+    assert np.all(legs[left, 0] > 0) and np.all(legs[~left, 0] < 0)  # each leg in its own tube
+    hem = gm.positions[:, 2].min()
+    assert hem == pytest.approx(f.hem_z(length), abs=0.02)
+
+
+def test_trousers_rise_sets_the_waistband_height():
+    tops = {}
+    for rise in ("low", "mid", "high"):
+        g = _start({"resolution": 0.05, "pieces": [{"kind": "pants", "length": "knee", "rise": rise}]}).garments[0]
+        tops[rise] = build_garment(g.panels, g.seams, g.resolution).positions[:, 2].max()
+    assert tops["low"] < tops["mid"] < tops["high"]
+
+
+def test_trousers_rest_shape_is_the_flat_pattern_not_the_start_pose():
+    # trousers start laid around the legs, which is not how the cloth was cut: the cloth adapters take
+    # the flat pattern as the rest shape, so rings only tell where the cloth starts
+    s = _start({"resolution": 0.05, "pieces": [{"kind": "pants"}]})
+    assert all(p.rings for p in s.garments[0].panels)
+
+
+def test_hood_and_collar_edges_match_the_neckline():
+    for extra in ({"hood": True}, {"collar": "stand"}):
+        g = _start({"resolution": 0.04, "pieces": [{"kind": "top", **extra}]}).garments[0]
+        panels = {p.name: np.array(p.outline, float) for p in g.panels}
+        new = [s for s in g.seams if s.a.startswith(("hood", "collar"))]
+        assert new
+        for sm in new:
+            a, b = panels[sm.a], panels[sm.b]
+            la = np.linalg.norm(a[(sm.a_edge + 1) % len(a)] - a[sm.a_edge])
+            lb = np.linalg.norm(b[(sm.b_edge + 1) % len(b)] - b[sm.b_edge])
+            assert la == pytest.approx(lb, abs=0.005), sm  # cut to the same length: nothing is eased in
+
+
+def test_hood_and_collar_start_clear_and_the_hood_reaches_over_the_head():
+    s = _start({"resolution": 0.04, "pieces": [{"kind": "top", "hood": True}]})
+    g = s.garments[0]
+    gm, _ = _seam_gaps(g)
+    assert not _inside(s, gm.positions)
+    head = next(b for b in s.animated_boxes if b.name.endswith("head"))
+    assert gm.positions[:, 2].max() > head.keys[0].position[2] + head.half_extents[2]  # tall enough for the crown
+
+
+@pytest.mark.parametrize(
+    "piece,msg",
+    [
+        ({"kind": "top", "hood": True, "collar": "stand"}, "hood and a collar"),
+        ({"kind": "cape", "hood": True}, "hoods and collars go on tops"),
+        ({"kind": "pants", "length": "hip"}, "trousers: length"),
+        ({"kind": "pants", "rise": "empire"}, "rise must be"),
+        ({"kind": "top", "sleeve_fit": "puffy"}, "sleeve_fit must be"),
+    ],
+)
+def test_new_fields_are_checked(piece, msg):
+    with pytest.raises(OutfitError, match=msg):
+        Outfit.from_dict({"pieces": [piece]})
+
+
+def test_defaults_per_kind():
+    assert Piece("pants").length == "ankle" and Piece("pants").rise == "mid"
+    assert Piece("skirt").rise == "low" and Piece("top").length == "hip"
+
+
+def test_schema_covers_every_field_and_accepts_what_from_dict_accepts():
+    jsonschema = pytest.importorskip("jsonschema")
+    sch = outfit_schema()
+    piece_props = sch["properties"]["pieces"]["items"]["properties"]
+    from dataclasses import fields
+
+    assert {f.name for f in fields(Piece)} == set(piece_props)
+    assert {f.name for f in fields(Body)} == set(sch["properties"]["body"]["properties"])
+    spec = {
+        "name": "kestrel", "resolution": 0.04, "motion": "sway",
+        "pieces": [
+            {"kind": "top", "hood": True, "sleeve_fit": "loose", "length": "thigh"},
+            {"kind": "pants", "length": "ankle", "rise": "high", "fit": "fitted", "material": "denim"},
+            {"kind": "belt", "items": [{"kind": "pouch", "side": "left"}]},
+        ],
+    }  # fmt: skip
+    jsonschema.validate(spec, sch)
+    Outfit.from_dict(spec)
+    import json
+
+    jsonschema.validate(json.loads(json.dumps(Outfit.from_dict(spec).to_dict())), sch)  # what we write back is valid too
+    with pytest.raises(jsonschema.ValidationError):
+        jsonschema.validate({"pieces": [{"kind": "hat"}]}, sch)
+
+
 # -- plain English ------------------------------------------------------------------------------
 def test_parse_a_full_sentence():
     o, r = parse_outfit("a knee-length linen tunic with long sleeves, a leather belt with a brass buckle, "
@@ -238,6 +398,11 @@ def test_parse_a_full_sentence():
         ("a silk sash", lambda o: o.pieces[0].kind == "belt" and o.pieces[0].buckle is None),
         ("a tunic and a canteen on the left", lambda o: o.pieces[1].items[0].side == "left"),
         ("a robe with a boat neck", lambda o: o.pieces[0].neckline == "boat" and o.pieces[0].length == "ankle"),
+        ("a hooded cotton shirt and high-waisted denim trousers", lambda o: o.pieces[0].hood and (o.pieces[1].kind, o.pieces[1].rise, o.pieces[1].material) == ("pants", "high", "denim")),
+        ("a linen tunic with a mandarin collar and loose sleeves", lambda o: o.pieces[0].collar == "stand" and o.pieces[0].sleeve_fit == "loose"),
+        ("a hoodie and shorts", lambda o: o.pieces[0].hood and o.pieces[1].length == "thigh"),
+        ("knee-length wool breeches", lambda o: (o.pieces[0].kind, o.pieces[0].length, o.pieces[0].material) == ("pants", "knee", "wool")),
+        ("long trousers", lambda o: o.pieces[0].length == "ankle"),
     ],
 )
 def test_parse_variants(text, check):
@@ -300,7 +465,7 @@ def test_scene_with_an_outfit_saves_and_loads(tmp_path):
     e.scene.save(path)
     back = Scene.load(path)
     assert back.to_dict() == e.scene.to_dict()
-    assert any(a.gather != 1.0 for a in back.attachments)
+    assert any(a.slide_to is not None for a in back.attachments)
     assert any(p.cone_apex for g in back.garments for p in g.panels)
 
 
@@ -315,3 +480,10 @@ def test_vbd_builds_an_outfit():
     sim.step(1)
     assert np.isfinite(sim.solvers["cloth"].positions()).all()
     assert math.isfinite(sim.stats()["cloth"]["objects"]["character_top"]["max_stretch"])
+
+
+def test_plan_outfit_returns_the_schema_to_fill():
+    plan = Engine().plan_outfit("a hoodie and jeans")
+    assert plan["schema"]["properties"]["pieces"]["items"]["properties"]["hood"]["type"] == "boolean"
+    kinds = {p["kind"]: p for p in plan["outfit"]["pieces"]}
+    assert kinds["top"]["hood"] and kinds["pants"]["material"] == "denim"

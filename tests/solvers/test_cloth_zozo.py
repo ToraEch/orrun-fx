@@ -218,3 +218,10 @@ def test_find_root_locates_the_frontend(tmp_path):
     (tmp_path / "empty").mkdir()
     with pytest.raises(RuntimeError):
         Z.find_root(str(tmp_path / "empty"))
+
+
+def test_stitches_get_stronger_with_stiffer_cloth():
+    k = {name: Z.stitch_stiffness(mats.sheet(name)) for name in ("cotton", "silk", "denim", "canvas", "leather")}
+    assert k["cotton"] == k["silk"] == 1.0  # soft fabrics keep ZOZO's default
+    assert 1.0 < k["denim"] < k["canvas"] <= 10.0
+    assert k["leather"] == 10.0

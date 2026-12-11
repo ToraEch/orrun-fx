@@ -21,7 +21,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Darts | Shaping by taking in a wedge | **Add**: dart tool (cut wedge plus auto seam) | 2 |
 | Symmetric patterns and unfold | Edit one side, mirror the other | **Add**: linked symmetric panels | 2 |
 | Pattern trace and flatten | Draw on the 3D garment or avatar, get a flat pattern | **Covered** ("scan and photo to garment" is phase 4). **Add**: flatten a selected 3D area into a pattern (LSCM / ARAP flattening) | 3 |
-| Pattern Drafter, Pattern Archive (2025.1, 2026.0) | Parametric pattern blocks from measurements; library of patterns | **Built** in part: measurement-driven blocks for tops (shirt to robe, sleeves, necklines), skirts, capes and belts (`cloth/outfit.py`). **Add**: trousers, jackets with open fronts, hoods and collars, as nodes | 2 |
+| Pattern Drafter, Pattern Archive (2025.1, 2026.0) | Parametric pattern blocks from measurements; library of patterns | **Built** in part: measurement-driven blocks for tops (shirt to robe, sleeves and sleeve fit, necklines, stand collar, two-piece hood), skirts and trousers (rise, length, crotch extension), capes and belts (`cloth/outfit.py`). **Add**: jackets with open fronts, cuffs, pockets, pleats, shirt collars, as nodes | 2 |
 | Offset internal lines, seam allowance | Parallel lines inside or outside a panel | **Add** with internal lines | 2 |
 | Grading and sizes | One pattern, many sizes | **Add**: grade rules as parameters on pattern nodes | 4 |
 | Preserve 3D shape when scaling in 2D (2026.0) | Resize a pattern and keep the draped look | **Better**: pattern parameters are live inputs, so changing one re-sews from the previous drape (checkpoints) instead of restarting | 2 to 3 |
@@ -41,7 +41,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 
 | MD feature | What it does | Orrun FX | Phase |
 | --- | --- | --- | --- |
-| Arrangement points and bounding volumes | Snap panels around the body before sewing | **Built** in part: `Panel.position / rotation / wrap_radius / cone_apex` roll panels onto cylinders or cones around the body, and outfits place every piece in layers, clear of the one under it. **Add**: arrangement slots attached to the avatar's bones (front torso, back, sleeves, legs) | 2 |
+| Arrangement points and bounding volumes | Snap panels around the body before sewing | **Built** in part: `Panel.position / rotation / wrap_radius / cone_apex` roll panels onto cylinders or cones around the body, `Panel.rings` lays a panel's rows around the body's parts (trouser legs around each leg, the crotch under the body), and outfits place every piece in layers, clear of the one under it. **Better than MD**: a panel can start laid around several body parts at once, with the solver given the flat pattern as its rest shape. **Add**: arrangement slots attached to the avatar's bones | 2 |
 | Sewing simulation | Seams pull panels together | **Built**: sewing phase with gravity and friction off, damping and steady seam closing. **Better**: deterministic, frame-accurate, scriptable | 2 |
 | Layers (inner / outer garment) | Layered clothing without fighting | **Add**: layer order per garment, with contact offset between layers | 2 |
 | Freeze, deactivate, solidify, strengthen | Lock parts in place, or stiffen them while setting up | **Add**: per-part simulation state (frozen, inactive, stiffened), keyframable | 2 |
@@ -75,7 +75,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Lacing tool (2026.0) | Laces through eyelets | **Covered**: rods through eyelets use the sliding attachments in the roadmap (straps through buckles, stage 2) | 2 |
 | Pattern to trim, register accessories (2025.2, 2026.0) | Turn a piece into a rigid accessory | **Built** in part: `Hardware`. **Add**: mesh import (FBX, OBJ, USD, glTF) with convex decomposition | 2 |
 | GPU trim simulation (2026.0) | Fast rigid trims | **Better**: hardware is solved together with the cloth on GPU and couples to every other solver | 2 |
-| Straps through buckles, latches | (MD has no equivalent) | **Better**: staged plan in the roadmap: pin (built), slide, switchable latches, on-camera adjustment | 2+ |
+| Straps through buckles, latches | (MD has no equivalent) | **Better**: staged plan in the roadmap: pin (built), slide (built: buckle frames, straps threaded through a path, a pulled tail cinches a loop), switchable latches, on-camera adjustment | 2+ |
 
 ## 6. Avatars and characters
 
@@ -96,7 +96,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Animation recording and caching | Sim over a shot | **Built**: frame stepping, USD caches (cloth export to add). **Covered**: checkpoints, wedging | 2 |
 | Sculpt and steam / press tools (2025.0, 2026.0) | Hand-shape the drape, iron creases | **Add**: viewport cloth brushes (grab, smooth, press), which write rest-angle changes for creases | 3 |
 | 3D pen, 3D pencil (2025.1, 2026.0) | Draw lines on the garment | **Add** with viewport tools | 3 |
-| Stiff materials (leather, webbing) | (MD struggles; Blender won Tora's strap tests) | **Better**, built: the ZOZO backend holds leather at its real bending stiffness (matches the elastica at 1x to 100x); next, straps that slide through buckles | 2 |
+| Stiff materials (leather, webbing) | (MD struggles; Blender won Tora's strap tests) | **Better**, built: the ZOZO backend holds leather at its real bending stiffness (matches the elastica at 1x to 100x); and straps slide through buckle frames | 2 |
 | Collision robustness | MD can let layers pass through under fast motion | **Built**: the ZOZO contact solver (st-tech `ppf-contact-solver`, Apache 2.0, CUDA) is a core cloth backend (`cloth_backend="zozo"`, the default where installed): intersection-free contact for hero garments, layers and stiff straps. VBD stays the fast interactive backend | 2 |
 
 ## 8. Output
@@ -118,22 +118,22 @@ MD has no way to turn words or a picture into a garment. We add one, approved by
 
 | Feature | What it does | Orrun FX | Phase |
 | --- | --- | --- | --- |
-| Text to outfit | "Kestrel's worn leather jacket with a high collar" becomes flat sewing patterns, seams and a fabric choice | **Built** (first milestone): `dress` / `plan_outfit` turn a sentence into an outfit spec and the spec into measurement-driven sewing patterns (in the spirit of GarmentCode), sewn in layers onto a box mannequin, checked by the outfit gate. Reports what it could not use. **Add**: trousers, jackets, hoods, collars | 2 |
+| Text to outfit | "Kestrel's worn leather jacket with a high collar" becomes flat sewing patterns, seams and a fabric choice | **Built** (first milestone): `dress` / `plan_outfit` turn a sentence into an outfit spec and the spec into measurement-driven sewing patterns (in the spirit of GarmentCode), sewn in layers onto a box mannequin, checked by the outfit gate. Reports what it could not use. Trousers, hoods and stand collars are in; `plan_outfit` returns the spec's JSON Schema (rise, sleeve fit, collar, hood among its fields), the parametric-spec approach that leads the 2026 text-and-image-to-pattern results (a vision-language model fills a spec, a program drafts the patterns). **Add**: jackets with open fronts, hood on a cape | 2 |
 | Image to outfit | A concept painting or photo becomes patterns | **Built** through agents: an agent that can see (Claude) writes the outfit spec from the picture. **Add**: image-to-pattern models such as ChatGarment (Apache 2.0 code; model weights' licence to check) and AIpparel (licence to check), run locally on the 4090 | 2 |
-| Edit by conversation | "Make the sleeves longer, add a hood" | **Built** in part: `plan_outfit` returns the spec, the agent edits it and calls `dress` again, which replaces the outfit with a clean re-sew. **Add**: hoods | 2 |
+| Edit by conversation | "Make the sleeves longer, add a hood" | **Built**: `plan_outfit` returns the spec, the agent edits it (hood, collar, rise, sleeve fit, lengths) and calls `dress` again, which replaces the outfit with a clean re-sew | 2 |
 | Accessories and tools | Belts, buckles, holsters, pouches, a spell focus | **Built** in part: belts with buckles, and pouches, sheaths (knife, tool) and canteens hung from the belt with real masses. **Add**: more items and imported models. The description also names accessories; each comes from the hardware library or an imported model and is placed with the strap, hardware and attachment system (`attach`), with real masses from the material library | 2 |
 | Outfit presets per character | Save a character's whole outfit | **Add**: outfit files (patterns, fabrics, accessories, attachments) that load onto any body | 2 |
 
 ## Top gaps to build next (in order)
 
-1. Straps that slide through buckles and loops, on the ZOZO backend (stiff leather itself is done), plus per-panel materials in ZOZO.
+1. Per-panel materials in ZOZO, and outfit belts threaded through their buckle frames (straps already slide through buckles on ZOZO).
 2. Mesh colliders and animated characters (FBX / USD / Alembic), plus mesh hardware import.
 3. Anisotropic fabric (weft, warp, shear, bias) with grain direction, plus buckling for fine wrinkles.
 4. Curved outlines, internal lines (folds, darts, pleats), seam types and welding.
 5. Garment layers, tacks, freeze and stiffen, plus keyframable cloth properties (shrinkage, pressure, pins).
 6. Cloth in the USD cache and viewport, strain and stress maps, and the 2D pattern window (UI thread).
 7. Quality presets (draft, production, hero) and self-collision on by default on GPU.
-8. Describe an outfit, next steps: trousers, jackets with open fronts, hoods and collars, and a local image-to-pattern model (the first milestone is built: text and agent-written specs to sewn outfits).
+8. Describe an outfit, next steps: jackets with open fronts, a hood on a cape, stronger stitches for stiff cloth, and a local vision model that fills the spec from a picture (built: text and agent-written specs to sewn outfits with trousers, hoods and stand collars).
 
 ## Sources
 

@@ -40,6 +40,7 @@ orrun-fx is an original work. It is built from published papers, public document
 - [Phase 1 spec](docs/PHASE1_SPEC.md): the multi-solver coupling framework
 - [UI design](docs/UI_DESIGN.md): goals and standards for the interface
 - [Cloth engine](docs/CLOTH.md): garments from sewing patterns, straps, hardware and the phase-2 cloth gate
+- [Sim-ready modeling](docs/SIM_READY_MODELING.md): modeling houses, mechanisms and props in Blender with physical materials, thickness and joints for destruction
 
 ## Layout
 

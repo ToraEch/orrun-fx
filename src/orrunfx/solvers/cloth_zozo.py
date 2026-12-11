@@ -44,7 +44,8 @@ import weakref
 import numpy as np
 
 from ..cloth import materials as mats
-from ..cloth.pattern import build_garment, euler_matrix, place, strip_mesh
+from ..cloth.hardware import volume as hardware_volume
+from ..cloth.pattern import build_garment, euler_matrix, lay_strap, place, strap_length, strip_mesh
 from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Scene, Strap
 
 BEND_SCALE = 1.2e5  # ZOZO "bend" per (N m of rigidity / kg m^-2 of areal density)
@@ -106,6 +107,62 @@ def box_mesh(half_extents) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return v, _BOX_FACES.copy(), _BOX_TETS.copy()
 
 
+def frame_mesh(half_extents, bar: float, slots: int = 1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Vertices, outward surface triangles and tetrahedra of a buckle frame centred at the origin.
+
+    The frame is a rectangular ring in the xy plane, ``bar`` wide, as deep as ``2 * half_extents[2]``
+    along z, the way a strap passes through it. With two slots a centre bar runs along x between them
+    (a slide or tri-glide). Built from boxes on one grid, split the same way, so neighbours share faces.
+    """
+    hx, hy, hz = map(float, half_extents)
+    if slots not in (1, 2):
+        raise ValueError("a buckle frame has one or two slots")
+    if not (0 < bar < hx and (2 if slots == 1 else 3) * bar < 2 * hy):
+        raise ValueError("buckle frame: the bars leave no opening")
+    xs = [-hx, -hx + bar, hx - bar, hx]
+    ys = [-hy, -hy + bar, hy - bar, hy] if slots == 1 else [-hy, -hy + bar, -bar / 2, bar / 2, hy - bar, hy]
+    zs = [-hz, hz]
+    open_rows = {1} if slots == 1 else {1, 3}  # cells inside the frame, in the middle column
+    index: dict[tuple[int, int, int], int] = {}
+    verts: list[tuple[float, float, float]] = []
+    tets = []
+    for i in range(len(xs) - 1):
+        for j in range(len(ys) - 1):
+            if i == 1 and j in open_rows:
+                continue
+            ids = []
+            for c in _BOX_CORNERS.astype(int):  # corner order 4x + 2y + z, as in _BOX_TETS
+                key = (i + (c[0] > 0), j + (c[1] > 0), int(c[2] > 0))
+                if key not in index:
+                    index[key] = len(verts)
+                    verts.append((xs[key[0]], ys[key[1]], zs[key[2]]))
+                ids.append(index[key])
+            tets += [[ids[k] for k in t] for t in _BOX_TETS]
+    v, t = np.array(verts), np.array(tets)
+    count: dict[tuple, list] = {}
+    for tet in t:
+        for k in range(4):
+            face = [tet[m] for m in range(4) if m != k]
+            count.setdefault(tuple(sorted(face)), []).append((face, tet[k]))
+    faces = []
+    for entries in count.values():
+        if len(entries) != 1:
+            continue
+        (a, b, c), opp = entries[0]
+        n = np.cross(v[b] - v[a], v[c] - v[a])
+        faces.append([a, b, c] if np.dot(n, v[opp] - v[a]) < 0 else [a, c, b])
+    return v, np.array(faces), t
+
+
+def hardware_mesh(h: Hardware) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    from ..cloth.hardware import check
+
+    check(h)
+    if h.shape == "frame":
+        return frame_mesh(h.half_extents, h.bar, h.slots)
+    return box_mesh(h.half_extents)
+
+
 def _quat_to_matrix(q) -> np.ndarray:
     x, y, z, w = q
     return np.array(
@@ -143,6 +200,20 @@ def _best_fit(rest: np.ndarray, cur: np.ndarray) -> tuple[np.ndarray, np.ndarray
     d = np.sign(np.linalg.det(vt.T @ u.T))
     r = vt.T @ np.diag([1.0, 1.0, d]) @ u.T
     return r, c
+
+
+STITCH_REF = 5.0e3 / 0.15  # cotton's stretch stiffness per areal density, as ZOZO's young-mod
+
+
+def stitch_stiffness(m: mats.SheetMaterial) -> float:
+    """ZOZO stitch stiffness for a fabric: 1 (ZOZO's default) up to cotton, stronger for stiffer cloth.
+
+    The default stitch holds cotton's seams shut but lets stiff cloth spring them open where a seam
+    turns a corner (trouser crotch seams in canvas stayed 3.5 cm open; with 10, 9 mm). Rising with the
+    fabric's stiffness keeps soft fabrics as they were.
+    """
+    ratio = (m.stretch / m.areal_density) / STITCH_REF
+    return float(min(max(1.0 + 6.0 * (ratio - 1.0), 1.0), 10.0))
 
 
 class ZozoClothSolver:
@@ -223,7 +294,7 @@ class ZozoClothSolver:
             n_total += len(local)
 
         for h in self.hardware:
-            v, f, t = box_mesh(h.half_extents)
+            v, f, t = hardware_mesh(h)
             app.asset.add.tet(h.name, v, f, t)
             m = mats.rigid(h.material)
             o = zs.add(h.name)
@@ -235,13 +306,17 @@ class ZozoClothSolver:
             o.mat4x4(mat)
             if any(h.velocity):
                 o.velocity(*h.velocity)
+            if h.fixed:
+                o.pin()  # held where it is, like a buckle riveted to something solid
             self._zobj[h.name] = o
-            self.objects[h.name] = {"kind": "hardware", "start": n_total, "count": len(v), "local": v}
+            self.objects[h.name] = {"kind": "hardware", "start": n_total, "count": len(v), "local": v, "fixed": h.fixed}
             self.order.append((h.name, len(v)))
             n_total += len(v)
 
         sew_time = 0.0
         self._shrinking: dict[str, tuple[float, float]] = {}
+        self._rest: dict[str, tuple[np.ndarray, np.ndarray]] = {}  # garment: (flat as cut, flat as worn)
+        self._laid: set[str] = set()  # garments that start in a shape other than rolled flat cloth
         for g in scene.garments:
             if g.solver == self.name:
                 n_total += self._add_garment(app, zs, g, n_total)
@@ -255,6 +330,17 @@ class ZozoClothSolver:
                 self._attach(zs, a, sew_time)
 
         self.sew_time = sew_time
+        if self._laid:
+            # A garment laid around the body's parts (trousers) starts out of its cut shape, so its rest
+            # shape is given as the flat pattern; a keyframed shrink cannot share the scene with that,
+            # so shrinking garments then shrink through their rest shape too.
+            for name in self._laid | set(self._shrinking):
+                cut, worn = self._rest[name]
+                if name in self._shrinking and sew_time > 0:
+                    self._zobj[name].set_rest_vert_anim([0.0, sew_time], np.stack([cut, worn]))
+                else:
+                    self._zobj[name].set_rest_vert_anim([0.0], worn[None])
+            self._shrinking = {}
         if self._shrinking and sew_time <= 0:
             for name, (kx, ky) in self._shrinking.items():
                 self._zobj[name].param.set("shrink-x", kx).set("shrink-y", ky)
@@ -302,7 +388,7 @@ class ZozoClothSolver:
     def _locate(self, raw: np.ndarray) -> None:
         """Map ZOZO's output vertex order to ours: it may reorder objects and the vertices inside them.
 
-        A collider that never moves is built as a static mesh and is not in the output at all;
+        A collider that never moves, and fixed hardware, are built as static and are not in the output at all;
         its vertices are appended after the output, at their fixed positions.
         """
         from scipy.spatial import cKDTree
@@ -311,7 +397,9 @@ class ZozoClothSolver:
         for name, _ in self.order:
             x = np.asarray(self._zobj[name].vertex(True), float)
             parts.append(x)
-            is_static = self.objects[name]["kind"] == "collider" and len(self._key_times(self.colliders[name])) < 2
+            o = self.objects[name]
+            # ZOZO also drops fully pinned hardware that never moves from its output
+            is_static = (o["kind"] == "collider" and len(self._key_times(self.colliders[name])) < 2) or o.get("fixed", False)
             static.append(np.full(len(x), is_static))
         mine = np.concatenate(parts)
         static = np.concatenate(static)
@@ -417,7 +505,9 @@ class ZozoClothSolver:
         o = zs.add(g.name)
         # one material per garment for now: the first panel's (per-panel materials need spatial params)
         self._sheet_params(o, mats.sheet(g.panels[0].material), g.resolution)
+        o.param.set("stitch-stiffness", stitch_stiffness(mats.sheet(g.panels[0].material)))
         o.set_bend_rest_vert(flat)  # panels rest flat, as cut
+        cut = flat
         if shrinks:
             o.param.set("shrink-x", 1.0).set("shrink-y", 1.0)
             self._shrinking[g.name] = (float(shrink[0]), float(shrink[1]))
@@ -425,6 +515,9 @@ class ZozoClothSolver:
             flat = np.concatenate([
                 place(gm.rest[offs[i]:offs[i + 1]] * shrink, p.position, p.rotation, 0.0) for i, p in enumerate(g.panels)
             ])  # fmt: skip
+        self._rest[g.name] = (cut, flat)
+        if any(getattr(p, "rings", None) for p in g.panels):
+            self._laid.add(g.name)
         if len(gm.seam_pairs):
             o.stitch(f"{g.name}__seams")
         edges = {g.panels[i].name: gm.panel_edges[i] for i in range(len(g.panels))}
@@ -439,22 +532,15 @@ class ZozoClothSolver:
         return len(gm.positions)
 
     def _add_strap(self, app, zs, s: Strap, start: int) -> int:
-        m = strip_mesh(s.width, float(np.linalg.norm(np.subtract(s.end, s.start))), s.resolution)
-        start_p, end_p = np.array(s.start, float), np.array(s.end, float)
-        d = (end_p - start_p) / np.linalg.norm(end_p - start_p)
-        if s.across is not None:
-            across = np.array(s.across, float)
-            across = across - d * np.dot(across, d)
-        else:
-            across = np.cross(d, (0.0, 0.0, 1.0))
-            if np.linalg.norm(across) < 1e-6:
-                across = np.cross(d, (0.0, 1.0, 0.0))
-        across /= np.linalg.norm(across)
-        pos = start_p + np.outer(m.uv[:, 0], across) + np.outer(m.uv[:, 1], d)
+        m = strip_mesh(s.width, strap_length(s), s.resolution)
+        pos = lay_strap(s, m.uv)
         app.asset.add.tri(s.name, pos, m.triangles)
         o = zs.add(s.name)
         mat = mats.sheet(s.material)
         self._sheet_params(o, mat, s.resolution)
+        if s.path:
+            # laid along a path it is bent but not stretched: it rests straight and flat
+            o.set_bend_rest_vert(np.column_stack([m.uv, np.zeros(len(m.uv))]))
         edges = {"start": m.edges[0], "end": m.edges[2], "right": m.edges[1], "left": m.edges[3]}
         self.objects[s.name] = {
             "kind": "strap", "start": start, "count": len(pos), "triangles": m.triangles, "flat": pos,
@@ -490,7 +576,15 @@ class ZozoClothSolver:
             if a.stiffness is not None:
                 pin.pull(float(a.stiffness))
             shift = np.asarray(zo.position, float) - x[0] if len(local_ids) == 1 else None
-            if a.gather != 1.0:
+            if a.slide_to is not None:
+                if len(local_ids) != 1:
+                    raise ValueError("slide_to moves one pinned point: attach it with 'panel:edge:k'")
+                if sew_time <= 0:
+                    raise ValueError("a sliding attachment needs a garment with a sewing time to slide in")
+                end = np.asarray(a.slide_to, float).reshape(1, 3)
+                self._script(pin, box, local, end, sew_time, shift)
+                local = end
+            elif a.gather != 1.0:
                 if not 0.3 <= a.gather <= 1.0:
                     raise ValueError(f"attachment gather {a.gather} is outside 0.3 to 1.0")
                 if sew_time <= 0:
@@ -641,7 +735,7 @@ class ZozoClothSolver:
 
     def hardware_mass(self, name: str) -> float:
         h = next(h for h in self.hardware if h.name == name)
-        return float((h.density or mats.rigid(h.material).density) * 8.0 * np.prod(h.half_extents))
+        return float((h.density or mats.rigid(h.material).density) * hardware_volume(h))
 
     def body_transforms(self) -> np.ndarray:
         return np.array([self.hardware_transform(h.name) for h in self.hardware]).reshape(-1, 7)

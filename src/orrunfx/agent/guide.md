@@ -98,6 +98,13 @@ attach(object="belt_tail", where="end", target="buckle")                   # the
 set_settings(params={"cloth_backend": "auto"})   # zozo (stiff leather, full contact) where installed, else vbd
 ```
 
+A strap threads through a buckle frame (`shape="frame"`, a ring `bar` wide with its slot along local z) by being laid through it with `path`, the points it passes between `start` and `end`. On the zozo backend it then slides through by contact friction: pull the tail (attach it to an animated box) and the strap tightens. Don't let the strap start touching the frame.
+
+```
+create_object(kind="hardware", name="slide_buckle", params={"position": [0, 0, 1.0], "half_extents": [0.022, 0.01, 0.003], "material": "steel", "shape": "frame", "bar": 0.005, "fixed": True})
+create_object(kind="strap", name="threaded_strap", params={"start": [0, 0, 1.24], "end": [0, 0, 0.815], "across": [1, 0, 0]})   # straight through the slot; add "path" to fold it back
+```
+
 To dress a character, describe the outfit; check the plan first when the wording is loose:
 
 ```
@@ -107,8 +114,10 @@ step(frames=48)
 ```
 
 `dress(outfit=...)` takes the plan's `outfit` after you edit it. `dress` reports the words it ignored ("boots: not supported yet"). From a picture, look at it and write the outfit spec
-yourself (pieces: top, skirt, cape, belt with items pouch, sheath, canteen). Calling `dress` again with the same name
-replaces the outfit, so edits are re-sewn cleanly.
+yourself (pieces: top with an optional stand collar or hood, skirt or trousers (`pants`), cape, belt with items pouch,
+sheath, canteen); `plan_outfit` returns the spec's JSON Schema as `schema`, so you can fill in every field. Calling
+`dress` again with the same name replaces the outfit, so edits are re-sewn cleanly ("add a hood": set the top's
+`hood` to true and dress again).
 
 The cloth backend: `zozo` is the ZOZO contact solver (hero quality: real leather stiffness, cloth never passes through cloth; colliders must be keyframed `animated_box` objects). `vbd` is faster and couples two ways with rigid bodies. Garments sew themselves during `sew_time` (gravity and friction off) before they fall onto the body.
 

@@ -163,6 +163,43 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None) -> Panel
     return PanelMesh(uv=uv, triangles=tri.astype(np.int32), edges=edges)
 
 
+def strap_polyline(strap) -> np.ndarray:
+    """The points a strap is laid through: start, its path, end."""
+    return np.array([strap.start, *strap.path, strap.end], float)
+
+
+def strap_length(strap) -> float:
+    return float(np.linalg.norm(np.diff(strap_polyline(strap), axis=0), axis=1).sum())
+
+
+def lay_strap(strap, uv: np.ndarray) -> np.ndarray:
+    """Positions for a strip mesh's (across, along) coordinates laid along the strap's polyline.
+
+    Each row sits at its arc length along the polyline, so the laid strap is not stretched. Its width
+    faces ``strap.across`` made square to the local direction (default: horizontal, square to it).
+    """
+    pts = strap_polyline(strap)
+    seg = np.diff(pts, axis=0)
+    seg_len = np.linalg.norm(seg, axis=1)
+    if np.any(seg_len < 1e-9):
+        raise ValueError(f"strap {strap.name!r}: two points of its path coincide")
+    cum = np.concatenate([[0.0], np.cumsum(seg_len)])
+    k = np.clip(np.searchsorted(cum, uv[:, 1], side="right") - 1, 0, len(seg) - 1)
+    d = seg[k] / seg_len[k, None]
+    centre = pts[k] + d * (uv[:, 1] - cum[k])[:, None]
+    if strap.across is not None:
+        across = np.broadcast_to(np.array(strap.across, float), d.shape).copy()
+    else:
+        across = np.cross(d, (0.0, 0.0, 1.0))
+        flat = np.linalg.norm(across, axis=1) < 1e-6
+        across[flat] = np.cross(d[flat], (0.0, 1.0, 0.0))
+    across -= d * np.sum(across * d, axis=1)[:, None]
+    n = np.linalg.norm(across, axis=1)
+    if np.any(n < 1e-6):
+        raise ValueError(f"strap {strap.name!r}: across runs along the strap")
+    return centre + across / n[:, None] * uv[:, 0:1]
+
+
 def strip_mesh(width: float, length: float, h: float) -> PanelMesh:
     """Structured mesh for a long narrow strip (straps, webbing, tethers).
 
@@ -244,6 +281,92 @@ def place(uv: np.ndarray, position, rotation, wrap_radius: float = 0.0, cone_ape
     return local @ euler_matrix(rotation).T + np.asarray(position, float)
 
 
+def _row_extent(outline, v: float) -> tuple[float, float]:
+    """Leftmost and rightmost u where the horizontal line at ``v`` crosses the outline."""
+    pts = np.asarray(outline, float)
+    us = []
+    for (u0, v0), (u1, v1) in zip(pts, np.roll(pts, -1, axis=0), strict=True):
+        if min(v0, v1) - 1e-9 <= v <= max(v0, v1) + 1e-9:
+            if abs(v1 - v0) < 1e-12:
+                us += [u0, u1]
+            else:
+                us.append(u0 + (u1 - u0) * (v - v0) / (v1 - v0))
+    if not us:  # above or below the panel: use the nearest outline point's row
+        i = int(np.argmin(np.abs(pts[:, 1] - v)))
+        return _row_extent(outline, float(pts[i, 1]))
+    return min(us), max(us)
+
+
+GAP_AT_SEAM = 0.003  # metres a ring-laid row stops short of each end
+
+
+def ring_points(u: np.ndarray, lo: float, width: float, ring) -> np.ndarray:
+    """Lay one row of a panel, from ``lo`` to ``lo + width`` in u, along a ring by arc length.
+
+    ``ring`` = (centre x, centre y, half width, half depth, angle from, angle to[, lead in, lead out]),
+    in world metres and degrees. The ring is a superellipse (|x/a|^4 + |y/b|^4 = 1), which hugs a
+    box-shaped body part closely enough that two legs side by side do not overlap. A lead (a fraction
+    from 0 to 1) adds a straight run from that far in towards the centre out to the ring's start (or
+    back in from its end): the crotch extension of trousers lies under the body that way. A row
+    longer than the path gets a deeper ring, so it is not stretched (a shorter one is stretched a
+    little rather than cut into the body); the points at angles 0 and 180 stay put, so a front and a
+    back panel of different widths still meet at the sides, where the seams are.
+    """
+    ax, ay, a, b, t0, t1 = map(float, ring[:6])
+    lead0, lead1 = (float(ring[6]), float(ring[7])) if len(ring) > 6 else (0.0, 0.0)
+    th = np.radians(np.linspace(t0, t1, 361))
+    c, s = np.cos(th), np.sin(th)
+    cx, sy = np.sign(c) * np.abs(c) ** 0.5, np.sign(s) * np.abs(s) ** 0.5
+
+    def path(depth: float) -> np.ndarray:
+        pts = np.stack([a * cx, depth * sy], 1)
+        if lead0 > 0:
+            pts = np.vstack([pts[0] * (1 - lead0 * np.linspace(1, 0, 20)[:-1, None]), pts])
+        if lead1 > 0:
+            pts = np.vstack([pts, pts[-1] * (1 - lead1 * np.linspace(0, 1, 20)[1:, None])])
+        return pts
+
+    def arc_of(pts: np.ndarray) -> np.ndarray:
+        return np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+
+    depths = b * np.linspace(1.0, 4.0, 61)
+    depth = float(np.interp(width, [arc_of(path(d))[-1] for d in depths], depths))
+    pts = path(depth)
+    arc = arc_of(pts)
+    # each end stops a few millimetres short of the path's end, so the two panels meeting there touch
+    # without lying on top of each other (a solver reads coincident cloth as intersecting)
+    end = min(GAP_AT_SEAM, 0.25 * arc[-1])
+    target = end + (np.asarray(u, float) - lo) / max(width, 1e-9) * (arc[-1] - 2 * end)
+    return np.stack([ax + np.interp(target, arc, pts[:, 0]), ay + np.interp(target, arc, pts[:, 1])], 1)
+
+
+def arrange(uv: np.ndarray, panel) -> np.ndarray:
+    """A panel's start position: ``place`` it, then, with ``rings``, set each point's x and y by
+    laying its row around the rings instead (see ``ring_points``).
+
+    ``rings`` is a list of (v, ring...) in increasing v: a row between two rings goes along both and
+    takes the blend of the two by height, a row below the first or above the last follows that one.
+    The height of each point still comes from ``place``. Trousers use this to start each leg rolled
+    around its own leg and the top rolled around the hips.
+    """
+    pos = place(uv, panel.position, panel.rotation, panel.wrap_radius, getattr(panel, "cone_apex", None))
+    rings = getattr(panel, "rings", None)
+    if not rings:
+        return pos
+    vs = np.array([float(r[0]) for r in rings])
+    out = pos.copy()
+    for v in np.unique(uv[:, 1]):
+        sel = uv[:, 1] == v
+        lo, hi = _row_extent(panel.outline, float(v))
+        j = int(np.clip(np.searchsorted(vs, v), 1, len(vs) - 1)) if len(vs) > 1 else 0
+        i = max(j - 1, 0)
+        w = 0.0 if vs[j] <= vs[i] else float(np.clip((v - vs[i]) / (vs[j] - vs[i]), 0.0, 1.0))
+        p0 = ring_points(uv[sel, 0], lo, hi - lo, rings[i][1:])
+        p1 = ring_points(uv[sel, 0], lo, hi - lo, rings[j][1:])
+        out[sel, :2] = p0 * (1 - w) + p1 * w
+    return out
+
+
 def euler_from_matrix(m) -> tuple[float, float, float]:
     """XYZ Euler angles in degrees for a rotation matrix (the inverse of ``euler_matrix``)."""
     m = np.asarray(m, float)
@@ -297,7 +420,7 @@ def build_garment(panels, seams, h: float) -> GarmentMesh:
     for i, p in enumerate(panels):
         m = mesh_panel(p.outline, h, counts[i])
         rest.append(m.uv)
-        pos.append(place(m.uv, p.position, p.rotation, p.wrap_radius, getattr(p, "cone_apex", None)))
+        pos.append(arrange(m.uv, p))
         tris.append(m.triangles + off)
         tri_panel.append(np.full(len(m.triangles), i, np.int32))
         vpanel.append(np.full(len(m.uv), i, np.int32))
