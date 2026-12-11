@@ -1,12 +1,15 @@
-# GPU tests on a short-lived RunPod pod (RTX 4090 by default).
+# GPU tests. Local RTX 4090 first, RunPod only as a fallback.
+#
+# 1. If a self-hosted runner labelled "local-gpu" (Tora's PC) is online and
+#    idle, the tests run there for free.
+# 2. Otherwise a short-lived RunPod pod (RTX 4090 by default) is started as a
+#    one-job ephemeral runner and terminated afterwards.
 #
 # Runs on pushes to main, on PRs labelled "gpu", and by hand (Actions tab ->
-# gpu-tests -> Run workflow). Skips cleanly until both secrets exist:
-#   RUNPOD_API_KEY  RunPod API key with the pods:write scope
+# gpu-tests -> Run workflow). Secrets:
 #   GH_RUNNER_PAT   fine-grained GitHub token for this repo only,
-#                   permission "Administration: Read and write"
-# The pod registers a one-job ephemeral runner, terminates itself after the
-# job, has a hard stop deadline, and is terminated again by the cleanup job.
+#                   permission "Administration: Read and write" (required)
+#   RUNPOD_API_KEY  RunPod API key with pods:write (needed for the fallback)
 name: gpu-tests
 
 on:
@@ -22,13 +25,17 @@ on:
       minutes:
         description: Hard pod deadline in minutes
         default: "60"
+      force_cloud:
+        description: Skip the local GPU and use RunPod
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 concurrency:
   group: gpu-tests-${{ github.ref }}
-  cancel-in-progress: true
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
@@ -38,28 +45,38 @@ jobs:
     if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'gpu')
     runs-on: ubuntu-latest
     outputs:
-      enabled: ${{ steps.check.outputs.enabled }}
+      target: ${{ steps.pick.outputs.target }}
+      label: ${{ steps.pick.outputs.label }}
       pod_id: ${{ steps.pod.outputs.pod_id }}
     steps:
-      - id: check
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: pick
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          FORCE_CLOUD: ${{ inputs.force_cloud || false }}
+          PYTHONPATH: src
         run: |
-          if [ -n "$RUNPOD_API_KEY" ] && [ -n "$GH_RUNNER_PAT" ]; then
-            echo "enabled=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "::notice::GPU tests skipped: add RUNPOD_API_KEY and GH_RUNNER_PAT repository secrets to enable them."
-            echo "enabled=false" >> "$GITHUB_OUTPUT"
+          if [ -z "$GH_RUNNER_PAT" ]; then
+            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)."
+            echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
           fi
-      - if: steps.check.outputs.enabled == 'true'
-        uses: actions/checkout@v4
-      - if: steps.check.outputs.enabled == 'true'
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
+          if [ "$FORCE_CLOUD" = "true" ]; then
+            target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
+          else
+            target=$(python -m orrunfx.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu)
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          case "$target" in
+            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT"; echo "::notice::Using the local RTX 4090 runner." ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Local GPU busy or offline: using RunPod." ;;
+            *) echo "::notice::GPU tests skipped: local GPU runner offline and no RUNPOD_API_KEY secret." ;;
+          esac
       - id: pod
-        if: steps.check.outputs.enabled == 'true'
+        if: steps.pick.outputs.target == 'cloud'
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
@@ -67,17 +84,22 @@ jobs:
           MINUTES: ${{ inputs.minutes || '60' }}
           PYTHONPATH: src
         run: |
-          GH_RUNNER_TOKEN=$(curl -fsSL -X POST \
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
             -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
-            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token" \
-            | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then
+            echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code). Give the token 'Administration: Read and write' on this repository."
+            exit 1
+          fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
           echo "::add-mask::$GH_RUNNER_TOKEN"
           export GH_RUNNER_TOKEN
           POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
             --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES")
           echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
           echo "Started pod $POD_ID ($GPU)"
-      - if: steps.check.outputs.enabled == 'true'
+      - if: steps.pick.outputs.target == 'cloud'
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           PYTHONPATH: src
@@ -85,9 +107,12 @@ jobs:
 
   test:
     needs: start
-    if: needs.start.outputs.enabled == 'true'
-    runs-on: [self-hosted, "runpod-${{ github.run_id }}-${{ github.run_attempt }}"]
+    if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
+    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
     timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
     env:
       QT_QPA_PLATFORM: offscreen
     steps:
@@ -95,15 +120,21 @@ jobs:
       - run: nvidia-smi
       - name: Install
         run: |
-          python3 -m venv .venv
-          .venv/bin/python -m pip install -q -U pip
-          .venv/bin/python -m pip install -q -e ".[dev]"
+          PY=$(command -v python || command -v python3)
+          "$PY" -m venv .venv
+          if [ -x .venv/Scripts/python.exe ]; then echo "VPY=$PWD/.venv/Scripts/python.exe" >> "$GITHUB_ENV"; else echo "VPY=$PWD/.venv/bin/python" >> "$GITHUB_ENV"; fi
+      - run: |
+          "$VPY" -m pip install -q -U pip
+          "$VPY" -m pip install -q -e ".[dev]"
       - name: Warp sees the GPU
-        run: .venv/bin/python -c "import warp as wp; wp.init(); assert wp.is_cuda_available(), 'no CUDA device'; print(wp.get_cuda_device())"
+        run: |
+          "$VPY" -c "import warp as wp; wp.init(); assert wp.is_cuda_available(), 'no CUDA device'; print(wp.get_cuda_device())"
       - name: Full test suite (CPU + CUDA)
-        run: .venv/bin/python -m pytest -q
+        run: |
+          "$VPY" -m pytest -q
       - name: Phase-1 gate on CUDA
-        run: .venv/bin/python -m orrunfx.gate --device cuda:0
+        run: |
+          "$VPY" -m orrunfx.gate --device cuda:0
 
   cleanup:
     needs: [start, test]
