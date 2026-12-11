@@ -18,6 +18,9 @@ from ..core.commands import COMMANDS, CommandError, Engine
 INSTRUCTIONS = (
     "orrun-fx simulation engine. Build a scene (new_scene with a preset, or set_tank + "
     "create_object + set_coupling), then step frames and read get_scene_stats. "
+    "The scene is cooked from a node graph: describe_node_types lists the nodes, describe_graph shows the graph, "
+    "and create_node / connect / set_node_param build procedural setups (for example rigid_box -> array -> "
+    "rigid_solver makes a row of boxes). Wire a new node's input before its output. "
     "Units are metres, kilograms and seconds; Z is up."
 )
 

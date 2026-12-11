@@ -106,10 +106,11 @@ jobs:
           GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
           echo "::add-mask::$GH_RUNNER_TOKEN"
           export GH_RUNNER_TOKEN
+          IMAGE=$(python -m orrunfx.cloud.runpod pick-image)
           POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
-            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES")
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
           echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
-          echo "Started pod $POD_ID ($GPU)"
+          echo "Started pod $POD_ID ($GPU, $IMAGE)"
       - if: steps.pick.outputs.target == 'cloud'
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
@@ -131,12 +132,18 @@ jobs:
       - run: nvidia-smi
       - name: Install
         run: |
-          PY=$(command -v python || command -v python3)
-          "$PY" -m venv .venv
-          if [ -x .venv/Scripts/python.exe ]; then echo "VPY=$PWD/.venv/Scripts/python.exe" >> "$GITHUB_ENV"; else echo "VPY=$PWD/.venv/bin/python" >> "$GITHUB_ENV"; fi
-      - run: |
-          "$VPY" -m pip install -q -U pip
-          "$VPY" -m pip install -q -e ".[dev]"
+          if [ -x /opt/venv/bin/python ]; then
+            # prebuilt pod image: dependencies are already in /opt/venv
+            VPY=/opt/venv/bin/python
+            "$VPY" -m pip install -q --no-deps -e .
+          else
+            PY=$(command -v python || command -v python3)
+            "$PY" -m venv .venv
+            if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
+            "$VPY" -m pip install -q -U pip
+            "$VPY" -m pip install -q -e ".[dev]"
+          fi
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
       - name: Warp sees the GPU
         run: |
           "$VPY" -c "import warp as wp; wp.init(); assert wp.is_cuda_available(), 'no CUDA device'; print(wp.get_cuda_device())"

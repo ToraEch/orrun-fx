@@ -40,8 +40,9 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..core import nodegraph as G
 from ..core import params as P
-from ..core.commands import PRESETS, Engine
+from ..core.commands import PRESETS, CommandError, Engine
 from .icons import icon
 from .node_editor import NodeView
 from .palette import CommandPalette, Entry
@@ -50,6 +51,8 @@ from .timeline import TimelineWidget
 from .viewport import Viewport
 from .widgets import Area, AreaHeader, PropPanel, icon_button, join
 from .worker import SimWorker, Snapshot
+
+NODE_OWNER = "__node__:"  # prefix of a property field's owner when it edits a graph node
 
 
 def make_viewport():
@@ -433,9 +436,12 @@ class MainWindow(QMainWindow):
         self.node_view = NodeView()
         self.node_view.objectSelected.connect(self._on_node_select)
         self.node_view.nodesMoved.connect(lambda pos: self.send("set_node_layout", positions=pos))
-        self.node_view.couplingAdded.connect(self.add_coupling)
-        self.node_view.couplingRemoved.connect(self.remove_coupling)
-        self.node_view.addRequested.connect(self.add_object)
+        self.node_view.nodeSelected.connect(self._on_graph_node)
+        self.node_view.linkAdded.connect(self.add_link)
+        self.node_view.addRequested.connect(self.add_node)
+        self.node_view.node_types = self.engine.describe_node_types()
+        self.selected_node: str | None = None  # a node that is not an object (Array, a solver…)
+        self._reserved: set[str] = set()  # names given to queued create commands
         self.node_view.message.connect(lambda m: self.notice(m, 5000))
         self.node_dock = self._dock("Node Editor", "nodetree", self.node_view, Qt.BottomDockWidgetArea)
         self.node_dock.header.add(icon_button("zoom_all", "Frame all nodes  (Home)", self.node_view.frame_all))
@@ -542,12 +548,18 @@ class MainWindow(QMainWindow):
         self.send("translate_object", name=name, offset=offset)
         self._scene_changed(target)
 
-    def _on_add(self, position: list[float]) -> None:
-        names = set(self.engine.scene.object_names())
+    def _new_name(self, base: str) -> str:
+        """A free object name. Names handed to commands still in the queue count as taken, so fast
+        repeated adds never collide."""
+        taken = set(self.engine.scene.object_names()) | set(self.engine.scene.graph["nodes"]) | self._reserved
         n = 1
-        while f"box{n}" in names:
+        while f"{base}{n}" in taken:
             n += 1
-        name = f"box{n}"
+        self._reserved.add(f"{base}{n}")
+        return f"{base}{n}"
+
+    def _on_add(self, position: list[float]) -> None:
+        name = self._new_name("box")
         target = self.slider.value()
         self.cancel_cook()
         self.stop()
@@ -572,6 +584,36 @@ class MainWindow(QMainWindow):
         self.send("remove_coupling", source=source, target=target)
         self._scene_changed(target_frame)
 
+    def _graph_edit(self, command: str, **args) -> None:
+        target_frame = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send(command, **args)
+        self._scene_changed(target_frame)
+
+    def add_link(self, source: str, output: str, target: str, input: str) -> None:
+        self._graph_edit("connect", source=source, output=output, target=target, input=input)
+
+    def add_node(self, node_type: str, pos: list | None = None) -> None:
+        """Objects arrive wired to their solver and ready to simulate; other nodes arrive loose."""
+        if node_type in ("rigid_box", "fluid_block"):
+            self.add_object(node_type)
+        else:
+            self._graph_edit("create_node", type=node_type, pos=pos)
+
+    def _on_graph_node(self, node_id) -> None:
+        nodes = self.engine.scene.graph["nodes"]
+        is_object = node_id in nodes and nodes[node_id]["type"] in ("rigid_box", "fluid_block")
+        had = self.selected_node
+        self.selected_node = node_id if node_id in nodes and not is_object else None
+        if had and not self.selected_node and not is_object:
+            self._fill_props()
+        if self.selected_node:
+            self.selected = None
+            self.viewport.selected = None
+            self.viewport.update()
+            self.show_props("object")
+
     def add_object(self, kind: str) -> None:
         if kind == "rigid_box":
             tank = self.engine.scene.tank
@@ -581,31 +623,32 @@ class MainWindow(QMainWindow):
             else:
                 self._on_add([0.0, 0.0, 1.0])
             return
-        names = set(self.engine.scene.object_names())
-        n = 1
-        while f"fluid{n}" in names:
-            n += 1
+        name = self._new_name("fluid")
         tank = self.engine.scene.tank
         lo = list(tank.lo) if tank is not None else [0.0, 0.0, 0.0]
         spacing = self.engine.scene.fluids[0].spacing if self.engine.scene.fluids else self.preset_spacing
         target = self.slider.value()
         self.cancel_cook()
         self.stop()
-        self.send("create_object", kind="fluid_block", name=f"fluid{n}", lo=lo,
+        self.send("create_object", kind="fluid_block", name=name, lo=lo,
                   hi=[lo[0] + 0.3, lo[1] + 0.3, lo[2] + 0.3], spacing=spacing)
-        self._select_after = f"fluid{n}"
+        self._select_after = name
         self._scene_changed(target)
 
     def _on_node_select(self, name) -> None:
         if name:
             self.select(name)
-        elif self.node_view.selected_coupling() is None:
+        elif self.node_view.selected_link() is None and not self.node_view.selected_nodes():
             self.deselect()
 
     def delete_selected(self) -> None:
-        coupling = self.node_view.selected_coupling()
-        if coupling is not None:
-            self.remove_coupling(*coupling)
+        link = self.node_view.selected_link()
+        if link is not None:
+            self._graph_edit("disconnect", source=link["from"], output=link["out"], target=link["to"], input=link["in"])
+            return
+        if self.selected_node and not self.selected:
+            node, self.selected_node = self.selected_node, None
+            self._graph_edit("delete_node", name=node)
             return
         if not self.selected:
             self.notice("Nothing selected to delete")
@@ -1090,11 +1133,13 @@ class MainWindow(QMainWindow):
     def _on_done(self, name: str, result) -> None:
         self.pending = max(0, self.pending - 1)
         if name in ("new_scene", "load_scene", "create_object", "delete_object", "set_param", "set_tank",
-                    "set_coupling", "set_settings", "undo", "redo", "translate_object", "remove_coupling"):
+                    "set_coupling", "set_settings", "undo", "redo", "translate_object", "remove_coupling",
+                    "create_node", "delete_node", "connect", "disconnect", "set_node_param"):
             self._refresh_scene()
         if name in ("new_scene", "load_scene", "add_marker", "remove_marker", "undo", "redo", "set_param",
                     "set_settings", "create_object", "delete_object", "set_coupling", "set_tank", "translate_object",
-                    "remove_coupling", "set_node_layout"):
+                    "remove_coupling", "set_node_layout", "create_node", "delete_node", "connect", "disconnect",
+                    "set_node_param"):
             self._refresh_markers()
             self._update_undo_buttons()
         if name in ("undo", "redo"):
@@ -1114,6 +1159,7 @@ class MainWindow(QMainWindow):
             self._end_cook()
         self.status_left.setText(f"⚠ {message}")
         self._log("error", message, {})
+        self._refresh_scene()  # a refused command changes nothing, but never let the views drift from the engine
 
     def _on_frame(self, snap: Snapshot) -> None:
         self.frames[snap.frame] = snap
@@ -1160,6 +1206,8 @@ class MainWindow(QMainWindow):
     # -- outliner ----------------------------------------------------------------------------
     def _refresh_scene(self) -> None:
         scene = self.engine.scene
+        if not self.pending:
+            self._reserved.clear()
         self.viewport.set_scene(scene)
         self.scene_label.setText(PRESETS[self.preset].label if self.preset in PRESETS else "untitled")
         self.viewport.hidden &= set(scene.object_names())
@@ -1243,7 +1291,11 @@ class MainWindow(QMainWindow):
             self.select(name)
 
     def select(self, name: str) -> None:
+        if name not in self.engine.scene.object_names():  # a stale row or node: a queued command removed it
+            self.deselect()
+            return
         self.selected = name
+        self.selected_node = None
         self.viewport.selected = name
         self.viewport.update()
         self.node_view.select_object(name)
@@ -1275,10 +1327,15 @@ class MainWindow(QMainWindow):
 
     def _fill_props(self) -> None:
         self._clear_params()
+        if self.selected and self.selected not in self.engine.scene.object_names():
+            self.selected = None  # removed by a command (undo, a node edit, a new scene)
+            self.viewport.selected = None
         if self.prop_tab == "scene":
             self._fill_scene_props()
         elif self.selected:
             self._fill_params(self.selected)
+        elif self.selected_node and self.selected_node in self.engine.scene.graph["nodes"]:
+            self._fill_node_params(self.selected_node)
         else:
             hint = QLabel("Select an object in the outliner to see its properties.")
             hint.setObjectName("faint")
@@ -1307,7 +1364,7 @@ class MainWindow(QMainWindow):
         grid.setColumnStretch(1, 1)
         row = 0
         for key in keys:
-            spec = P.spec(kind, key) or P.ParamSpec(key, vector=isinstance(values[key], list))
+            spec = self._spec(kind, owner, key) or P.ParamSpec(key, vector=isinstance(values[key], list))
             if spec.vector:
                 for i, (axis, v) in enumerate(zip("XYZ", values[key], strict=False)):
                     lab = QLabel(f"{spec.label} {axis}" if i == 0 else axis)
@@ -1329,13 +1386,40 @@ class MainWindow(QMainWindow):
                 row += 1
         panel.body_layout.addLayout(grid)
 
+    def _spec(self, kind: str, owner: str, key: str) -> P.ParamSpec | None:
+        if owner.startswith(NODE_OWNER):
+            node = self.engine.scene.graph["nodes"].get(owner[len(NODE_OWNER):])
+            return G.NODE_TYPES[node["type"]].params.get(key) if node else None
+        return P.spec(kind, key)
+
+    def _fill_node_params(self, node_id: str) -> None:
+        node = self.engine.get_node(node_id)
+        t = G.NODE_TYPES[node["type"]]
+        self._title_row("nodetree", "text", node_id, t.label)
+        about = QLabel(t.help)
+        about.setObjectName("faint")
+        about.setWordWrap(True)
+        self.params_layout.addWidget(about)
+        if node["params"]:
+            panel = PropPanel("Parameters")
+            self._rows(panel, node["type"], NODE_OWNER + node_id, node["params"], list(t.params))
+            self.params_layout.addWidget(panel)
+        self.params_layout.addStretch(1)
+
     def _fill_params(self, name: str) -> None:
         obj = self.engine.get_object(name)
         kind, solver = obj["kind"], obj["solver"]
         self._title_row(SOLVER_ICON[solver], f"solver.{solver}", name, kind.replace("_", " "))
+        maker = self.engine.describe_graph().get("makers", {}).get(name, name)
+        if maker != name:  # a copy made by a node: its values are the node's to change
+            note = QLabel(f"Made by node “{maker}”. Select that node in the node editor to change it.")
+            note.setObjectName("faint")
+            note.setWordWrap(True)
+            self.params_layout.addWidget(note)
         for title, keys in PANELS.get(kind, (("Properties", [k for k in obj if k not in ("kind", "name", "solver")]),)):
             panel = PropPanel(title)
             self._rows(panel, kind, name, obj, keys)
+            panel.body.setEnabled(maker == name)
             self.params_layout.addWidget(panel)
         live = PropPanel("Live")
         self.live_label = QLabel("–")
@@ -1373,6 +1457,8 @@ class MainWindow(QMainWindow):
         s.setRange(max(spec.min, -1e6), min(spec.max, 1e6))
         s.setSingleStep(spec.step)
         s.setValue(float(value))
+        if spec.integer:
+            s.setDecimals(0)
         limits = f"limits {P._fmt(spec.min)} to {P._fmt(spec.max)}"
         s.setToolTip(f"{spec.help}\nDrag to scrub (Shift = fine) · {limits} {spec.unit}".strip())
         s.setButtonSymbols(QDoubleSpinBox.NoButtons)
@@ -1385,7 +1471,17 @@ class MainWindow(QMainWindow):
 
     def _edit(self, name, key, axis, value) -> None:
         settings = name == "__settings__"
-        current = getattr(self.engine.scene.settings, key) if settings else self.engine.get_object(name)[key]
+        node = name[len(NODE_OWNER):] if name.startswith(NODE_OWNER) else None
+        try:  # the field may belong to an object or node that a queued command (undo, delete) just removed
+            if node:
+                current = self.engine.get_node(node)["params"][key]
+                if self._spec("", name, key).integer:
+                    value = int(round(value))
+            else:
+                current = getattr(self.engine.scene.settings, key) if settings else self.engine.get_object(name)[key]
+        except (CommandError, KeyError):
+            self.notice(f"{node or name} no longer exists")
+            return
         if axis:
             new = list(current)
             new["xyz".index(axis)] = value
@@ -1398,6 +1494,8 @@ class MainWindow(QMainWindow):
         self.stop()
         if settings:
             self.send("set_settings", **{key: new})
+        elif node:
+            self.send("set_node_param", name=node, param=key, value=new)
         else:
             self.send("set_param", name=name, param=key, value=new)
         self._scene_changed(target)

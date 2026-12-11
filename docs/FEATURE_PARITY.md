@@ -192,6 +192,20 @@ Nuke stays the compositor (or Blender's compositor). Orrun FX only needs to hand
 | Drivers | Link a parameter to another or a script | **Add** (same as parameter expressions) | 2 |
 | Add-on system | Extend the app | **Covered**: one file per node, plus MCP | 1 |
 
+## 12. Space and cosmic effects
+
+None of the three tools has a dedicated space toolkit; Houdini artists build nebulae from pyro and noise, and Blender users rely on add-ons. This is a place to lead.
+
+| Feature | What it is | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Volumetric nebulae | Emission, reflection and dark nebulae as volumes | **Better**: dedicated generator with emission channels and palettes, optional solver pass for shock fronts | 3 |
+| Planet atmospheres | Limb glow, sunsets, alien skies | **Add**: physically based atmosphere shell, Mie-based colours for non-Earth air | 3 |
+| Planet surfaces, gas giants, clouds, rings | Whole planets from orbit | **Add** | 5 |
+| Star fields and galaxies | Backgrounds and wide cosmic shots | **Add**: catalogue or procedural stars; density-wave galaxy generator | 3, 5 |
+| Comets, auroras, flares, asteroid fields | Common space effects | **Add** as presets | 5 |
+| Planet-scale coordinates | No jitter at huge distances | **Add**: floating origin, double precision, log depth | 2 |
+| Black-hole lensing | Bent light around a black hole | **Add** as a comp distortion pass (Cycles can't bend rays) | 5 |
+
 ---
 
 ## Biggest gaps found
@@ -208,6 +222,7 @@ These were not in the roadmap and matter most for the film. All are added to the
 8. **Packaged assets (HDA-style) with promoted parameters (phase 2 to 3).** This is how presets and spells get shared.
 9. **Render hand-off for comp: sim AOVs, deep EXR, stable IDs for Cryptomatte (phases 2 to 3).**
 10. **Soft tissue and impact flesh for injured characters (phase 4)**, building on tet soft bodies.
+11. **Space toolkit (phases 2, 3 and 5):** nebulae, atmospheres, planets, star fields, galaxies, and planet-scale coordinates. None of the reference tools has one, so this is a chance to lead.
 
 ## Where we plan to be better than all three
 

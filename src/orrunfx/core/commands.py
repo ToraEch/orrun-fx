@@ -17,7 +17,8 @@ from pathlib import Path
 from typing import Any
 
 from ..scene import presets
-from ..scene.scene import FluidBlock, RigidBox, Scene, Settings, Tank
+from ..scene.scene import FluidBlock, RigidBox, Scene, Settings
+from . import nodegraph as G
 from . import params as P
 from . import validate as V
 from .cache import CacheRecorder
@@ -63,15 +64,16 @@ def _guarded(mutates: bool):
             if self._before is not None:  # a command calling another command
                 return method(self, *args, **kwargs)
             before = self._before = _freeze(self.scene)
-            state = (self.sim, self.recorder, list(self._undo), list(self._redo))
+            state = (self.scene, self.sim, self.recorder, list(self._undo), list(self._redo), self._report)
             try:
                 result = method(self, *args, **kwargs)
                 V.validate_scene(self.scene, self._valid)
                 self._after_change()
                 return result
             except Exception as e:
+                scene, self.sim, self.recorder, self._undo, self._redo, self._report = state
+                # the old scene object may have been changed in place: rebuild it from the snapshot
                 self.scene = Scene.from_dict(_thaw(before))
-                self.sim, self.recorder, self._undo, self._redo = state
                 if self.sim is not None:
                     self.sim.scene = self.scene
                 if isinstance(e, CommandError):
@@ -87,6 +89,14 @@ def _guarded(mutates: bool):
     return wrap
 
 
+def _check(fn, *args):
+    """Run a validate.* check, turning its ValueError into CommandError."""
+    try:
+        return fn(*args)
+    except ValueError as e:
+        raise CommandError(str(e)) from None
+
+
 def _freeze(scene: Scene) -> bytes:
     """Compact snapshot of a scene for the undo stack (a 10k-object scene is ~200 KB, not ~20 MB)."""
     # the C JSON encoder walks the dataclasses directly (vars), much faster than to_dict first
@@ -95,14 +105,6 @@ def _freeze(scene: Scene) -> bytes:
 
 def _thaw(snap: bytes) -> dict:
     return json.loads(zlib.decompress(snap))
-
-
-def _check(fn, *args):
-    """Run a validate.* check, turning its ValueError into CommandError."""
-    try:
-        return fn(*args)
-    except ValueError as e:
-        raise CommandError(str(e)) from None
 
 
 def _coerce(value: Any) -> Any:
@@ -129,6 +131,9 @@ class Engine:
 
     def __init__(self, scene: Scene | None = None):
         self.scene = scene or Scene()
+        self._cook_cache: dict = {}
+        self._report: dict = {"cooked": [], "reused": [], "warnings": [], "makers": {}}
+        self._adopt(self.scene)
         self.sim: Simulation | None = None
         self.recorder: CacheRecorder | None = None
         self._undo: list[tuple[str, bytes]] = []  # (label, frozen scene before the change)
@@ -143,6 +148,78 @@ class Engine:
         self._undo.append((label, self._before if self._before is not None else _freeze(self.scene)))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
+
+    # -- the node graph ---------------------------------------------------------------
+    def _adopt(self, scene: Scene) -> None:
+        """Make a scene's graph its source of truth, building one for scenes that have none."""
+        if scene.graph is None:
+            scene.graph = G.graph_from_scene(scene)
+        g = G.Graph(scene.graph)
+        try:
+            g.validate()
+            cooked = g.cook(self._cook_cache)
+        except G.GraphError as e:
+            raise CommandError(f"the scene's node graph does not cook: {e}") from None
+        cooked.apply(scene)
+        self._note(cooked)
+
+    def _note(self, cooked: G.Cooked) -> None:
+        self._report = {"cooked": cooked.cooked, "reused": cooked.reused, "warnings": cooked.warnings,
+                        "makers": cooked.makers}
+
+    def _edit(self, label: str, change, verify=None) -> Any:
+        """Run ``change(graph)``, recook, and keep the edit as one undo step.
+
+        If the edited graph cannot cook, nothing changes and the reason is raised. The simulation is
+        kept when the cooked scene is the same as before (for example after moving a node).
+        """
+        before = self.scene.to_dict()
+        g = G.Graph(before["graph"])  # to_dict made a fresh copy: the live scene stays untouched
+        try:
+            result = change(g)
+            cooked = g.cook(self._cook_cache)
+            if verify is not None:
+                verify(cooked)
+        except G.GraphError as e:
+            raise CommandError(str(e)) from None
+        self._undo.append((label, self._before if self._before is not None else _freeze(self.scene)))
+        del self._undo[:-UNDO_LIMIT]
+        self._redo.clear()
+        # Publish a new scene object instead of changing the old one in place: the UI thread may be
+        # drawing the old one right now, and must never see it half changed.
+        scene = Scene.from_dict({**before, "graph": g.data})
+        cooked.apply(scene)
+        self.scene = scene
+        self._note(cooked)
+        if _sim_part(scene.to_dict()) != _sim_part(before):
+            self._invalidate()
+        elif self.sim is not None:
+            self.sim.scene = scene
+        return result
+
+    def _ensure_solver(self, g: G.Graph, kind: str) -> str:
+        """The solver node of a kind, created and wired to the Output (and the tanks) when missing."""
+        found = g.solver_node(kind)
+        if found:
+            outs = g.of_type("output")
+            if not any(e["from"] == found and e["out"] == "state" for e in g.links):
+                g.connect(found, "state", outs[0] if outs else g.add_node("output", g.unique_id("output")), "solvers")
+            return found
+        solver = g.add_node(f"{kind}_solver", g.unique_id(f"{kind}_solver"))
+        outs = g.of_type("output")
+        g.connect(solver, "state", outs[0] if outs else g.add_node("output", g.unique_id("output")), "solvers")
+        for tank in g.of_type("tank"):
+            g.connect(tank, "objects", solver, "objects")
+        return solver
+
+    def _source_node(self, name: str) -> str:
+        """The node to edit for an object: the source node named after it."""
+        self._find(name)
+        g = G.Graph(self.scene.graph)
+        if name in g.nodes and g.type_of(name).makes:
+            return name
+        maker = self._report["makers"].get(name, "?")
+        raise CommandError(f"{name!r} is made by node {maker!r}; change that node (set_node_param, delete_node)")
 
     @_guarded(mutates=True)
     def undo(self) -> dict:
@@ -165,12 +242,10 @@ class Engine:
         return {"redone": label, "resimulate": changed, "scene": self.describe_scene()}
 
     def _restore(self, snap: bytes) -> bool:
-        def sim_part(d):
-            return {k: v for k, v in d.items() if k not in ("markers", "node_layout")}
-
         data = _thaw(snap)
-        changed = sim_part(data) != sim_part(_thaw(_freeze(self.scene)))  # view-only edits keep the sim
+        changed = _sim_part(data) != _sim_part(_thaw(_freeze(self.scene)))  # view-only edits keep the sim
         self.scene = Scene.from_dict(data)
+        self._adopt(self.scene)
         if changed:  # marker-only changes keep the cooked simulation
             self._invalidate()
         elif self.sim is not None:
@@ -205,6 +280,7 @@ class Engine:
         except TypeError as e:
             raise CommandError(f"preset {preset!r} does not take those options: {e}") from None
         _check(V.validate_scene, scene)
+        self._adopt(scene)
         self._checkpoint(f"new scene ({preset})" if preset else "new scene")
         self.scene = scene
         self._invalidate()
@@ -230,17 +306,33 @@ class Engine:
         if "device" in values:
             _check(V.check_device, values["device"])
         self._checkpoint("change settings")
+        scene = Scene.from_dict(self.scene.to_dict())  # publish a new object; never change the drawn one
         for k, v in values.items():
-            setattr(self.scene.settings, k, _coerce(v))
+            setattr(scene.settings, k, _coerce(v))
+        self.scene = scene
         self._invalidate()
         return self.describe_scene()["settings"]
 
     @_guarded(mutates=True)
     def set_tank(self, lo: list[float], hi: list[float]) -> dict:
         _check(V.check_box, lo, hi, "tank")
-        self._checkpoint("change tank")
-        self.scene.tank = Tank(tuple(lo), tuple(hi))
-        self._invalidate()
+        lo, hi = [float(v) for v in lo], [float(v) for v in hi]
+
+        def change(g: G.Graph):
+            tanks = g.of_type("tank")
+            if tanks:
+                g.set_param(tanks[0], "lo", lo)
+                g.set_param(tanks[0], "hi", hi)
+                return
+            if not any(g.solver_node(k) for k in G.SOLVER_KINDS):
+                for k in G.SOLVER_KINDS:  # a tank shows up once it reaches a solver
+                    self._ensure_solver(g, k)
+            tank = g.add_node("tank", g.unique_id("tank"), {"lo": lo, "hi": hi})
+            for k in G.SOLVER_KINDS:
+                if g.solver_node(k):
+                    g.connect(tank, "objects", g.solver_node(k), "objects")
+
+        self._edit("change tank", change)
         return {"lo": list(lo), "hi": list(hi)}
 
     @_guarded(mutates=True)
@@ -250,27 +342,25 @@ class Engine:
         _check(V.check_choice, kind, KINDS, "kind")
         _check(V.check_name, name)
         _check(V.check_object_params, kind, params)
-        try:
-            obj = KINDS[kind](name=name, **{k: _coerce(v) for k, v in params.items()})
-        except TypeError as e:
-            raise CommandError(str(e)) from None
         _validate_box(kind, {k: v for k, v in params.items() if P.spec(kind, k)})
-        if name in self.scene.object_names():
+        if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
             raise CommandError(f"object {name!r} already exists")
-        self._checkpoint(f"create {name}")
-        try:
-            self.scene.add(obj)
-        except ValueError as e:
-            raise CommandError(str(e)) from None
-        self._invalidate()
+
+        def change(g: G.Graph):
+            g.add_node(kind, name, params)
+            g.connect(name, "objects", self._ensure_solver(g, "rigid" if kind == "rigid_box" else "fluid"), "objects")
+
+        def verify(cooked: G.Cooked):
+            if name not in [o.name for o in (*cooked.rigid_boxes, *cooked.fluids)]:
+                raise G.GraphError(f"{name!r} would not reach the Output; check the solver's wiring")
+
+        self._edit(f"create {name}", change, verify)
         return self.get_object(name)
 
     @_guarded(mutates=True)
     def delete_object(self, name: str) -> dict:
-        self._find(name)
-        self._checkpoint(f"delete {name}")
-        self.scene.remove(name)
-        self._invalidate()
+        node = self._source_node(name)
+        self._edit(f"delete {name}", lambda g: g.remove_node(node))
         return {"deleted": name}
 
     @_guarded(mutates=False)
@@ -289,9 +379,8 @@ class Engine:
         if param in ("lo", "hi"):
             candidate = {"lo": obj.lo, "hi": obj.hi, param: value}
         _validate_box(kind, candidate)
-        self._checkpoint(f"set {name}.{param}")
-        setattr(obj, param, _coerce(value))
-        self._invalidate()
+        node = self._source_node(name)
+        self._edit(f"set {name}.{param}", lambda g: g.set_param(node, param, value))
         return self.get_object(name)
 
     @_guarded(mutates=True)
@@ -303,11 +392,16 @@ class Engine:
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
         moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True))
                  for k in (("position",) if kind == "rigid_box" else ("lo", "hi"))}
+        node = self._source_node(name)
+        params = self.scene.graph["nodes"][node]["params"]  # move the node's own start, before any modifiers
+        moved = {k: [a + b for a, b in zip(params[k], offset, strict=True)] for k in moved}
         _validate_box(kind, moved)
-        self._checkpoint(f"move {name}")
-        for k, v in moved.items():
-            setattr(obj, k, v)
-        self._invalidate()
+
+        def change(g: G.Graph):
+            for k, v in moved.items():
+                g.set_param(node, k, v)
+
+        self._edit(f"move {name}", change)
         return self.get_object(name)
 
     @_guarded(mutates=False)
@@ -318,14 +412,13 @@ class Engine:
     def set_coupling(self, source: str, target: str, mode: str = "lagged") -> list[dict]:
         """Couple two solvers. mode: one_way, lagged (two-way, one step late) or strong (not yet)."""
         _check(V.check_choice, mode, V.COUPLING_MODES, "coupling mode")
-        _check(V.check_choice, source, V.SOLVERS, "solver")
-        _check(V.check_choice, target, V.SOLVERS, "solver")
+        for k in (source, target):
+            if not isinstance(k, str) or k not in G.SOLVER_KINDS:
+                raise CommandError(f"unknown solver {k!r}; choose from {list(G.SOLVER_KINDS)}")
         if source == target:
             raise CommandError("a solver cannot be coupled to itself")
-        self._checkpoint(f"couple {source} → {target}")
-        self.scene.coupling = [r for r in self.scene.coupling if (r["source"], r["target"]) != (source, target)]
-        self.scene.coupling.append({"source": source, "target": target, "mode": mode})
-        self._invalidate()
+        self._edit(f"couple {source} → {target}", lambda g: g.connect(
+            self._ensure_solver(g, source), "coupled out", self._ensure_solver(g, target), "coupled in", mode))
         return list(self.scene.coupling)
 
     # -- markers (timeline notes; they do not change the simulation) --------------------
@@ -354,33 +447,91 @@ class Engine:
     @_guarded(mutates=True)
     def remove_coupling(self, source: str, target: str) -> list[dict]:
         """Remove the coupling rule from source to target."""
-        if not any((r["source"], r["target"]) == (source, target) for r in self.scene.coupling):
+        g = G.Graph(self.scene.graph)
+        a, b = g.solver_node(source), g.solver_node(target)
+        wired = a and b and any((e["from"], e["to"]) == (a, b) and "mode" in e for e in g.links)
+        if not wired:
             raise CommandError(f"no coupling from {source} to {target}")
-        self._checkpoint(f"uncouple {source} → {target}")
-        self.scene.coupling = [r for r in self.scene.coupling if (r["source"], r["target"]) != (source, target)]
-        self._invalidate()
+        self._edit(f"uncouple {source} → {target}", lambda g: g.disconnect(a, "coupled out", b, "coupled in"))
         return list(self.scene.coupling)
+
+    # -- node graph commands ------------------------------------------------------------
+    @_guarded(mutates=False)
+    def describe_node_types(self) -> dict:
+        """Every node type: what it does, its inputs and outputs, and its parameters with limits and defaults."""
+        return {k: t.to_dict() for k, t in G.NODE_TYPES.items()}
 
     @_guarded(mutates=False)
     def describe_graph(self) -> dict:
-        """The scene as a node graph: object, collider, solver and output nodes, and the wires between them."""
-        from .graph import scene_graph
+        """The node graph the scene is cooked from: nodes (type, sockets, parameters, position) and wires.
+        Also lists which object each node made and any warnings from the last cook."""
+        d = G.Graph(self.scene.graph).describe()
+        if d["nodes"]:
+            d["makers"] = dict(self._report["makers"])
+            d["warnings"] = list(self._report["warnings"])
+        return d
 
-        return scene_graph(self.scene)
+    @_guarded(mutates=False)
+    def graph_status(self) -> dict:
+        """What the last cook did: nodes that ran, nodes reused from the cache, and warnings."""
+        return {k: list(self._report[k]) for k in ("cooked", "reused", "warnings")}
+
+    @_guarded(mutates=True)
+    def create_node(self, type: str, name: str | None = None, params: dict | None = None,
+                    pos: list[float] | None = None) -> dict:
+        """Add a node (see describe_node_types). name is its id, and the name of the object a source node makes.
+        It does nothing until it is wired towards the Output with connect."""
+        node = self._edit(f"add {name or type}", lambda g: g.add_node(type, name, params, pos))
+        return self.get_node(node)
+
+    @_guarded(mutates=True)
+    def delete_node(self, name: str) -> dict:
+        """Delete a node and its wires."""
+        self._edit(f"delete {name}", lambda g: g.remove_node(name))
+        return {"deleted": name}
+
+    @_guarded(mutates=False)
+    def get_node(self, name: str) -> dict:
+        for n in G.Graph(self.scene.graph).describe()["nodes"]:
+            if n["id"] == name:
+                return n
+        raise CommandError(f"no node {name!r}; nodes are {sorted(self.scene.graph['nodes'])}")
+
+    @_guarded(mutates=True)
+    def set_node_param(self, name: str, param: str, value: Any) -> dict:
+        """Set one parameter of a node. Only the nodes downstream of it recook."""
+        self._edit(f"set {name}.{param}", lambda g: g.set_param(name, param, value))
+        return self.get_node(name)
+
+    @_guarded(mutates=True)
+    def connect(self, source: str, output: str, target: str, input: str, mode: str | None = None) -> dict:
+        """Wire source's output socket into target's input socket. A single input swaps its old wire for the
+        new one. Coupling wires (coupled out → coupled in) take a mode: one_way, lagged or strong."""
+        return dict(self._edit(f"wire {source} → {target}", lambda g: g.connect(source, output, target, input, mode)))
+
+    @_guarded(mutates=True)
+    def disconnect(self, source: str, output: str, target: str, input: str) -> dict:
+        """Remove one wire."""
+        self._edit(f"unwire {source} → {target}", lambda g: g.disconnect(source, output, target, input))
+        return {"disconnected": [source, output, target, input]}
 
     @_guarded(mutates=True)
     def set_node_layout(self, positions: dict) -> dict:
         """Place nodes in the node editor: {node id: [x, y]}. Layout only; the simulation is kept."""
         if not isinstance(positions, dict):
             raise CommandError("positions is {node id: [x, y]}")
-        valid = {n["id"] for n in self.describe_graph()["nodes"]}
+        nodes = self.scene.graph["nodes"]
         for k, v in positions.items():
-            if k not in valid:
-                raise CommandError(f"no node {k!r}; nodes are {sorted(valid)}")
+            if k not in nodes:
+                raise CommandError(f"no node {k!r}; nodes are {sorted(nodes)}")
             _check(V.check_vec, v, "a node position [x, y]", 2)
-        self._checkpoint("move nodes")
-        self.scene.node_layout.update({k: [float(v[0]), float(v[1])] for k, v in positions.items()})
-        return dict(self.scene.node_layout)
+
+        def change(g: G.Graph):
+            for k, v in positions.items():
+                g.nodes[k]["pos"] = [float(v[0]), float(v[1])]
+
+        self._edit("move nodes", change)
+        return {k: list(n["pos"]) for k, n in self.scene.graph["nodes"].items()}
 
     @_guarded(mutates=False)
     def describe_scene(self) -> dict:
@@ -411,6 +562,7 @@ class Engine:
         except (ValueError, RecursionError) as e:  # bad UTF-8, bad JSON, absurd nesting
             raise CommandError(f"{p.name} is not a valid scene file: {str(e)[:200]}") from None
         scene = _check(scene_from_data, data)
+        self._adopt(scene)
         self._checkpoint(f"load {p.name}")
         self.scene = scene
         self._invalidate()
@@ -548,6 +700,11 @@ class Engine:
         return self.sim
 
 
+def _sim_part(d: dict) -> dict:
+    """The part of a scene that the simulation depends on (not markers, layout or the graph's shape)."""
+    return {k: d[k] for k in ("settings", "tank", "rigid_boxes", "fluids", "coupling")}
+
+
 def _path(path: Any) -> Path:
     if not isinstance(path, str) or not path.strip() or "\x00" in path:
         raise CommandError(f"path must be a file path, got {path!r}")
@@ -562,6 +719,8 @@ def scene_from_data(data: Any) -> Scene:
         scene = Scene.from_dict(data)
     except (TypeError, KeyError, AttributeError, ValueError) as e:
         raise ValueError(f"not a valid scene: {e}") from None
+    if scene.graph is not None and not isinstance(scene.graph, dict):
+        raise ValueError("the node graph must be a JSON object")
     V.validate_scene(scene)
     return scene
 
@@ -575,6 +734,7 @@ COMMANDS = [
     "new_scene", "list_presets", "describe_presets", "set_settings", "set_tank", "create_object", "delete_object",
     "get_object", "set_param", "translate_object", "get_param", "set_coupling", "describe_scene", "save_scene",
     "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
-    "remove_coupling", "describe_graph", "set_node_layout",
+    "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
+    "get_node", "set_node_param", "connect", "disconnect", "set_node_layout",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
 ]  # fmt: skip

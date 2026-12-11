@@ -75,6 +75,9 @@ class Scene:
     markers: list[dict[str, Any]] = field(default_factory=list)
     # Node editor layout: node id -> [x, y]. View-only; it never changes the simulation.
     node_layout: dict[str, list[float]] = field(default_factory=dict)
+    # The procedural node graph this scene is cooked from (see core/nodegraph.py), as plain data.
+    # When present it is the source of truth: tank, objects and coupling above are its cooked result.
+    graph: dict[str, Any] | None = None
 
     # -- object access ----------------------------------------------------
     def object_names(self) -> list[str]:
@@ -105,7 +108,10 @@ class Scene:
 
     # -- serialization ----------------------------------------------------
     def to_dict(self) -> dict[str, Any]:
-        return _plain(self)
+        # Never changes self (the UI thread may be drawing it). The graph is plain JSON data: the C
+        # encoder copies a 10k-node graph many times faster than walking it in Python.
+        return {f.name: (json.loads(json.dumps(self.graph)) if self.graph is not None else None)
+                if f.name == "graph" else _plain(getattr(self, f.name)) for f in fields(self)}
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> Scene:
@@ -123,6 +129,7 @@ class Scene:
             coupling=list(data.get("coupling", [])),
             markers=[dict(m) for m in data.get("markers", [])],
             node_layout={k: list(v) for k, v in data.get("node_layout", {}).items()},
+            graph=json.loads(json.dumps(data["graph"])) if data.get("graph") else None,
         )
 
     def save(self, path: str | Path) -> None:

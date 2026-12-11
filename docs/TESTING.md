@@ -1,4 +1,28 @@
-# Testing: making Orrun FX hard to break
+# Testing
+
+Everything is unit tested and CI runs on Windows and Linux with Python 3.12 and 3.13 (`.github/workflows/tests.yml`). GPU runs go to the local RTX 4090 first, then a RunPod pod (`gpu-tests.yml`, [CLOUD_GPU.md](CLOUD_GPU.md)).
+
+## UI stress tests
+
+`tests/stress/test_ui_monkey.py` drives the whole window the way a hurried user would, in seeded random sessions: viewport clicks and drags with every tool, keyboard shortcuts, undo and redo bursts, property edits (some past their limits), adding, wiring, dragging and deleting nodes, timeline scrubbing and cooking, resizing, workspaces, floating docks, the command palette and loading scenes. Commands are queued faster than the worker runs them, so races between the UI and the engine show up.
+
+A session fails on:
+
+- any exception raised inside Qt (slots, paint events) or a direct call,
+- a worker crash (a refused command is fine; it is a message to the user),
+- any drift between the engine, the node editor, the outliner and the viewport, or a graph that no longer validates or re-cooks to the same scene.
+
+The failure message names the seed and the last actions, so it reproduces:
+
+```
+ORRUNFX_STRESS_SEEDS=37 ORRUNFX_STRESS_STEPS=250 python -m pytest -q tests/stress
+```
+
+Every PR runs three short sessions plus targeted bursts (rapid undo/redo, 60 nodes, keys hammered while cooking). `ui-stress.yml` runs 30 fresh seeds of 300 actions on Windows and Linux nightly and on every merge to main.
+
+Bugs it found when it was added: a property field for an object that a queued undo had removed, a stale selection after a node edit, fast repeated adds picking the same name, the viewport drawing a scene the worker was changing, and `create_object` changing the graph and then reporting failure when the solver was cut off from the Output.
+
+## Extreme tests
 
 "A buggy tool is a bad tool." Besides the unit, UI and gate tests, Orrun FX has
 eight kinds of extreme tests. The fast versions run on every pull request
@@ -15,7 +39,7 @@ eight kinds of extreme tests. The fast versions run on every pull request
 | Soak: hours of scene switching, simulating, undo, export, save/load; memory and speed watched | `tests/soak` | 20 s | 2 h CPU + 2 h GPU |
 | AI agent tester: Claude drives the engine through MCP looking for bugs | `tests/agent` | harness only | 40 turns (needs the `ANTHROPIC_API_KEY` secret) |
 
-## Running them
+### Running them
 
 ```bash
 pytest                          # everything fast (what CI runs)
@@ -29,7 +53,7 @@ python tests/agent/agent_tester.py --turns 40             # AI tester (ANTHROPIC
 A Hypothesis failure prints the shortest input that breaks the rule and a
 `@reproduce_failure(...)` line that replays it exactly.
 
-## Golden images
+### Golden images
 
 References live in `tests/golden/images/<platform>/`. The viewport render must
 match pixel for pixel on the platform that made it. Simulated shots allow a
@@ -42,7 +66,7 @@ change is intended:
 pytest tests/golden --update-goldens
 ```
 
-## The engine's contract (what the tests enforce)
+### The engine's contract (what the tests enforce)
 
 * A command either works or raises `CommandError` with a readable reason. It
   never crashes, and a refused command changes nothing (no half edits, no
@@ -57,7 +81,7 @@ pytest tests/golden --update-goldens
   survives a crash; `Engine.recover(path)` brings the scene and cooked frame back.
 * Undo restores exactly the previous scene; save then load is identical.
 
-## What these tests found and fixed (December 2026)
+### What these tests found and fixed (December 2026)
 
 * ~15 inputs that crashed commands instead of being refused (wrong types,
   lists where names go, `inf` positions, empty tank corners, bad devices and

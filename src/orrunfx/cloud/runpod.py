@@ -39,21 +39,27 @@ API_URL = "https://api.runpod.io/v2"
 GITHUB_API = "https://api.github.com"
 DEFAULT_GPU = "NVIDIA GeForce RTX 4090"
 DEFAULT_IMAGE = "nvidia/cuda:12.8.1-runtime-ubuntu24.04"
+# Built by .github/workflows/gpu-image.yml; used whenever it can be pulled without a login.
+PREBUILT_IMAGE = "ghcr.io/toraech/orrun-fx-gpu-runner:latest"
 
 # Runs inside the pod. Secrets arrive as env vars, never on the command line.
 RUNNER_BOOTSTRAP = r"""set -euo pipefail
-export DEBIAN_FRONTEND=noninteractive
-apt-get update -qq
-apt-get install -y -qq curl ca-certificates git tar python3 python3-venv python3-pip \
-  libegl1 libgl1 libopengl0 libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3 \
-  libglib2.0-0t64 libxcb-cursor0 >/dev/null
-mkdir -p /actions-runner && cd /actions-runner
-ver=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest \
-  | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
-curl -fsSL -o runner.tgz \
-  "https://github.com/actions/runner/releases/download/v${ver}/actions-runner-linux-x64-${ver}.tar.gz"
-tar xzf runner.tgz && rm runner.tgz
-./bin/installdependencies.sh >/dev/null
+# The prebuilt image (docker/gpu-runner) already has everything: skip straight to registering.
+if [ ! -x /actions-runner/config.sh ]; then
+  export DEBIAN_FRONTEND=noninteractive
+  apt-get update -qq
+  apt-get install -y -qq curl ca-certificates git tar python3 python3-venv python3-pip \
+    libegl1 libgl1 libopengl0 libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3 \
+    libglib2.0-0t64 libxcb-cursor0 >/dev/null
+  mkdir -p /actions-runner && cd /actions-runner
+  ver=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest \
+    | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
+  curl -fsSL -o runner.tgz \
+    "https://github.com/actions/runner/releases/download/v${ver}/actions-runner-linux-x64-${ver}.tar.gz"
+  tar xzf runner.tgz && rm runner.tgz
+  ./bin/installdependencies.sh >/dev/null
+fi
+cd /actions-runner
 export RUNNER_ALLOW_RUNASROOT=1
 ./config.sh --unattended --ephemeral --disableupdate \
   --url "https://github.com/${GH_REPO}" --token "${GH_RUNNER_TOKEN}" \
@@ -141,6 +147,34 @@ def runner_pod_spec(
     }
 
 
+def image_public(ref: str, transport: Transport = _urllib_transport) -> bool:
+    """True if a ghcr.io image can be pulled anonymously (what RunPod does without registry auth)."""
+    if not ref.startswith("ghcr.io/"):
+        return False
+    name, _, tag = ref[len("ghcr.io/"):].partition(":")
+    status, raw = transport("GET", f"https://ghcr.io/token?scope=repository:{name}:pull", {}, None)
+    if status != 200:
+        return False
+    token = json.loads(raw).get("token", "")
+    accept = ", ".join([
+        "application/vnd.oci.image.index.v1+json",
+        "application/vnd.oci.image.manifest.v1+json",
+        "application/vnd.docker.distribution.manifest.list.v2+json",
+        "application/vnd.docker.distribution.manifest.v2+json",
+    ])
+    status, _ = transport("HEAD", f"https://ghcr.io/v2/{name}/manifests/{tag or 'latest'}",
+                          {"Authorization": f"Bearer {token}", "Accept": accept}, None)
+    return status == 200
+
+
+def pick_image(prebuilt: str = PREBUILT_IMAGE, transport: Transport = _urllib_transport) -> str:
+    """The prebuilt image when pods can pull it, else the plain CUDA image (installs at boot)."""
+    try:
+        return prebuilt if image_public(prebuilt, transport) else DEFAULT_IMAGE
+    except (OSError, ValueError):
+        return DEFAULT_IMAGE
+
+
 def _github_runners(repo: str, pat: str, transport: Transport) -> list[dict[str, Any]]:
     headers = {
         "Authorization": f"Bearer {pat}",
@@ -216,6 +250,8 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--repo", required=True)
     k.add_argument("--local-label", default="local-gpu")
     k.add_argument("--gpus", type=int, default=1)
+    m = sub.add_parser("pick-image", help="print the pod image to use (prebuilt if pullable)")
+    m.add_argument("--image", default=PREBUILT_IMAGE)
     t = sub.add_parser("terminate", help="terminate a pod (no error if already gone)")
     t.add_argument("pod_id")
     a = p.parse_args(argv)
@@ -231,6 +267,10 @@ def main(argv: list[str] | None = None) -> int:
         free = bool(pat) and local_runner_free(a.repo, a.local_label, pat)
         cloud_ready = bool(pat) and bool(os.environ.get("RUNPOD_API_KEY"))
         print(pick_target(local_free=free, cloud_ready=cloud_ready, gpus_needed=a.gpus))
+        return 0
+
+    if a.cmd == "pick-image":
+        print(pick_image(a.image))
         return 0
 
     client = RunPodClient(_env("RUNPOD_API_KEY"))

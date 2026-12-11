@@ -1,0 +1,49 @@
+# The procedural node graph
+
+The graph is how a scene is made. Nodes make objects, change them and hand them to solvers; cooking the graph gives the scene the solvers run.
+
+```
+graph  ──cook──▶  scene (tank, objects, coupling)  ──build──▶  simulation  ──step──▶  frames
+```
+
+![A row of boxes made with Array and Randomize nodes](screenshots/app-procedural-graph.png)
+
+Code: `orrunfx/core/nodegraph.py`. Commands: `describe_node_types`, `describe_graph`, `graph_status`, `create_node`, `delete_node`, `get_node`, `set_node_param`, `connect`, `disconnect`, `set_node_layout`.
+
+## Decisions
+
+| Decision | Why |
+| --- | --- |
+| **The graph is the source of truth; the scene is its cooked result.** A scene file stores the graph, and the cooked objects beside it. | One place to edit. Old commands (`create_object`, `set_param`, `set_tank`, `set_coupling`) still work: they edit the matching nodes. Scene files from before the graph get the simplest graph that cooks to the same scene. |
+| **A node type is one small pure function** registered with `@node`: typed sockets, a parameter schema (limits, units, slider ranges) and `cook(ctx, inputs, params)`. | An artist, a TD or an agent adds a node by writing one function. The UI, the MCP API and validation all come from the declaration. |
+| **Data wires and relation wires.** Data wires carry values downstream and may not form loops. Relation wires (coupling) tie two solvers together and may point both ways. | Two-way coupling is a cycle; treating it as data would make the graph uncookable. This is also where constraints between objects will go. |
+| **Cooking is cached by content.** A node's key hashes its type, id, parameters and the keys of everything upstream. | Only nodes downstream of an edit recook; moving a node recooks nothing; undo is instant; the same graph cooks to the same scene on every machine. |
+| **Edits are checked before they land.** An edit that cannot cook (type mismatch, loop, a value past its limits, a missing input on a live path) is refused with the reason, and nothing changes. | An agent or a slip of the mouse cannot leave the scene broken. Each accepted edit is one undo step. |
+| **Objects are named by the node that makes them.** A source node's object carries the node's id; Array copies are `name.001`, `name.002`, … | Selections, caches and agents can refer to an object across recooks. A copy knows which node made it, so the UI and errors can point there. |
+| **Randomness is keyed by seed and object name.** | Adding or removing other objects never reshuffles the ones already there. |
+| **The simulation is rebuilt only when the cooked scene changes.** | Layout edits, loose nodes and no-op edits keep the cooked frames. |
+
+## Node types today
+
+| Group | Nodes |
+| --- | --- |
+| Objects | Rigid Box, Fluid Block, Tank |
+| Modify | Merge, Transform, Array, Randomize, Set Density |
+| Solvers | Rigid Solver, Fluid Solver |
+| Output | Output (one per graph) |
+
+One `objects` wire can carry any mix of rigid bodies, fluids and tanks. A solver takes its own kind from what arrives, uses tanks as colliders and warns about the rest.
+
+## Limits for now
+
+- One solver of each kind and one tank reach the Output.
+- A wire on a live path must have its input connected before the edit is accepted, so to insert a node: create it, wire its input, then wire its output.
+- Scene settings (frame rate, gravity, device) live on the scene, not in the graph.
+
+## Where it goes next
+
+1. **Geometry on the wire.** Meshes, points and volumes as Warp arrays with attributes and groups, so nodes run as GPU kernels (scatter on a surface, fracture, emit).
+2. **Time.** Nodes that read the frame, keyframed and expression-driven parameters, and nodes after the solvers (mesh the fluid, cache, export) cooked per frame.
+3. **Error states.** Keep a broken node in the graph with a badge instead of refusing the edit, once the editor can show it.
+4. **Subgraphs and assets.** Group nodes, expose parameters, save as a reusable preset node (the "spell" presets).
+5. **Per-pair coupling and constraints** as relation wires between objects, not only between solvers.

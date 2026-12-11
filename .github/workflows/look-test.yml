@@ -1,0 +1,172 @@
+# Liquid look test: simulate a splash on an RTX 4090 and render stills in Blender Cycles.
+# Default: a short-lived RunPod 4090 pod (40 min hard deadline). Set input local=true to use the obelisk runner.
+# Runs on pushes that touch examples/liquid_look, or by hand.
+name: look-test
+
+on:
+  push:
+    paths: ["examples/liquid_look/**"]
+  workflow_dispatch:
+    inputs:
+      spacing:
+        description: Particle spacing in metres (smaller = more particles)
+        default: "0.006"
+      frames:
+        description: Frames to render, space separated
+        default: "3 4 5 6 8"
+      local:
+        description: Use the local RTX 4090 runner instead of RunPod
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+      label: ${{ steps.pick.outputs.label }}
+      pod_id: ${{ steps.pod.outputs.pod_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: pick
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          LOCAL: ${{ inputs.local || false }}
+          PYTHONPATH: src
+        run: |
+          if [ -z "$GH_RUNNER_PAT" ]; then
+            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)."
+            echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$LOCAL" = "true" ]; then target=local; else target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none); fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          case "$target" in
+            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT"; echo "::notice::Using the local RTX 4090 runner." ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Local GPU busy or offline: using RunPod." ;;
+            *) echo "::notice::GPU tests skipped: local GPU runner offline and no RUNPOD_API_KEY secret." ;;
+          esac
+      - id: pod
+        if: steps.pick.outputs.target == 'cloud'
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          GPU: NVIDIA GeForce RTX 4090
+          MINUTES: "40"
+          PYTHONPATH: src
+        run: |
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then
+            echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code). Give the token 'Administration: Read and write' on this repository."
+            exit 1
+          fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$GH_RUNNER_TOKEN"
+          export GH_RUNNER_TOKEN
+          IMAGE=$(python -m orrunfx.cloud.runpod pick-image)
+          POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
+          echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
+          echo "Started pod $POD_ID ($GPU, $IMAGE)"
+      - if: steps.pick.outputs.target == 'cloud'
+        env:
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+
+  look:
+    needs: start
+    if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
+    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    env:
+      SPACING: ${{ inputs.spacing || '0.006' }}
+      FRAMES: ${{ inputs.frames || '3 4 5 6 8' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: nvidia-smi
+      - name: Install
+        run: |
+          if [ -x /opt/venv/bin/python ]; then
+            # prebuilt pod image: dependencies are already in /opt/venv
+            VPY=/opt/venv/bin/python
+            "$VPY" -m pip install -q --no-deps -e .
+          else
+            PY=$(command -v python || command -v python3)
+            "$PY" -m venv .venv
+            if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
+            "$VPY" -m pip install -q -U pip
+            "$VPY" -m pip install -q -e .
+          fi
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: Find Blender
+        run: |
+          BL=$(command -v blender || true)
+          if [ -z "$BL" ] && [ -d "/c/Program Files" ]; then
+            BL=$(ls -d "/c/Program Files/Blender Foundation"/Blender*/blender.exe \
+                 "/c/Program Files (x86)/Steam/steamapps/common/Blender/blender.exe" \
+                 "/c/Users/$USERNAME/AppData/Local/Programs"/Blender*/blender.exe 2>/dev/null | sort -V | tail -n1 || true)
+          fi
+          if [ -z "$BL" ] && command -v powershell >/dev/null; then
+            BL=$(powershell -NoProfile -Command "(Get-ChildItem -Path 'C:\Program Files','C:\Users\$env:USERNAME','D:\' -Filter blender.exe -Recurse -Depth 5 -ErrorAction SilentlyContinue | Select-Object -First 1).FullName" | tr -d '\r')
+          fi
+          if [ -z "$BL" ] && [ "$(uname -s)" = "Linux" ]; then
+            apt-get install -y -qq xz-utils libegl1 libgl1 libxi6 libxrender1 libxkbcommon0 libxxf86vm1 libxfixes3 libsm6 libice6 libgomp1 >/dev/null
+            ver=$(curl -fsSL https://download.blender.org/release/Blender5.3/ | grep -o 'blender-5\.3\.[0-9]*-linux-x64\.tar\.xz' | sort -uV | tail -n1)
+            echo "Downloading $ver"
+            curl -fsSL "https://download.blender.org/release/Blender5.3/$ver" | tar -xJ -C /opt
+            BL=$(ls /opt/blender-5.3*/blender | tail -n1)
+          fi
+          echo "Blender: $BL"
+          test -n "$BL"
+          "$BL" --version | head -n1
+          echo "BL=$BL" >> "$GITHUB_ENV"
+      - name: Simulate splash (CUDA)
+        run: |
+          last=$(echo $FRAMES | tr ' ' '\n' | sort -n | tail -n1)
+          first=$(echo $FRAMES | tr ' ' '\n' | sort -n | head -n1)
+          time "$VPY" examples/liquid_look/splash_sim.py --spacing "$SPACING" --frames "$last" --dump-from "$first" --out out/frames --device cuda:0 2>&1 | grep -v "^Module"
+      - name: Render (Cycles, OptiX)
+        run: |
+          mkdir -p out/renders
+          for f in $FRAMES; do
+            n=$(printf '%03d' $f)
+            "$BL" --background --factory-startup --python examples/liquid_look/render_splash.py -- \
+              --npz "out/frames/f$n.npz" --out "$PWD/out/renders/water_f$n.png" --samples 1024 --res 1920x1080 2>&1 \
+              | grep -v "Sample\|Fra:" | tail -n 8
+          done
+          ls -la out/renders
+      - uses: actions/upload-artifact@v4
+        with:
+          name: liquid-look-${{ github.run_id }}
+          path: out/renders/*.png
+          retention-days: 7
+
+  cleanup:
+    needs: [start, look]
+    if: always() && needs.start.outputs.pod_id != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"
