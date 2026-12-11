@@ -1,0 +1,31 @@
+#usda 1.0
+(
+    defaultPrim = "TestBody"
+    doc = "InsideOut character package test_body_v001"
+    metersPerUnit = 1
+    upAxis = "Z"
+    subLayers = [@./groom.usda@, @./looks.usda@, @./rig.usda@, @./geo.usda@]
+)
+
+over "TestBody" (
+    variants = {
+        string lod = "full"
+        string outfit = "none"
+    }
+    prepend variantSets = ["lod", "outfit"]
+)
+{
+    custom string insideout:format = "insideout.package/1"
+    custom string insideout:version = "test_body_v001"
+    custom string insideout:source = "orrun-fx test fixture"
+    custom float insideout:measure:height_cm = 170
+    custom float insideout:measure:mass_kg = 62
+    variantSet "lod" = {
+        "full" {
+        }
+    }
+    variantSet "outfit" = {
+        "none" {
+        }
+    }
+}
