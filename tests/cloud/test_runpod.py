@@ -122,6 +122,7 @@ def test_pick_target_prefers_local(local, cloud, gpus, expected):
 def test_cli_pick(monkeypatch, capsys):
     monkeypatch.setenv("GH_RUNNER_PAT", "p")
     monkeypatch.delenv("RUNPOD_API_KEY", raising=False)
+    monkeypatch.setattr(runpod, "local_queue", lambda repo, label, pat: 0)
     monkeypatch.setattr(runpod, "local_runner_free", lambda repo, label, pat: False)
     assert runpod.main(["pick", "--repo", "o/r"]) == 0
     assert capsys.readouterr().out.strip() == "none"
@@ -177,3 +178,88 @@ def test_cli_pick_image(monkeypatch, capsys):
     monkeypatch.setattr(runpod, "pick_image", lambda image: f"picked:{image}")
     assert runpod.main(["pick-image", "--image", "ghcr.io/x/y:latest"]) == 0
     assert capsys.readouterr().out.strip() == "picked:ghcr.io/x/y:latest"
+
+
+# -- routing: short jobs overflow to pods, long jobs keep the free local 4090 --------------
+
+
+@pytest.mark.parametrize("kind,free,online,queued,cloud,expected", [
+    ("short", True, True, 0, True, "local"),     # idle and nobody waiting: free GPU
+    ("short", True, True, 2, True, "cloud"),     # others already queued for it: own pod now
+    ("short", False, True, 0, True, "cloud"),    # busy: own pod now, no waiting
+    ("short", False, False, 0, True, "cloud"),   # offline
+    ("short", False, True, 0, False, "none"),    # busy and no RunPod key
+    ("long", False, True, 3, True, "local"),     # busy: wait for the free GPU
+    ("long", True, True, 0, True, "local"),
+    ("long", False, False, 0, True, "cloud"),    # offline: pod
+    ("long", False, False, 0, False, "none"),
+])
+def test_pick_target_short_overflows_long_waits(kind, free, online, queued, cloud, expected):
+    got = runpod.pick_target(local_free=free, cloud_ready=cloud, kind=kind, local_online=online, local_queued=queued)
+    assert got == expected
+
+
+def test_pick_target_multi_gpu_always_cloud_and_rejects_bad_kind():
+    assert runpod.pick_target(local_free=True, cloud_ready=True, gpus_needed=2, kind="long") == "cloud"
+    with pytest.raises(ValueError):
+        runpod.pick_target(local_free=True, cloud_ready=True, kind="medium")
+
+
+def test_local_runner_online_ignores_busy():
+    busy = {"name": "obelisk", "status": "online", "busy": True, "labels": [{"name": "local-gpu"}]}
+    assert runpod.local_runner_online("o/r", "local-gpu", "p", FakeTransport(_runners(busy)))
+    off = dict(busy, status="offline")
+    assert not runpod.local_runner_online("o/r", "local-gpu", "p", FakeTransport(_runners(off)))
+
+
+def test_local_queue_counts_queued_jobs_for_the_label():
+    t = FakeTransport(
+        (200, {"workflow_runs": [{"id": 1}]}),  # queued runs
+        (200, {"jobs": [{"status": "queued", "labels": ["self-hosted", "local-gpu"]},
+                        {"status": "queued", "labels": ["ubuntu-latest"]}]}),
+        (200, {"workflow_runs": [{"id": 2}]}),  # in-progress runs
+        (200, {"jobs": [{"status": "in_progress", "labels": ["self-hosted", "local-gpu"]},
+                        {"status": "queued", "labels": ["self-hosted", "local-gpu"]}]}),
+    )
+    assert runpod.local_queue("o/r", "local-gpu", "p", t) == 2
+    assert "status=queued" in t.calls[0][1] and "/runs/2/jobs" in t.calls[3][1]
+    with pytest.raises(runpod.RunPodError):
+        runpod.local_queue("o/r", "local-gpu", "p", FakeTransport((500, {})))
+
+
+def test_cli_pick_kinds(monkeypatch, capsys):
+    monkeypatch.setenv("GH_RUNNER_PAT", "p")
+    monkeypatch.setenv("RUNPOD_API_KEY", "k")
+    monkeypatch.setattr(runpod, "local_runner_free", lambda repo, label, pat: True)
+    monkeypatch.setattr(runpod, "local_queue", lambda repo, label, pat: 1)
+    runpod.main(["pick", "--repo", "o/r"])
+    assert capsys.readouterr().out.strip() == "cloud"  # someone is already waiting for the 4090
+    monkeypatch.setattr(runpod, "local_runner_free", lambda repo, label, pat: False)
+    monkeypatch.setattr(runpod, "local_runner_online", lambda repo, label, pat: True)
+    runpod.main(["pick", "--repo", "o/r", "--kind", "long"])
+    assert capsys.readouterr().out.strip() == "local"
+
+
+@pytest.mark.parametrize("minutes,approved,gpu,ask", [
+    (20, False, runpod.DEFAULT_GPU, False),
+    (60, False, runpod.DEFAULT_GPU, False),   # an hour on a 4090 stays on a 4090
+    (90, False, runpod.DEFAULT_GPU, True),    # 45 min on a faster card: ask Tora first, stay on a 4090
+    (90, True, runpod.FAST_GPU, False),       # approved (or no reply in 10 min)
+])
+def test_pick_gpu_rules(minutes, approved, gpu, ask):
+    c = runpod.pick_gpu(minutes, approved)
+    assert (c.gpu, c.needs_approval) == (gpu, ask)
+
+
+def test_pick_gpu_short_fast_run_needs_no_approval(monkeypatch):
+    monkeypatch.setattr(runpod, "FAST_GPU_SPEEDUP", 3.0)
+    c = runpod.pick_gpu(75)  # 25 min on the faster card
+    assert c.gpu == runpod.FAST_GPU and not c.needs_approval and c.est_minutes == 25
+
+
+def test_cli_pick_gpu(capsys):
+    runpod.main(["pick-gpu", "--est-minutes", "90"])
+    out = capsys.readouterr()
+    assert out.out.strip() == runpod.DEFAULT_GPU and "go-ahead" in out.err
+    runpod.main(["pick-gpu", "--est-minutes", "90", "--approved"])
+    assert capsys.readouterr().out.strip() == runpod.FAST_GPU
