@@ -60,15 +60,20 @@ class SoundCommands:
                           for f, x, r in zip(m.frequencies, m.damping, ring)]}  # fmt: skip
 
     def render_sound(self, seconds: float, out_dir: str = "", materials: dict | None = None,
-                     listener: list[float] | None = None, max_modes: int = 64) -> dict:  # fmt: skip
+                     listener: list[float] | None = None, max_modes: int = 64, floor: bool = True,
+                     floor_material: str = "concrete", room: str = "") -> dict:  # fmt: skip
         """Simulate the scene's rigid bodies from frame 0 for ``seconds`` and render their impact sounds.
 
         Writes one 48 kHz 32-bit float WAV stem per rigid box (pressure in pascals at 1 m, or at
         ``listener`` with distance and delay), mix.wav, events.json / events.csv (every impact,
         slide and roll) and markers.csv (REAPER markers) into ``out_dir`` (a new temp folder if empty).
         ``materials`` maps box names to acoustic materials (see list_sound_materials); others are
-        guessed from density. The scene and any running simulation are not changed."""
+        guessed from density. Hits ring the objects, add a contact click and thud the floor (its own
+        stem; ``floor_material`` such as concrete or wood, ``floor=False`` for none); slides and drags
+        scrape. ``room`` (booth, room, workshop, hangar) also writes mix_room.wav with a preview reverb.
+        The scene and any running simulation are not changed."""
         from ...core.commands import CommandError
+        from .materials import acoustic
         from .render import SoundSettings, simulate_and_render
 
         if not V.is_number(seconds) or not (0 < seconds <= 600):
@@ -87,7 +92,16 @@ class SoundCommands:
         if unknown:
             raise CommandError(f"materials name objects that are not rigid boxes: {unknown}")
         out = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="orrunfx-sound-"))
-        s = SoundSettings(max_modes=max_modes, listener=tuple(listener) if listener else None)
+        from .room import ROOMS
+
+        if room and room not in ROOMS:
+            raise CommandError(f"unknown room {room!r}; choose from {sorted(ROOMS)}")
+        try:
+            acoustic(floor_material)
+        except KeyError as e:
+            raise CommandError(str(e.args[0])) from None
+        s = SoundSettings(max_modes=max_modes, listener=tuple(listener) if listener else None, floor=floor,
+                          static_material=floor_material, room=room or None)
         try:
             scene = type(self.scene).from_dict(self.scene.to_dict())  # a private copy: the sim must not touch ours
             return simulate_and_render(scene, seconds, out, materials, s)

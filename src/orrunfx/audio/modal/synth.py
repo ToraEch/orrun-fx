@@ -104,12 +104,14 @@ def radiation_weights(model: ModalModel, distance: float = 1.0, rho: float = RHO
 def _ring(
     coef_r: wp.array[wp.float64], coef_c: wp.array[wp.float64], weight: wp.array[wp.float64],
     hit_sample: wp.array[wp.int32], init0: wp.array2d[wp.float64], init1: wp.array2d[wp.float64],
-    n_hits: int, n_samples: int, out: wp.array[wp.float32],
+    n_hits: int, damp: wp.array[wp.float32], drive: wp.array[wp.float32], drive_gain: wp.array[wp.float64],
+    has_drive: int, n_samples: int, out: wp.array[wp.float32],
 ):  # fmt: skip
     k = wp.tid()
     a1 = wp.float64(2.0) * coef_c[k]  # 2 r cos(theta)
     a2 = coef_r[k] * coef_r[k]
     w = weight[k]
+    g = drive_gain[k]
     y0 = wp.float64(0.0)  # q at the current sample
     y1 = wp.float64(0.0)  # q one sample earlier
     h = int(0)
@@ -118,13 +120,17 @@ def _ring(
             y0 = y0 + init0[h, k]
             y1 = y1 + init1[h, k]
             h = h + 1
-        if wp.abs(y0) < wp.float64(1.0e-30) and wp.abs(y1) < wp.float64(1.0e-30):
+        f = wp.float64(0.0)
+        if has_drive == 1:
+            f = g * wp.float64(drive[n])
+        if wp.abs(y0) < wp.float64(1.0e-30) and wp.abs(y1) < wp.float64(1.0e-30) and f == wp.float64(0.0):
             # decayed to nothing: the mode stays silent (and costs nothing) until the next hit
             y0 = wp.float64(0.0)
             y1 = wp.float64(0.0)
             continue
         wp.atomic_add(out, n, wp.float32(w * y0))
-        y2 = a1 * y0 - a2 * y1
+        d = wp.float64(damp[n])  # extra decay over this sample while the object is held by a contact
+        y2 = d * (a1 * y0 - d * a2 * y1) + f
         y1 = y0
         y0 = y2
 
@@ -136,13 +142,43 @@ class Hit:
     gain: float = 1.0  # e.g. 1/r for a listener at distance r (relative to the stem's reference distance)
 
 
+@dataclass
+class Drive:
+    """A continuous force (N, one value per output sample) pushing on the object, e.g. friction while sliding."""
+
+    force: np.ndarray  # (n_samples,)
+    gains: np.ndarray  # (k,) how strongly a unit force moves each mode: phi_k[v] . direction
+    gain: float = 1.0
+
+
+def contact_decay(intervals, n_samples: int, rate: int, rate_per_s: float) -> np.ndarray:
+    """Per-sample decay factors for an object damped at ``rate_per_s`` (1/s) while touching something.
+
+    ``intervals`` are (start, end) times in seconds. A ringing object held against the floor or
+    another object loses energy into it; in free flight it rings on.
+    """
+    d = np.ones(max(n_samples, 1), dtype=np.float32)
+    if rate_per_s <= 0:
+        return d
+    k = np.float32(np.exp(-rate_per_s / rate))
+    for t0, t1 in intervals:
+        i0, i1 = max(int(np.floor(t0 * rate)), 0), min(int(np.ceil(t1 * rate)), n_samples)
+        if i1 > i0:
+            d[i0:i1] = k
+    return d
+
+
 def ring(model: ModalModel, hits: list[Hit], n_samples: int, rate: int = SAMPLE_RATE, distance: float = 1.0,
-         device: str = "cpu") -> np.ndarray:  # fmt: skip
-    """Pressure (Pa, float32, ``n_samples``) of ``model`` struck by ``hits``, heard at ``distance`` m."""
+         device: str = "cpu", decay: np.ndarray | None = None, drives: list[Drive] | None = None) -> np.ndarray:  # fmt: skip
+    """Pressure (Pa, float32, ``n_samples``) of ``model`` struck by ``hits`` and pushed by ``drives``.
+
+    ``decay`` (from :func:`contact_decay`) adds damping while the object is in contact.
+    """
     K = model.count
     out = wp.zeros(max(n_samples, 1), dtype=wp.float32, device=device)
     hits = sorted((h for h in hits if 0.0 <= h.time < n_samples / rate), key=lambda h: h.time)
-    if K == 0 or not hits or n_samples <= 0:
+    drives = [d for d in (drives or []) if np.any(d.force)]
+    if K == 0 or (not hits and not drives) or n_samples <= 0:
         return out.numpy()[:n_samples]
     T = 1.0 / rate
     w = model.omega
@@ -151,29 +187,144 @@ def ring(model: ModalModel, hits: list[Hit], n_samples: int, rate: int = SAMPLE_
     sigma = xi * w
     r = np.exp(-sigma * T)
     c = r * np.cos(wd * T)
-    t = np.array([h.time for h in hits])
-    n0 = np.ceil(t * rate - 1e-9).astype(np.int64)
-    delta = n0 * T - t  # (H,) >= 0, time since the hit at sample n0
-
-    def q(dt):  # free response per unit initial velocity, (H, K)
-        dt = dt[:, None]
-        return np.exp(-sigma * dt) * np.sin(wd * dt) / wd
-
-    amp = np.stack([h.amplitudes * h.gain for h in hits])  # (H, K)
-    init0 = amp * q(delta)
-    init1 = amp * q(delta - T)
-    weight = radiation_weights(model, distance)
-    keep = n0 < n_samples
     dev = device
-    wp.launch(
-        _ring, K,
-        [wp.array(r, dtype=wp.float64, device=dev), wp.array(c, dtype=wp.float64, device=dev),
-         wp.array(weight, dtype=wp.float64, device=dev), wp.array(n0[keep].astype(np.int32), dtype=wp.int32, device=dev),
-         wp.array(init0[keep], dtype=wp.float64, device=dev), wp.array(init1[keep], dtype=wp.float64, device=dev),
-         int(keep.sum()), int(n_samples), out],
-        device=dev,
-    )  # fmt: skip
+    f64 = lambda a: wp.array(np.ascontiguousarray(a, dtype=np.float64), dtype=wp.float64, device=dev)  # noqa: E731
+    coef_r, coef_c, weight = f64(r), f64(c), f64(radiation_weights(model, distance))
+    if decay is None:
+        decay = np.ones(n_samples, dtype=np.float32)
+    if len(decay) < n_samples:
+        raise ValueError("decay must have one value per output sample")
+    damp = wp.array(np.ascontiguousarray(decay[:n_samples], dtype=np.float32), dtype=wp.float32, device=dev)
+    zeros_k = f64(np.zeros(K))
+    no_drive = wp.zeros(1, dtype=wp.float32, device=dev)
+    if hits:
+        t = np.array([h.time for h in hits])
+        n0 = np.ceil(t * rate - 1e-9).astype(np.int64)
+        delta = n0 * T - t  # (H,) >= 0, time since the hit at sample n0
+
+        def q(dt):  # free response per unit initial velocity, (H, K)
+            dt = dt[:, None]
+            return np.exp(-sigma * dt) * np.sin(wd * dt) / wd
+
+        amp = np.stack([h.amplitudes * h.gain for h in hits])  # (H, K)
+        keep = n0 < n_samples
+        wp.launch(
+            _ring, K,
+            [coef_r, coef_c, weight, wp.array(n0[keep].astype(np.int32), dtype=wp.int32, device=dev),
+             wp.array((amp * q(delta))[keep], dtype=wp.float64, ndim=2, device=dev),
+             wp.array((amp * q(delta - T))[keep], dtype=wp.float64, ndim=2, device=dev),
+             int(keep.sum()), damp, no_drive, zeros_k, 0, int(n_samples), out],
+            device=dev,
+        )  # fmt: skip
+    # a force f held for one sample is an impulse f*T: one sample later the mode has moved by f*T*r*sin(wd T)/wd
+    b = T * r * np.sin(wd * T) / wd
+    none_i = wp.zeros(1, dtype=wp.int32, device=dev)
+    none_2d = wp.zeros((1, K), dtype=wp.float64, device=dev)
+    for d in drives:
+        if len(d.force) < n_samples:
+            raise ValueError("a drive needs one force value per output sample")
+        wp.launch(
+            _ring, K,
+            [coef_r, coef_c, weight, none_i, none_2d, none_2d, 0, damp,
+             wp.array(np.ascontiguousarray(d.force[:n_samples], dtype=np.float32), dtype=wp.float32, device=dev),
+             f64(d.gains * d.gain * b), 1, int(n_samples), out],
+            device=dev,
+        )  # fmt: skip
     return out.numpy()
+
+
+# -- contact click (acceleration noise) -------------------------------------------------
+
+
+def click(impulse: float, mass: float, radius: float, tau: float, n_samples: int, time: float, rate: int = SAMPLE_RATE,
+          distance: float = 1.0, rho: float = RHO_AIR, c: float = C_AIR,
+          lowest_hz: float | None = None) -> tuple[int, np.ndarray]:  # fmt: skip
+    """The click of a rigid body being knocked: (first sample, pressure samples in Pa at ``distance``).
+
+    A hit changes the whole body's velocity within the contact time, and the air it shoves aside
+    radiates a short pulse, the "acceleration noise" of Chadwick, Zheng and James (2012). For a
+    compact sphere of radius R with acceleration a(t) along the hit, the far field is
+    ``p = rho R^3 cos(angle) / (2 c r) * da/dt``; we use the rms over directions (1/sqrt(3)).
+    The force is a Hann pulse (smooth, so little aliasing) lasting the Hertz contact time, stretched
+    by the time sound takes to cross the body, since a body that is not small against the
+    wavelength cannot radiate a sharper pulse than that.
+
+    Only a body that stays rigid during the contact is knocked as a whole. One whose lowest
+    vibration (``lowest_hz``) is slow against the contact time bends instead, and that energy
+    is already in its modes, so the click is scaled by ``x^2 / (1 + x^2)`` with
+    ``x = lowest_hz * contact time``: full for a pebble, almost nothing for a plank.
+    """
+    if impulse <= 0 or mass <= 0 or radius <= 0:
+        return 0, np.zeros(0, dtype=np.float32)
+    tau = float(np.hypot(tau, np.pi * radius / c))
+    n = max(int(np.ceil(tau * rate)) + 2, 4)
+    i0 = int(np.floor(time * rate))
+    t = (i0 + np.arange(n)) / rate - time
+    inside = (t >= 0) & (t <= tau)
+    # force F = (J/tau) (1 - cos(2 pi t/tau)); acceleration F/m; jerk = (J/(m tau)) (2 pi/tau) sin(2 pi t/tau)
+    jerk = np.where(inside, impulse / (mass * tau) * (2 * np.pi / tau) * np.sin(2 * np.pi * t / tau), 0.0)
+    p = rho * radius**3 / (2.0 * c * distance) / np.sqrt(3.0) * jerk
+    if lowest_hz is not None:
+        x2 = (lowest_hz * tau) ** 2
+        p = p * x2 / (1.0 + x2)
+    keep = (i0 + np.arange(n) >= 0) & (i0 + np.arange(n) < n_samples)
+    return max(i0, 0), p[keep].astype(np.float32)
+
+
+# -- friction ------------------------------------------------------------------------------
+
+_PROFILE_STEP = 2.0e-5  # m between samples of the surface profile
+_PROFILE_N = 1 << 18  # 5.2 m of surface, looped
+
+
+def surface_profile(seed: int = 0, slope: float = 1.0, smooth: float = 0.0) -> np.ndarray:
+    """A unit-rms fractal surface height profile: power ~ 1/(spatial frequency)^slope.
+
+    ``smooth`` (m) averages it over a contact patch of that length, which is what turns a
+    scrape into a rumble when something rolls.
+    """
+    rng = np.random.default_rng(seed)
+    spec = np.fft.rfft(rng.standard_normal(_PROFILE_N))
+    k = np.fft.rfftfreq(_PROFILE_N, _PROFILE_STEP)
+    shape = np.zeros_like(k)
+    shape[1:] = k[1:] ** (-slope / 2.0)
+    if smooth > 0:
+        shape *= np.sinc(k * smooth)
+    h = np.fft.irfft(spec * shape, _PROFILE_N)
+    return (h / h.std()).astype(np.float32)
+
+
+def friction_force(times, speeds, forces, n_samples: int, rate: int = SAMPLE_RATE, roughness: float = 0.1,
+                   profile: np.ndarray | None = None) -> np.ndarray:  # fmt: skip
+    """Force (N per sample) of a contact dragged over a rough surface.
+
+    ``times``, ``speeds`` (m/s along the surface) and ``forces`` (normal force, N) are the contact's
+    track from the simulation. The contact reads the surface profile at the distance travelled,
+    so pitch rises with speed; the push scales with the normal force and ``roughness``.
+    """
+    times, speeds, forces = (np.asarray(a, dtype=np.float64) for a in (times, speeds, forces))
+    out = np.zeros(n_samples, dtype=np.float32)
+    if len(times) == 0:
+        return out
+    profile = surface_profile() if profile is None else profile
+    i0 = max(int(np.ceil(times[0] * rate)), 0)
+    i1 = min(int(np.floor(times[-1] * rate)) + 1, n_samples)
+    if i1 <= i0:
+        return out
+    t = np.arange(i0, i1) / rate
+    v = np.interp(t, times, speeds)
+    f = np.interp(t, times, forces)
+    x = np.cumsum(v) / rate / _PROFILE_STEP
+    j = np.floor(x).astype(np.int64)
+    frac = (x - j).astype(np.float32)
+    h = profile[j % _PROFILE_N] * (1 - frac) + profile[(j + 1) % _PROFILE_N] * frac
+    env = np.ones(len(t))
+    ramp = min(len(t) // 2, int(0.005 * rate))  # 5 ms fades: a slide starts and stops without a click
+    if ramp > 0:
+        env[:ramp] = np.linspace(0, 1, ramp)
+        env[-ramp:] = np.linspace(1, 0, ramp)
+    out[i0:i1] = (roughness * f * h * env).astype(np.float32)
+    return out
 
 
 def ring_time(model: ModalModel, db: float = 60.0) -> float:

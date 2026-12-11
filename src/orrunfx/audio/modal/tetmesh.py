@@ -82,10 +82,11 @@ def _cells_for(size: np.ndarray, resolution: float) -> np.ndarray:
     return np.maximum(1, np.round(size / resolution).astype(np.int64))
 
 
-def box(half_extents, resolution: float | None = None, cells: int | tuple | None = None) -> TetMesh:
+def box(half_extents, resolution: float | None = None, cells: int | tuple | None = None, min_cells: int = 2) -> TetMesh:
     """A box centred on the origin. Give ``resolution`` (cell size in metres) or ``cells`` per axis.
 
-    Each axis gets at least two cells so thin boxes can still bend.
+    Each axis gets at least ``min_cells`` cells (two by default, so thin boxes can
+    bend with linear elements; quadratic elements bend with one).
     """
     size = 2.0 * np.asarray(half_extents, dtype=np.float64)
     if np.any(size <= 0):
@@ -94,7 +95,7 @@ def box(half_extents, resolution: float | None = None, cells: int | tuple | None
         n = np.broadcast_to(np.asarray(cells, dtype=np.int64), (3,)).copy()
     else:
         n = _cells_for(size, resolution or float(size.min()) / 3.0)
-    n = np.maximum(n, 2)
+    n = np.maximum(n, max(1, int(min_cells)))
     grid = np.stack(np.meshgrid(*[np.arange(k) for k in n], indexing="ij"), -1).reshape(-1, 3)
     return _from_cells(grid, -size / 2.0, size / n)
 

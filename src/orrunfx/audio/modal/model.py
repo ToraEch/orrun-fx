@@ -61,14 +61,14 @@ class ModalModel:
             path, frequencies=self.frequencies, damping=self.damping, shapes=self.shapes,
             surface_points=self.surface_points, surface_normals=self.surface_normals, mass=self.mass,
             centroid=self.centroid, size=self.size,
-            material=np.array([m.name, m.youngs, m.poisson, m.density, m.alpha, m.beta, m.source], dtype=object),
+            material=np.array([m.name, m.youngs, m.poisson, m.density, m.alpha, m.beta, m.source, m.eta], dtype=object),
         )  # fmt: skip
 
     @classmethod
     def load(cls, path) -> "ModalModel":
         d = np.load(path, allow_pickle=True)
-        n, E, nu, rho, a, b, src = d["material"].tolist()
-        mat = AcousticMaterial(n, float(E), float(nu), float(rho), float(a), float(b), src)
+        n, E, nu, rho, a, b, src, eta = d["material"].tolist()
+        mat = AcousticMaterial(n, float(E), float(nu), float(rho), float(a), float(b), src, float(eta))
         return cls(mat, d["frequencies"], d["damping"], d["shapes"], d["surface_points"], d["surface_normals"],
                    float(d["mass"]), d["centroid"], float(d["size"]))  # fmt: skip
 
@@ -119,7 +119,7 @@ def cache_dir() -> Path:
 
 def cache_key(mesh: TetMesh, material: AcousticMaterial, max_modes: int, max_hz: float, order: int = 2) -> str:
     h = hashlib.sha256()
-    h.update(b"modal-v2")
+    h.update(b"modal-v3")
     h.update(np.ascontiguousarray(mesh.vertices, np.float64).tobytes())
     h.update(np.ascontiguousarray(mesh.tets, np.int32).tobytes())
     h.update(repr((material, max_modes, float(max_hz), order)).encode())
