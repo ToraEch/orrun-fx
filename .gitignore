@@ -11,3 +11,4 @@ caches/
 *.blend1
 coverage.xml
 .coverage
+packaging/build/

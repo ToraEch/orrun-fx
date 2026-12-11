@@ -1,0 +1,48 @@
+# -*- mode: python -*-
+# SPDX-License-Identifier: GPL-3.0-or-later
+# PyInstaller recipe for orrunfx.exe (one folder, no console).  pyinstaller packaging/orrunfx.spec
+import os
+
+from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
+
+here = os.path.dirname(os.path.abspath(SPEC))  # noqa: F821
+datas, binaries, hidden = [], [], []
+# Warp ships its native runtime and kernel sources; Newton loads solver modules and data by name.
+for pkg in ("warp", "newton"):
+    d, b, h = collect_all(pkg)
+    datas += d
+    binaries += b
+    hidden += h
+datas += collect_data_files("orrunfx")  # icons, themes
+# Warp loads its runtime (warp.dll / warp-clang.dll, or .so on Linux) from warp/bin by path, so
+# PyInstaller's import analysis never sees it: copy the folder as it is.
+import importlib.util  # noqa: E402
+
+warp_bin = os.path.join(os.path.dirname(importlib.util.find_spec("warp").origin), "bin")
+datas += [(warp_bin, os.path.join("warp", "bin"))]
+hidden += collect_submodules("orrunfx") + collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli")) + ["OpenGL.platform.win32", "OpenGL.arrays.numpymodule"]
+
+icon = os.path.join(here, "build", "orrunfx.ico")
+
+a = Analysis(  # noqa: F821
+    [os.path.join(here, "launch.py")],
+    pathex=[os.path.join(here, "..", "src")],
+    datas=datas,
+    binaries=binaries,
+    hiddenimports=hidden,
+    excludes=["tkinter", "matplotlib", "IPython", "pytest"],
+    # Warp compiles kernels from their Python source, so packages that define kernels ship as .py files
+    module_collection_mode={"warp": "py", "newton": "py", "orrunfx": "py"},
+)
+pyz = PYZ(a.pure)  # noqa: F821
+exe = EXE(  # noqa: F821
+    pyz,
+    a.scripts,
+    [],
+    exclude_binaries=True,
+    name="orrunfx",
+    console=False,
+    icon=icon if os.path.exists(icon) else None,
+    version=os.path.join(here, "build", "version.txt") if os.path.exists(os.path.join(here, "build", "version.txt")) else None,
+)
+coll = COLLECT(exe, a.binaries, a.datas, name="orrunfx")  # noqa: F821
