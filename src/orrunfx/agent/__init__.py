@@ -27,7 +27,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
               "set_coupling", "remove_coupling", "describe_params", "save_scene", "load_scene"),
     "nodes": ("describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node", "get_node",
               "set_node_param", "connect", "disconnect", "set_node_layout"),
-    "cloth": ("plan_outfit", "dress", "attach", "detach", "list_materials"),
+    "cloth": ("plan_outfit", "dress", "import_character", "attach", "detach", "list_materials"),
     "run": ("build", "step", "reset", "get_scene_stats"),
     "cache": ("start_recording", "export_cache"),
     "history": ("undo", "redo", "get_history"),

@@ -140,7 +140,8 @@ def validate_scene(scene, known: set | None = None) -> None:
                     known.clear()
                 known.add(key)
     for kind, objs in (("garment", scene.garments), ("strap", scene.straps), ("hardware", scene.hardware),
-                       ("animated_box", scene.animated_boxes)):
+                       ("animated_box", scene.animated_boxes),
+                       ("mesh_collider", getattr(scene, "mesh_colliders", []))):
         for o in objs:
             check_name(o.name)
             if o.name in seen:

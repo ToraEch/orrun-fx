@@ -81,3 +81,21 @@ jobs:
         run: python -m pip install -e ".[dev,zozo]"
       - name: ZOZO tests
         run: python -m pytest -q -m zozo tests/cloth tests/solvers  # ZOZO tests live here; tests/app needs Qt libs these jobs lack
+
+  blender:
+    # Final renders go through Blender: build a scene from a small cache and render a frame with Cycles
+    # on the CPU, using Blender as a Python module (bpy wheels exist for one Python version per release).
+    name: Blender render (bpy)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Blender's system libraries
+        run: sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxi6 libxkbcommon0 libsm6 libxrender1 libxxf86vm1 libxfixes3
+      - name: Install
+        run: python -m pip install "bpy==5.3.*" numpy pytest && python -m pip install --no-deps -e .
+      - name: Render tests
+        run: python -m pytest -q tests/render tests/core/test_cache.py
