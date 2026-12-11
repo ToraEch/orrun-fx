@@ -45,7 +45,18 @@ Replayed frames are bit-identical to stepped frames (tests/core/test_frame_graph
 | fast | 1.39 s | 0.68 s |
 | repeatable | 1.56 s | 0.80 s |
 
-4090 numbers with frame graphs: to be measured.
+Gate scene on Obelisk (spacing 0.04, 24 frames):
+
+| Run | 24 frames | Per frame |
+| --- | ---: | ---: |
+| 4090, fast, frame graphs | 0.82 s | 34 ms |
+| 4090, fast, stepped | 3.15 s | 131 ms |
+| 4090, repeatable (always stepped) | 10.15 s | 423 ms |
+| CPU, fast, frame graphs | 13.73 s | 572 ms |
+
+On the 4090 that is 39x faster than before the fast/repeatable switch and 17x faster than the CPU.
+On the CPU the gain shrinks as scenes grow (about 7% here), because CPU time is kernel work, not launches.
+On CUDA, fast runs with and without graphs differ only by the usual noise of unordered atomics.
 
 ## Next
 
