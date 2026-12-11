@@ -17,7 +17,8 @@ from typing import Any
 
 from . import params as P
 
-SOLVERS = ("rigid", "fluid")
+SOLVERS = ("rigid", "fluid", "cloth", "anim")
+CLOTH_BACKENDS = ("auto", "vbd", "zozo", "nedo")
 COUPLING_MODES = ("one_way", "lagged", "strong")
 MAX_NAME = 128
 MAX_SEED = 2**32 - 1
@@ -102,6 +103,7 @@ def validate_scene(scene, known: set | None = None) -> None:
     P.validate("settings", "gravity", s.gravity)
     check_int(s.seed, "seed", 0, MAX_SEED)
     check_device(s.device)
+    check_choice(s.cloth_backend, CLOTH_BACKENDS, "cloth backend")
     if scene.tank is not None:
         check_box(scene.tank.lo, scene.tank.hi, "tank")
     seen: set[str] = set()
@@ -135,6 +137,19 @@ def validate_scene(scene, known: set | None = None) -> None:
                 if len(known) > 200_000:
                     known.clear()
                 known.add(key)
+    for kind, objs in (("garment", scene.garments), ("strap", scene.straps), ("hardware", scene.hardware),
+                       ("animated_box", scene.animated_boxes)):
+        for o in objs:
+            check_name(o.name)
+            if o.name in seen:
+                raise ValueError(f"object {o.name!r} appears twice")
+            seen.add(o.name)
+            check_choice(o.solver, SOLVERS, "solver")
+            _check_finite(o, f"{kind} {o.name!r}")
+    for a in scene.attachments:
+        if a.object not in seen or (a.target != "world" and a.target not in seen):
+            raise ValueError(f"attachment {a.object!r} → {a.target!r} points at a missing object")
+        _check_finite(a, f"attachment of {a.object!r}")
     for r in scene.coupling:
         if not isinstance(r, dict) or set(r) != {"source", "target", "mode"}:
             raise ValueError(f"a coupling rule is {{source, target, mode}}, got {r!r}")
@@ -159,7 +174,30 @@ def validate_scene(scene, known: set | None = None) -> None:
         check_vec(v, f"position of node {k!r}", 2)
 
 
+def _check_finite(v, what: str, depth: int = 0) -> None:
+    """Every number inside a (nested) dataclass, list or tuple must be finite."""
+    if depth > 8:
+        raise ValueError(f"{what} is nested too deeply")
+    if isinstance(v, bool) or v is None or isinstance(v, str):
+        return
+    if isinstance(v, int | float):
+        if not math.isfinite(v):
+            raise ValueError(f"{what} holds a non-finite number")
+        return
+    if isinstance(v, list | tuple):
+        for x in v:
+            _check_finite(x, what, depth + 1)
+        return
+    if isinstance(v, dict):
+        for x in v.values():
+            _check_finite(x, what, depth + 1)
+        return
+    if hasattr(v, "__dataclass_fields__"):
+        for f in fields(v):
+            _check_finite(getattr(v, f.name), what, depth + 1)
+
+
 __all__ = [
-    "COUPLING_MODES", "MAX_STEP_FRAMES", "SOLVERS", "check_box", "check_choice", "check_device", "check_int",
+    "CLOTH_BACKENDS", "COUPLING_MODES", "MAX_STEP_FRAMES", "SOLVERS", "check_box", "check_choice", "check_device", "check_int",
     "check_name", "check_object_params", "check_vec", "is_number", "particle_estimate", "validate_scene",
 ]  # fmt: skip

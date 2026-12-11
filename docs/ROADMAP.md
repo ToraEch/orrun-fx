@@ -18,7 +18,8 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 - **Stiff gear** (leather straps, tethers, pouches): VBD with high bending, and Stable Cosserat Rods via YarnBall (GPL-3.0). Solver chosen per object.
 - **Pattern-and-sewing node:** garments need flat sewing patterns as rest shapes (lesson from the NeDO tests: draped rest shapes overstretch).
 - **Rigid destruction:** Voronoi pre-fracture + AVBD rigid bodies; Mixed MPM for concrete and crumbling soil.
-- Optional: ZOZO contact solver for offline hero cloth; cloth-fit for garment retargeting.
+- **ZOZO contact solver (core):** st-tech `ppf-contact-solver` (Apache 2.0, CUDA) is a core cloth backend, not an option. It gives intersection-free contact for hero garments, layered outfits and stiff leather straps, and runs on the RTX 4090. VBD stays the fast interactive backend. Cloth-fit for garment retargeting.
+- **Describe an outfit:** type a description ("Kestrel's worn leather jacket with a high collar") or give a reference image, and get flat sewing patterns that our sewing step drapes. Built on a parametric pattern program in the style of GarmentCode (MIT), with image-to-pattern models such as ChatGarment and AIpparel where their licences allow. Accessories and tools (belts, buckles, holsters, pouches, a spell focus) come from the hardware library or imported models and attach through the strap and hardware system. Scheduled after stiff straps and ZOZO.
 - **Hardware on garments:** import modeled pieces (buckles, clasps, rings, rivets, armour plates, zips) from FBX, OBJ, USD or glTF and attach them to cloth. Each piece carries physical properties (mass or density, stiffness, how it bends or stays rigid, friction, collision thickness). Rigid parts ride on the cloth through pinned attachments; flexible parts (leather straps, rubber) use rods or stiff VBD. Parts couple both ways: a heavy buckle drags the strap down, and the cloth wraps around it.
 - **Physical material library:** reusable presets that pair how a material behaves with how it looks (an OpenPBR / MaterialX shader): steel, brass, aluminium, leather, nylon webbing, rubber, cotton, silk and more. Drag a preset onto any part, tweak it, and save your own.
 - **Straps through buckles:** the attachment system is designed from the start for straps that thread through buckles, fold back, latch, and get adjusted on camera. It is built in stages:
@@ -26,6 +27,8 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
   2. Sliding attachments: a strap (as a rod) slides through a loop or buckle frame with friction, so it can be tightened or loosened by pulling (phase 2).
   3. Switchable constraints: latches, snaps and pins that engage or release at a chosen frame or when parts touch, keyframable or triggered by a character's hand (stretch goal).
   4. Interactive adjustment: a character tightens or unbuckles a strap in a shot, driven by animation contacts (stretch goal). Until then, animate the adjustment with a rig and let the sim handle the loose parts.
+
+**Progress:** the cloth engine's first milestone is in (pattern garments, sewing, straps, hardware, materials, animated colliders, VBD adapter in the coupler) with its own cloth gate: see [CLOTH.md](CLOTH.md). The ZOZO contact solver is in as the core cloth backend and holds stiff leather at its real stiffness. Next: describe an outfit, straps through buckles, mesh colliders and hardware, destruction. Garment checklist against Marvelous Designer: [GARMENT_PARITY.md](GARMENT_PARITY.md).
 
 **Gate:** the cryo pod hull breaks apart on impact while a pilot in a cryosuit with straps is thrown around inside; cloth collides with debris through the coupler.
 
@@ -103,6 +106,7 @@ Any AI model can drive orrun-fx through MCP, which is model-neutral: Claude, loc
 - **Verified clients:** each release is tested end to end with Claude and with a local Hermes agent: build the gate scene, run it, and read the results through MCP alone.
 - **Full API by default:** the MCP server always exposes everything the app can do; nothing is held back for any model.
 - **Optional small-context mode:** a client can choose to load tools in groups (scene, run, cache, and later nodes, presets, render) and ask for compact results. This is only a loading option for models with small context windows, never a cap on what the API can do.
+- **Done (phase 1):** skill, MCP resource, tool groups and in-process MCP tests; see [AGENTS.md](AGENTS.md).
 - **Shipped agent skill:** a guide that ships with the app and is readable by any agent. It covers what each node and tool does, step-by-step recipes (fluid tank, cryo pod crash, spell presets) and best practices (units, substeps, coupling choices). The same text is served as an MCP resource and installed as a Claude skill.
 - **Agent panel in the UI:** shows every call any agent makes, with one-click undo (see UI_DESIGN.md).
 

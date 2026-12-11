@@ -7,6 +7,13 @@ simulated objects, each tagged with the solver that owns it. Solver adapters
 turn their objects into Warp arrays when the simulation is built.
 
 Phase 1 stores scenes as JSON; USD comes later.
+
+Cloth objects (phase 2): garments are sewn from flat ``Panel`` outlines;
+``Strap`` is a strip of stiff sheet (leather, webbing); ``Hardware`` is a
+rigid piece (buckle, ring, plate) that rides on cloth; ``Attachment`` pins a
+part of a garment or strap to hardware, a collider or the world.
+``AnimatedBox`` is a keyframed collider (a stand-in for a character or prop
+until animated meshes and mocap come in).
 """
 
 from __future__ import annotations
@@ -19,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 Vec3 = tuple[float, float, float]
+Vec2 = tuple[float, float]
 
 
 @dataclass
@@ -27,6 +35,9 @@ class Settings:
     gravity: Vec3 = (0.0, 0.0, -9.81)  # Z up, metres
     seed: int = 0
     device: str | None = None  # None = best available ("cuda:0" on RTX, else "cpu")
+    # cloth solver: "zozo" (ZOZO contact solver, the hero backend), "vbd" (Newton VBD, fast, two-way with
+    # rigid bodies) or "auto" (ZOZO when it is installed and the scene suits it, else VBD)
+    cloth_backend: str = "auto"
 
 
 @dataclass
@@ -64,11 +75,129 @@ class FluidBlock:
 
 
 @dataclass
+class Panel:
+    """A flat pattern piece. Outline points are (u, v) in metres, in order around the piece.
+
+    Edge i runs from outline[i] to outline[i + 1] (the last edge closes the loop).
+    Placement: (u, v) maps to local (x, y), then ``rotation`` (XYZ Euler,
+    degrees) and ``position`` place it; ``wrap_radius`` > 0 rolls it around a
+    body-sized cylinder first.
+    """
+
+    name: str
+    outline: list[Vec2]
+    position: Vec3 = (0.0, 0.0, 0.0)
+    rotation: Vec3 = (0.0, 0.0, 0.0)
+    wrap_radius: float = 0.0
+    material: str = "cotton"
+
+
+@dataclass
+class Seam:
+    """Sews edge ``a_edge`` of panel ``a`` to edge ``b_edge`` of panel ``b``.
+
+    ``reverse`` (the usual case for two panels facing each other) joins the
+    start of edge a to the end of edge b.
+    """
+
+    a: str
+    a_edge: int
+    b: str
+    b_edge: int
+    reverse: bool = True
+    stiffness: float = 2.0e3  # N/m per seam point while sewing
+
+
+@dataclass
+class Garment:
+    name: str
+    panels: list[Panel] = field(default_factory=list)
+    seams: list[Seam] = field(default_factory=list)
+    resolution: float = 0.02  # target triangle edge length [m]
+    sew_time: float = 0.5  # seconds at the start with frictionless contact so seams can close
+    solver: str = "cloth"
+
+
+@dataclass
+class Strap:
+    """A strip of sheet material from ``start`` to ``end``; ``across`` sets which way its width faces."""
+
+    name: str
+    start: Vec3
+    end: Vec3
+    width: float = 0.025
+    material: str = "leather"
+    across: Vec3 | None = None  # default: horizontal, perpendicular to the strap
+    resolution: float = 0.01
+    solver: str = "cloth"
+
+
+@dataclass
+class Hardware:
+    """A rigid piece riding on cloth (buckle, ring, clasp, plate). Box-shaped until mesh import lands."""
+
+    name: str
+    position: Vec3
+    half_extents: Vec3
+    rotation: Vec3 = (0.0, 0.0, 0.0)  # XYZ Euler, degrees
+    material: str = "steel"
+    density: float | None = None  # overrides the material's density [kg/m^3]
+    velocity: Vec3 = (0.0, 0.0, 0.0)
+    solver: str = "cloth"
+
+
+@dataclass
+class Attachment:
+    """Pins part of a garment or strap to something.
+
+    ``where``: for a strap "start" or "end"; for a garment "panel:edge"
+    (an outline edge, e.g. "front:2") or "panel:edge:k" for one point.
+    ``target``: "world" (fixed in space), a Hardware name, or a collider
+    object such as an AnimatedBox or RigidBox (the body drives the cloth).
+    ``stiffness`` in N/m; ``None`` is a hard pin.
+    ``length`` (straps only): also pin everything within this distance of the
+    end, like a riveted or stitched patch. 0 pins only the end row, which acts
+    as a hinge (a strap looped over a buckle bar).
+    """
+
+    object: str
+    where: str
+    target: str = "world"
+    stiffness: float | None = None
+    length: float = 0.0
+
+
+@dataclass
+class Keyframe:
+    time: float  # seconds
+    position: Vec3
+    rotation: Vec3 = (0.0, 0.0, 0.0)  # XYZ Euler, degrees
+
+
+@dataclass
+class AnimatedBox:
+    """A box that follows keyframes (linear in position, slerp in rotation) and pushes other objects."""
+
+    name: str
+    half_extents: Vec3
+    keys: list[Keyframe] = field(default_factory=list)
+    solver: str = "anim"
+
+
+CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes")
+
+
+@dataclass
 class Scene:
     settings: Settings = field(default_factory=Settings)
     tank: Tank | None = None
     rigid_boxes: list[RigidBox] = field(default_factory=list)
     fluids: list[FluidBlock] = field(default_factory=list)
+    garments: list[Garment] = field(default_factory=list)
+    straps: list[Strap] = field(default_factory=list)
+    hardware: list[Hardware] = field(default_factory=list)
+    animated_boxes: list[AnimatedBox] = field(default_factory=list)
+    attachments: list[Attachment] = field(default_factory=list)
     # Coupling rules: {"source": solver, "target": solver, "mode": "one_way" | "lagged" | "strong"}
     coupling: list[dict[str, str]] = field(default_factory=list)
     # Timeline markers for shot notes: {"frame": int, "name": str, "note": str}, sorted by frame
@@ -80,31 +209,44 @@ class Scene:
     graph: dict[str, Any] | None = None
 
     # -- object access ----------------------------------------------------
-    def object_names(self) -> list[str]:
-        return [o.name for o in self.rigid_boxes] + [f.name for f in self.fluids]
+    def _lists(self) -> dict[type, list]:
+        return {
+            RigidBox: self.rigid_boxes,
+            FluidBlock: self.fluids,
+            Garment: self.garments,
+            Strap: self.straps,
+            Hardware: self.hardware,
+            AnimatedBox: self.animated_boxes,
+        }
 
-    def find(self, name: str) -> RigidBox | FluidBlock:
-        for obj in [*self.rigid_boxes, *self.fluids]:
+    def objects(self) -> list:
+        return [o for lst in self._lists().values() for o in lst]
+
+    def object_names(self) -> list[str]:
+        return [o.name for o in self.objects()]
+
+    def find(self, name: str):
+        for obj in self.objects():
             if obj.name == name:
                 return obj
         raise KeyError(f"no object named {name!r}")
 
-    def add(self, obj: RigidBox | FluidBlock) -> None:
+    def add(self, obj) -> None:
         if obj.name in self.object_names():
             raise ValueError(f"object {obj.name!r} already exists")
-        if isinstance(obj, RigidBox):
-            self.rigid_boxes.append(obj)
-        elif isinstance(obj, FluidBlock):
-            self.fluids.append(obj)
-        else:
-            raise TypeError(type(obj))
+        try:
+            self._lists()[type(obj)].append(obj)
+        except KeyError:
+            raise TypeError(type(obj)) from None
 
     def remove(self, name: str) -> None:
         obj = self.find(name)
-        if isinstance(obj, RigidBox):
-            self.rigid_boxes.remove(obj)
-        else:
-            self.fluids.remove(obj)
+        self._lists()[type(obj)].remove(obj)
+        self.attachments = [a for a in self.attachments if name not in (a.object, a.target)]
+
+    def colliders(self) -> list:
+        """Objects other solvers see as colliders, in a fixed order: rigid boxes, then animated boxes."""
+        return [*self.rigid_boxes, *self.animated_boxes]
 
     # -- serialization ----------------------------------------------------
     def to_dict(self) -> dict[str, Any]:
@@ -126,6 +268,11 @@ class Scene:
             tank=Tank(**fix(data["tank"])) if data.get("tank") else None,
             rigid_boxes=[RigidBox(**fix(b)) for b in data.get("rigid_boxes", [])],
             fluids=[FluidBlock(**fix(f)) for f in data.get("fluids", [])],
+            garments=[garment_from_dict(g) for g in data.get("garments", [])],
+            straps=[Strap(**fix(x)) for x in data.get("straps", [])],
+            hardware=[Hardware(**fix(x)) for x in data.get("hardware", [])],
+            animated_boxes=[animated_box_from_dict(x) for x in data.get("animated_boxes", [])],
+            attachments=[Attachment(**x) for x in data.get("attachments", [])],
             coupling=list(data.get("coupling", [])),
             markers=[dict(m) for m in data.get("markers", [])],
             node_layout={k: list(v) for k, v in data.get("node_layout", {}).items()},
@@ -183,3 +330,26 @@ def atomic_write_text(path: Path, text: str) -> None:
         except OSError:
             pass
         raise
+
+
+def _tup(v):
+    return tuple(v) if isinstance(v, list) else v
+
+
+def panel_from_dict(d: dict) -> Panel:
+    d = dict(d)
+    d["outline"] = [tuple(p) for p in d["outline"]]
+    return Panel(**{k: (v if k == "outline" else _tup(v)) for k, v in d.items()})
+
+
+def garment_from_dict(d: dict) -> Garment:
+    d = dict(d)
+    d["panels"] = [p if isinstance(p, Panel) else panel_from_dict(p) for p in d.get("panels", [])]
+    d["seams"] = [s if isinstance(s, Seam) else Seam(**s) for s in d.get("seams", [])]
+    return Garment(**d)
+
+
+def animated_box_from_dict(d: dict) -> AnimatedBox:
+    d = {k: _tup(v) for k, v in d.items()}
+    d["keys"] = [k if isinstance(k, Keyframe) else Keyframe(**{a: _tup(b) for a, b in k.items()}) for k in d.get("keys", [])]
+    return AnimatedBox(**d)

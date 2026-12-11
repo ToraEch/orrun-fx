@@ -39,6 +39,7 @@ orrun-fx is an original work. It is built from published papers, public document
 - [Roadmap](docs/ROADMAP.md): phases and the test shot that gates each one
 - [Phase 1 spec](docs/PHASE1_SPEC.md): the multi-solver coupling framework
 - [UI design](docs/UI_DESIGN.md): goals and standards for the interface
+- [Cloth engine](docs/CLOTH.md): garments from sewing patterns, straps, hardware and the phase-2 cloth gate
 
 ## Layout
 
@@ -60,6 +61,7 @@ python -m venv .venv
 .venv\Scripts\activate          # Windows; use source .venv/bin/activate elsewhere
 pip install -e .[dev]
 python -m orrunfx.gate --seconds 10 --usd gate.usda   # runs the phase-1 gate
+python -m orrunfx.cloth.gate --device cuda:0          # runs the phase-2 cloth gate
 python -m pytest                                      # add -m "not slow" to skip simulations
 python -m orrunfx.mcp                                 # MCP server on stdio
 python -m orrunfx.app                                 # the app (first window)
@@ -91,3 +93,4 @@ NVIDIA CUDA redistributables are not part of this repository and follow NVIDIA's
 
 Testing, including the UI stress tests: [docs/TESTING.md](docs/TESTING.md).
 Windows installer, built and tested on every PR: [docs/WINDOWS_APP.md](docs/WINDOWS_APP.md).
+Driving it from Claude, Hermes or any MCP agent: [docs/AGENTS.md](docs/AGENTS.md).

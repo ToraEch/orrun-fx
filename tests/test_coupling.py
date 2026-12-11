@@ -65,3 +65,54 @@ def test_clock_and_reset():
     assert sched.frame == 2 and sched.time == pytest.approx(2 / 24)
     sched.reset()
     assert sched.frame == 0 and "rigid.reset" in log
+
+
+def test_timed_solvers_follow_the_clock():
+    log = []
+
+    class Timed(FakeSolver):
+        substeps = 0
+
+        def advance_to(self, t):
+            self.log.append(("t", round(t, 6)))
+
+    timed = Timed("anim", 0, log)
+    timed.substeps = 0
+    cloth = FakeSolver("cloth", 4, log)
+    solvers = {"anim": timed, "cloth": cloth}
+    sched = Scheduler(solvers, Coupler(solvers, [CouplingRule("anim", "cloth", CouplingMode.ONE_WAY)]), fps=24)
+    assert sched.sync_steps == 4
+    sched.step_frame()
+    times = [x[1] for x in log if isinstance(x, tuple)]
+    assert times == [round(i / 96, 6) for i in range(4)]
+    assert len(cloth.received_colliders) == 4
+
+
+def test_needs_a_stepped_solver():
+    class Timed(FakeSolver):
+        def advance_to(self, t): ...
+
+    t = Timed("anim", 0, [])
+    with pytest.raises(ValueError):
+        Scheduler({"anim": t}, Coupler({"anim": t}, []), fps=24)
+
+
+def test_reactions_from_several_solvers_are_summed():
+    import numpy as np
+    import warp as wp
+
+    from orrunfx.coupling.interfaces import ForceBatch
+
+    def batch(v):
+        return ForceBatch(wp.array([wp.vec3(*v)], dtype=wp.vec3, device="cpu"), wp.array([wp.vec3(*v)], dtype=wp.vec3, device="cpu"))
+
+    log = []
+    rigid = FakeSolver("rigid", 4, log)
+    a, b = FakeSolver("fluid", 4, log), FakeSolver("cloth", 4, log)
+    a.reaction_forces = lambda s: batch((1, 0, 0))
+    b.reaction_forces = lambda s: batch((0, 0, -2))
+    solvers = {"rigid": rigid, "fluid": a, "cloth": b}
+    c = Coupler(solvers, [CouplingRule("rigid", "fluid"), CouplingRule("rigid", "cloth")])
+    c.pull_forces()
+    assert len(rigid.received_forces) == 1
+    assert np.allclose(rigid.received_forces[0].force.numpy(), [[1, 0, -2]])

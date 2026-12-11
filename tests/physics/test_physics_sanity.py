@@ -129,3 +129,14 @@ def test_extreme_settings_never_explode(label, changes):
     bound = v0 + g * t + 20.0  # nothing in the scene can push harder than this
     assert np.linalg.norm(qd[0, :3]) <= bound, f"box flung at {np.linalg.norm(qd[0, :3]):.1f} m/s"
     assert np.linalg.norm(qd[0, 3:]) <= 200.0, f"box spinning at {np.linalg.norm(qd[0, 3:]):.0f} rad/s"
+
+
+def test_fluid_block_that_seeds_no_particles_is_harmless():
+    """A block thinner than the particle spacing seeds nothing; stepping and stats must still work."""
+    e = Engine()
+    e.new_scene("dam_break", spacing=0.1, device="cpu")
+    f = e.scene.fluids[0]
+    e.set_param(f.name, "hi", [f.lo[0] + 0.01, f.lo[1] + 0.01, f.lo[2] + 0.01])
+    e.step(2)
+    stats = e.get_scene_stats()
+    assert stats["fluid"]["particles"] == 0, stats

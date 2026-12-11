@@ -13,7 +13,10 @@ from orrunfx.scene.scene import Scene
 
 def sim_part(scene):
     d = scene.to_dict()
-    return {k: d[k] for k in ("tank", "rigid_boxes", "fluids", "coupling")}
+    out = {k: d[k] for k in ("tank", "rigid_boxes", "fluids")}
+    # the graph makes rigid and fluid solvers; cloth and animated colliders are not graph nodes yet
+    out["coupling"] = [r for r in d["coupling"] if r["source"] in G.SOLVER_KINDS and r["target"] in G.SOLVER_KINDS]
+    return out
 
 
 @pytest.fixture

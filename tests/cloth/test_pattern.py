@@ -1,0 +1,108 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+from types import SimpleNamespace as NS
+
+import numpy as np
+import pytest
+
+from orrunfx.cloth.pattern import build_garment, mesh_panel, place, polygon_area, strip_mesh
+
+L_SHAPE = [(0, 0), (0.4, 0), (0.4, 0.15), (0.15, 0.15), (0.15, 0.4), (0, 0.4)]
+
+
+def tri_areas(uv, t):
+    a, b, c = uv[t[:, 0]], uv[t[:, 1]], uv[t[:, 2]]
+    return 0.5 * ((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0])
+
+
+@pytest.mark.parametrize("outline", [[(0, 0), (0.5, 0), (0.5, 0.3), (0, 0.3)], L_SHAPE, list(reversed(L_SHAPE))])
+def test_mesh_covers_outline_exactly(outline):
+    m = mesh_panel(outline, 0.03)
+    a = tri_areas(m.uv, m.triangles)
+    assert (a > 0).all(), "triangles must be counter-clockwise and non-degenerate"
+    assert a.sum() == pytest.approx(abs(polygon_area(outline)), rel=1e-9)
+
+
+def test_mesh_quality_and_resolution():
+    m = mesh_panel([(0, 0), (0.6, 0), (0.6, 0.6), (0, 0.6)], 0.03)
+    t = m.triangles
+    e = np.concatenate([t[:, [0, 1]], t[:, [1, 2]], t[:, [2, 0]]])
+    lengths = np.linalg.norm(m.uv[e[:, 0]] - m.uv[e[:, 1]], axis=1)
+    assert 0.02 < np.median(lengths) < 0.04
+    a = tri_areas(m.uv, t)
+    assert a.min() > 0.2 * np.median(a)  # no slivers
+
+
+def test_edges_run_corner_to_corner():
+    outline = [(0, 0), (0.3, 0), (0.3, 0.2), (0, 0.2)]
+    m = mesh_panel(outline, 0.05, edge_counts=[6, 4, 6, 4])
+    assert [len(e) for e in m.edges] == [7, 5, 7, 5]
+    for i, e in enumerate(m.edges):
+        assert np.allclose(m.uv[e[0]], outline[i]) and np.allclose(m.uv[e[-1]], outline[(i + 1) % 4])
+    assert len(m.boundary) == 20
+
+
+def test_bad_input():
+    with pytest.raises(ValueError):
+        mesh_panel([(0, 0), (1, 0)], 0.1)
+    with pytest.raises(ValueError):
+        mesh_panel([(0, 0), (1, 0), (2, 0)], 0.1)
+    with pytest.raises(ValueError):
+        mesh_panel([(0, 0), (1, 0), (1, 1)], 0.1, edge_counts=[1, 2])
+
+
+def test_strip_mesh():
+    m = strip_mesh(0.03, 0.4, 0.01)
+    assert len(m.edges[0]) == 4 and len(m.edges[1]) == 41
+    assert tri_areas(m.uv, m.triangles).sum() == pytest.approx(0.03 * 0.4)
+    assert np.allclose(m.uv[m.edges[0]][:, 1], 0) and np.allclose(m.uv[m.edges[2]][:, 1], 0.4)
+
+
+def test_wrap_is_isometric_along_u():
+    m = mesh_panel([(-0.2, 0), (0.2, 0), (0.2, 0.3), (-0.2, 0.3)], 0.02)
+    flat = place(m.uv, (0, 0, 0), (0, 0, 0))
+    curved = place(m.uv, (0, 0, 0), (0, 0, 0), wrap_radius=0.15)
+    # arc length along the bottom edge is preserved
+    bottom = sorted(m.edges[0])
+    order = np.argsort(m.uv[bottom, 0])
+    p = curved[np.array(bottom)[order]]
+    arc = np.linalg.norm(np.diff(p, axis=0), axis=1).sum()
+    assert arc == pytest.approx(0.4, rel=0.01)
+    assert np.ptp(curved[:, 2]) > 0.05 and np.ptp(flat[:, 2]) == 0
+
+
+def test_place_rotation_and_translation():
+    uv = np.array([[1.0, 0.0], [0.0, 1.0]])
+    p = place(uv, (1, 2, 3), (90, 0, 0))  # local Y (v) becomes world Z
+    assert np.allclose(p, [[2, 2, 3], [1, 2, 4]], atol=1e-12)
+
+
+def _panel(name, **kw):
+    return NS(name=name, outline=kw.get("outline", [(0, 0), (0.2, 0), (0.2, 0.3), (0, 0.3)]),
+              position=kw.get("position", (0, 0, 0)), rotation=(90, 0, 0), wrap_radius=0.0)  # fmt: skip
+
+
+def test_garment_seams_pair_vertices():
+    a = _panel("a", outline=[(0, 0), (0.2, 0), (0.2, 0.3), (0, 0.3)])
+    b = _panel("b", outline=[(0, 0), (0.25, 0), (0.25, 0.37), (0, 0.37)], position=(0, 0.2, 0))
+    seams = [NS(a="a", a_edge=1, b="b", b_edge=3, reverse=True)]
+    g = build_garment([a, b], seams, 0.03)
+    ea, eb = g.panel_edges[0][1], g.panel_edges[1][3]
+    assert len(ea) == len(eb)  # forced to the same count on both sides
+    assert len(g.seam_pairs) == len(ea)
+    assert (g.seam_of_pair == 0).all()
+    # reverse: start of a's edge joins the end of b's edge
+    assert tuple(sorted((ea[0], eb[-1]))) in {tuple(p) for p in g.seam_pairs.tolist()}
+    assert g.vertex_panel[ea[0]] == 0 and g.vertex_panel[eb[0]] == 1
+    assert g.triangles.max() < len(g.positions)
+
+
+def test_garment_errors():
+    a = _panel("a")
+    with pytest.raises(ValueError, match="unknown panel"):
+        build_garment([a], [NS(a="a", a_edge=0, b="x", b_edge=0, reverse=True)], 0.05)
+    with pytest.raises(ValueError, match="no edge"):
+        build_garment([a, _panel("b")], [NS(a="a", a_edge=9, b="b", b_edge=0, reverse=True)], 0.05)
+    with pytest.raises(ValueError, match="unique"):
+        build_garment([a, _panel("a")], [], 0.05)
+    with pytest.raises(ValueError, match="itself"):
+        build_garment([a], [NS(a="a", a_edge=1, b="a", b_edge=1, reverse=True)], 0.05)

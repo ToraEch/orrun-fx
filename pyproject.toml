@@ -17,16 +17,21 @@ dependencies = [
   "mcp>=2.3,<3",
   "PySide6>=6.8",
   "PyOpenGL>=3.1.7",
+  "scipy>=1.11",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest", "pytest-cov", "usd-core", "hypothesis>=6.100", "psutil"]
 cloud = ["boto3"]
+# what the ZOZO contact solver's Python frontend imports (the solver itself: see docs/CLOTH.md)
+# (its mesh helpers want tetgen / triangle too; Orrun FX builds its own meshes, so they are left out)
+zozo = ["cbor2", "tqdm", "psutil", "pillow", "pyyaml", "tomli", "ipywidgets", "pythreejs"]
 
 [project.scripts]
 orrunfx-mcp = "orrunfx.mcp.server:main"
 orrunfx-gate = "orrunfx.gate:main"
 orrunfx-render = "orrunfx.cloud.render:main"
+orrunfx-skill = "orrunfx.agent.cli:main"
 
 [project.gui-scripts]
 orrunfx = "orrunfx.app.__main__:main"
@@ -40,4 +45,5 @@ markers = [
   "slow: runs a simulation for several seconds (deselect with -m 'not slow')",
   "nightly: heavy test (soak, huge scene, long fuzz, AI agent); runs with --nightly",
   "gpu: needs CUDA; runs with --gpu",
+  "zozo: needs the ZOZO contact solver (ORRUNFX_ZOZO_ROOT); skipped when it is not installed",
 ]

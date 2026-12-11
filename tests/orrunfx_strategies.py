@@ -10,6 +10,7 @@ import math
 from hypothesis import strategies as st
 
 from orrunfx.core import params as P
+from orrunfx.core import validate as V
 from orrunfx.core.commands import COMMANDS, KINDS, PRESETS, Engine
 from orrunfx.scene.scene import Scene
 
@@ -78,7 +79,7 @@ def command_call(draw, engine: Engine, allow_files: bool = False):
         kw[p.name] = draw(_arg(engine, name, p.name, kw))
     if name == "create_object":
         kind = kw.get("kind")
-        kw.update(draw(kind_params(kind)) if isinstance(kind, str) and kind in KINDS else draw(st.dictionaries(nasty_text, garbage, max_size=3)))
+        kw.update(draw(kind_params(kind)) if isinstance(kind, str) and kind in P.SPECS else draw(st.dictionaries(nasty_text, garbage, max_size=3)))
     elif name == "set_settings":
         kw.update(draw(st.fixed_dictionaries({}, optional={
             "fps": param_value("settings", "fps"), "gravity": param_value("settings", "gravity"),
@@ -151,7 +152,7 @@ def assert_scene_valid(engine: Engine) -> None:
     if engine.scene.tank is not None:
         assert all(a < b for a, b in zip(engine.scene.tank.lo, engine.scene.tank.hi, strict=True))
     for r in engine.scene.coupling:
-        assert r["source"] in ("rigid", "fluid") and r["target"] in ("rigid", "fluid")
+        assert r["source"] in V.SOLVERS and r["target"] in V.SOLVERS and r["source"] != r["target"]
         assert r["mode"] in ("one_way", "lagged", "strong")
     g = engine.describe_graph()
     ids = [n["id"] for n in g["nodes"]]

@@ -7,12 +7,17 @@ client such as Claude Desktop.
 
 from __future__ import annotations
 
+import argparse
+import contextlib
 import functools
 import inspect
+import threading
 
 from mcp.server.mcpserver import MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
+from .. import __version__
+from ..agent import GROUPS, reference, skill_md
 from ..core.commands import COMMANDS, CommandError, Engine
 
 INSTRUCTIONS = (
@@ -21,21 +26,49 @@ INSTRUCTIONS = (
     "The scene is cooked from a node graph: describe_node_types lists the nodes, describe_graph shows the graph, "
     "and create_node / connect / set_node_param build procedural setups (for example rigid_box -> array -> "
     "rigid_solver makes a row of boxes). Wire a new node's input before its output. "
-    "Units are metres, kilograms and seconds; Z is up."
+    "Units are metres, kilograms and seconds; Z is up. "
+    "Read the resource orrunfx://skill first: it explains the node graph, the rules and ready recipes."
 )
 
 
-def create_server(engine: Engine | None = None) -> MCPServer:
+def create_server(engine: Engine | None = None, groups: list[str] | None = None) -> MCPServer:
+    """The MCP server. Every command is a tool unless ``groups`` names a subset (see agent.GROUPS);
+    loading fewer tools is only for small context windows, never a cap on the API."""
     engine = engine or Engine()
-    server = MCPServer(name="orrun-fx", instructions=INSTRUCTIONS)
-    for name in COMMANDS:
+    if groups:
+        unknown = sorted(set(groups) - set(GROUPS))
+        if unknown:
+            raise ValueError(f"unknown tool groups {unknown}; choose from {sorted(GROUPS)}")
+        allowed = {n for g in groups for n in GROUPS[g]}
+        names = [n for n in COMMANDS if n in allowed]
+    else:
+        names = list(COMMANDS)
+    server = MCPServer(name="orrun-fx", instructions=INSTRUCTIONS, version=__version__)
+    lock = threading.Lock()  # the SDK runs tools on worker threads; the engine takes one command at a time
+    for name in names:
         method = getattr(engine, name)
-        server.add_tool(_wrap(method), name=name, description=inspect.getdoc(method) or name)
+        server.add_tool(_wrap(method, lock), name=name, description=inspect.getdoc(method) or name)
+
+    @server.resource("orrunfx://skill", name="orrun-fx skill", mime_type="text/markdown",
+                     description="How to drive orrun-fx well: units, the node graph, rules, recipes, and a full "
+                                 "reference of every tool and node. Read this first.")
+    def skill() -> str:
+        return skill_md()
+
+    @server.resource("orrunfx://reference", name="orrun-fx reference", mime_type="text/markdown",
+                     description="Every tool and node type with parameters, limits and defaults.")
+    def ref() -> str:
+        return reference()
+
+    @server.prompt(name="orrun_fx_guide", description="Start a session with the orrun-fx agent guide loaded.")
+    def guide_prompt() -> str:
+        return skill_md()
+
     server.engine = engine  # type: ignore[attr-defined]
     return server
 
 
-def _wrap(method):
+def _wrap(method, lock: threading.Lock | None = None):
     """Expose a bound method as a plain function with the same signature.
 
     ``**kwargs`` parameters (create_object's object parameters, new_scene's
@@ -48,15 +81,15 @@ def _wrap(method):
 
     @functools.wraps(method)
     def tool(**kwargs):
-        extra = kwargs.pop("params", None) or {}
+        # only commands with **options take their extras as a params dict; create_node has a real params argument
+        extra = (kwargs.pop("params", None) or {}) if has_var_kw else {}
         try:
-            return method(**kwargs, **extra)
+            with lock or contextlib.nullcontext():
+                return method(**kwargs, **extra)
         except CommandError as e:
-            # The MCP SDK hides the text of unexpected exceptions; the agent needs to read why
-            # its call was refused (and an internal error must be visible to testers too).
-            raise ToolError(str(e)) from e
+            raise ToolError(str(e)) from None  # the agent sees why, and can fix that one thing
         except TypeError as e:  # unknown or missing keyword in "params"
-            raise ToolError(f"bad arguments: {e}") from e
+            raise ToolError(f"bad arguments: {e}") from None
 
     if has_var_kw:
         params.append(inspect.Parameter("params", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=dict | None))
@@ -65,5 +98,8 @@ def _wrap(method):
     return tool
 
 
-def main() -> None:
-    create_server().run("stdio")
+def main(argv: list[str] | None = None) -> None:
+    p = argparse.ArgumentParser(prog="orrunfx-mcp", description="orrun-fx MCP server (stdio)")
+    p.add_argument("--groups", help=f"comma-separated tool groups to load, from {', '.join(GROUPS)}; default all")
+    a = p.parse_args(argv)
+    create_server(groups=a.groups.split(",") if a.groups else None).run("stdio")

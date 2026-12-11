@@ -398,6 +398,8 @@ class SPHFluidSolver:
             self._reactions[src] = (f, t, k + 1)
 
     def stats(self) -> dict:
+        if self.n == 0:  # a block that seeds no particles (e.g. it sits entirely outside the tank)
+            return {"particles": 0, "mean_density": 0.0, "surface_height": 0.0}
         x = self.x.numpy()
         rho = self.rho.numpy()
         return {

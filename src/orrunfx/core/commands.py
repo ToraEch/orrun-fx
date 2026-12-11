@@ -8,23 +8,50 @@ data, so the MCP server can expose them one-to-one.
 
 from __future__ import annotations
 
+import copy
 import functools
 import json
+import os
 import time
 import zlib
-from dataclasses import fields
+from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
 from ..scene import presets
-from ..scene.scene import FluidBlock, RigidBox, Scene, Settings
+from ..cloth import materials
+from ..scene.scene import (
+    AnimatedBox,
+    Attachment,
+    FluidBlock,
+    Garment,
+    Hardware,
+    RigidBox,
+    Scene,
+    Settings,
+    Strap,
+    Tank,
+    animated_box_from_dict,
+    garment_from_dict,
+)
 from . import nodegraph as G
 from . import params as P
 from . import validate as V
 from .cache import CacheRecorder
 from .simulation import Simulation
 
-KINDS = {"rigid_box": RigidBox, "fluid_block": FluidBlock}
+KINDS = {
+    "rigid_box": RigidBox,
+    "fluid_block": FluidBlock,
+    "garment": Garment,
+    "strap": Strap,
+    "hardware": Hardware,
+    "animated_box": AnimatedBox,
+}
+# kinds whose parameters hold nested objects (panels, seams, keyframes)
+SCENE_SOLVERS = ("cloth", "anim")  # solvers whose coupling rules live in the scene, not the graph
+CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box")  # scene objects outside the node graph (for now)
+_BUILDERS = {"garment": garment_from_dict, "animated_box": animated_box_from_dict}
 PRESETS = presets.PRESETS
 UNDO_LIMIT = 200
 
@@ -154,11 +181,11 @@ class Engine:
         """Make a scene's graph its source of truth, building one for scenes that have none."""
         if scene.graph is None:
             scene.graph = G.graph_from_scene(scene)
-        g = G.Graph(scene.graph)
         try:
+            g = G.Graph(scene.graph)
             g.validate()
             cooked = g.cook(self._cook_cache)
-        except G.GraphError as e:
+        except (G.GraphError, KeyError, TypeError, AttributeError, ValueError) as e:
             raise CommandError(f"the scene's node graph does not cook: {e}") from None
         cooked.apply(scene)
         self._note(cooked)
@@ -305,6 +332,8 @@ class Engine:
             _check(V.check_int, values["seed"], "seed", 0, V.MAX_SEED)
         if "device" in values:
             _check(V.check_device, values["device"])
+        if "cloth_backend" in values and values["cloth_backend"] not in ("auto", "vbd", "zozo", "nedo"):
+            raise CommandError(f"cloth_backend must be auto, vbd, zozo or nedo, got {values['cloth_backend']!r}")
         self._checkpoint("change settings")
         scene = Scene.from_dict(self.scene.to_dict())  # publish a new object; never change the drawn one
         for k, v in values.items():
@@ -337,10 +366,32 @@ class Engine:
 
     @_guarded(mutates=True)
     def create_object(self, kind: str, name: str, **params) -> dict:
-        """Add an object. kind: rigid_box (position, half_extents, density, velocity) or
-        fluid_block (lo, hi, spacing, density, viscosity)."""
+        """Add an object. kind:
+        rigid_box (position, half_extents, density, velocity);
+        fluid_block (lo, hi, spacing, density, viscosity);
+        garment (panels: [{name, outline: [[u, v], ...], position, rotation, wrap_radius, material}],
+        seams: [{a, a_edge, b, b_edge, reverse, stiffness}], resolution, sew_time);
+        strap (start, end, width, material, across, resolution);
+        hardware (position, half_extents, rotation, material, density, velocity);
+        animated_box (half_extents, keys: [{time, position, rotation}]).
+        Materials: see list_materials. Pin parts with attach."""
         _check(V.check_choice, kind, KINDS, "kind")
         _check(V.check_name, name)
+        if kind in CLOTH_KINDS:  # cloth objects are not graph nodes yet: they live in the scene directly
+            if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
+                raise CommandError(f"object {name!r} already exists")
+            try:
+                if kind in _BUILDERS:
+                    obj = _BUILDERS[kind]({"name": name, **params})
+                else:
+                    obj = KINDS[kind](name=name, **{k: _coerce(v) for k, v in params.items()})
+                _check_materials(obj)
+            except (TypeError, KeyError) as e:
+                raise CommandError(str(e)) from None
+            self._checkpoint(f"create {name}")
+            self.scene.add(obj)
+            self._invalidate()
+            return self.get_object(name)
         _check(V.check_object_params, kind, params)
         _validate_box(kind, {k: v for k, v in params.items() if P.spec(kind, k)})
         if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
@@ -359,6 +410,11 @@ class Engine:
 
     @_guarded(mutates=True)
     def delete_object(self, name: str) -> dict:
+        if isinstance(self._find(name), tuple(KINDS[k] for k in CLOTH_KINDS)):
+            self._checkpoint(f"delete {name}")
+            self.scene.remove(name)
+            self._invalidate()
+            return {"deleted": name}
         node = self._source_node(name)
         self._edit(f"delete {name}", lambda g: g.remove_node(node))
         return {"deleted": name}
@@ -367,18 +423,34 @@ class Engine:
     def get_object(self, name: str) -> dict:
         obj = self._find(name)
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
-        return {"kind": kind, **{f.name: _listify(getattr(obj, f.name)) for f in fields(obj)}}
+        return {"kind": kind, **{k: _listify(v) for k, v in asdict(obj).items()}}
 
     @_guarded(mutates=True)
     def set_param(self, name: str, param: str, value: Any) -> dict:
         obj = self._find(name)
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
-        if not isinstance(param, str) or param not in P.SPECS[kind]:
-            raise CommandError(f"{name!r} has no settable parameter {param!r}; valid: {sorted(P.SPECS[kind])}")
+        settable = P.SPECS.get(kind) or {f.name for f in fields(obj) if f.name not in ("name", "solver")}
+        if not isinstance(param, str) or param not in settable:
+            raise CommandError(f"{name!r} has no settable parameter {param!r}; valid: {sorted(settable)}")
         candidate = {param: value}
         if param in ("lo", "hi"):
             candidate = {"lo": obj.lo, "hi": obj.hi, param: value}
         _validate_box(kind, candidate)
+        if kind in CLOTH_KINDS:
+            if isinstance(obj, Garment | AnimatedBox) and param in ("panels", "seams", "keys"):
+                fresh = (garment_from_dict if isinstance(obj, Garment) else animated_box_from_dict)({"name": name, param: value})
+                value = getattr(fresh, param)
+            else:
+                value = _coerce(value)
+            if param == "material":
+                try:
+                    _check_materials(type(obj)(**{**{f.name: getattr(obj, f.name) for f in fields(obj)}, "material": value}))
+                except KeyError as e:
+                    raise CommandError(str(e)) from None
+            self._checkpoint(f"set {name}.{param}")
+            setattr(obj, param, value)
+            self._invalidate()
+            return self.get_object(name)
         node = self._source_node(name)
         self._edit(f"set {name}.{param}", lambda g: g.set_param(node, param, value))
         return self.get_object(name)
@@ -390,6 +462,16 @@ class Engine:
         if not isinstance(offset, (list, tuple)) or len(offset) != 3 or not all(V.is_number(v) for v in offset):
             raise CommandError("offset needs 3 finite numbers (x, y, z)")
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
+        if kind in CLOTH_KINDS:
+            keys = {"hardware": ("position",), "strap": ("start", "end")}
+            if kind not in keys:
+                raise CommandError(f"{kind} objects cannot be moved this way yet")
+            moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True)) for k in keys[kind]}
+            self._checkpoint(f"move {name}")
+            for k, v in moved.items():
+                setattr(obj, k, v)
+            self._invalidate()
+            return self.get_object(name)
         moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True))
                  for k in (("position",) if kind == "rigid_box" else ("lo", "hi"))}
         node = self._source_node(name)
@@ -412,14 +494,54 @@ class Engine:
         return obj[param]
 
     @_guarded(mutates=True)
+    def attach(
+        self, object: str, where: str, target: str = "world", stiffness: float | None = None, length: float = 0.0
+    ) -> list[dict]:
+        """Pin part of a strap ("start" / "end") or garment ("panel:edge" or "panel:edge:k") to
+        "world", a hardware piece, or a collider (rigid_box / animated_box). stiffness in N/m; omit for a hard pin.
+        length (straps): also pin the strap within this distance of the end (a riveted patch, not a hinge)."""
+        obj = self._find(object)
+        if not isinstance(obj, Garment | Strap):
+            raise CommandError(f"{object!r} is not a garment or strap")
+        if target != "world":
+            self._find(target)
+        self._checkpoint(f"attach {object} {where} to {target}")
+        self.scene.attachments.append(Attachment(object, where, target, stiffness, length))
+        self._invalidate()
+        return [asdict(a) for a in self.scene.attachments]
+
+    @_guarded(mutates=True)
+    def detach(self, object: str, where: str | None = None) -> list[dict]:
+        """Remove the attachments of an object (all, or only those at ``where``)."""
+        self._checkpoint(f"detach {object}")
+        self.scene.attachments = [
+            a for a in self.scene.attachments if not (a.object == object and (where is None or a.where == where))
+        ]
+        self._invalidate()
+        return [asdict(a) for a in self.scene.attachments]
+
+    @_guarded(mutates=False)
+    def list_materials(self) -> dict:
+        """The physical material library: sheet materials (cloth, leather, webbing) and rigid ones (metals)."""
+        return materials.library()
+
+    @_guarded(mutates=True)
     def set_coupling(self, source: str, target: str, mode: str = "lagged") -> list[dict]:
         """Couple two solvers. mode: one_way, lagged (two-way, one step late) or strong (not yet)."""
         _check(V.check_choice, mode, V.COUPLING_MODES, "coupling mode")
+        known = (*G.SOLVER_KINDS, *SCENE_SOLVERS)
         for k in (source, target):
-            if not isinstance(k, str) or k not in G.SOLVER_KINDS:
-                raise CommandError(f"unknown solver {k!r}; choose from {list(G.SOLVER_KINDS)}")
+            if not isinstance(k, str) or k not in known:
+                raise CommandError(f"unknown solver {k!r}; choose from {list(known)}")
         if source == target:
             raise CommandError("a solver cannot be coupled to itself")
+        if source in SCENE_SOLVERS or target in SCENE_SOLVERS:
+            # cloth and animated colliders are not graph nodes yet: their rules live in the scene
+            self._checkpoint(f"couple {source} → {target}")
+            rules = [r for r in self.scene.coupling if (r["source"], r["target"]) != (source, target)]
+            self.scene.coupling = rules + [{"source": source, "target": target, "mode": mode}]
+            self._invalidate()
+            return list(self.scene.coupling)
         self._edit(f"couple {source} → {target}", lambda g: g.connect(
             self._ensure_solver(g, source), "coupled out", self._ensure_solver(g, target), "coupled in", mode))
         return list(self.scene.coupling)
@@ -450,6 +572,14 @@ class Engine:
     @_guarded(mutates=True)
     def remove_coupling(self, source: str, target: str) -> list[dict]:
         """Remove the coupling rule from source to target."""
+        if source in SCENE_SOLVERS or target in SCENE_SOLVERS:
+            rules = [r for r in self.scene.coupling if (r["source"], r["target"]) != (source, target)]
+            if len(rules) == len(self.scene.coupling):
+                raise CommandError(f"no coupling from {source} to {target}")
+            self._checkpoint(f"uncouple {source} → {target}")
+            self.scene.coupling = rules
+            self._invalidate()
+            return list(self.scene.coupling)
         g = G.Graph(self.scene.graph)
         a, b = g.solver_node(source), g.solver_node(target)
         wired = a and b and any((e["from"], e["to"]) == (a, b) and "mode" in e for e in g.links)
@@ -687,6 +817,9 @@ class Engine:
             raise CommandError(str(e)) from None
 
     def _invalidate(self) -> None:
+        close = getattr(self.sim, "close", None)
+        if close is not None:
+            close()
         self.sim = None
 
     def _ensure_sim(self) -> Simulation:
@@ -705,10 +838,14 @@ class Engine:
 
 def _sim_part(d: dict) -> dict:
     """The part of a scene that the simulation depends on (not markers, layout or the graph's shape)."""
-    return {k: d[k] for k in ("settings", "tank", "rigid_boxes", "fluids", "coupling")}
+    keys = ("settings", "tank", "rigid_boxes", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
+            "attachments")  # fmt: skip
+    return {k: d.get(k) for k in keys}
 
 
 def _path(path: Any) -> Path:
+    if isinstance(path, os.PathLike):
+        path = os.fspath(path)
     if not isinstance(path, str) or not path.strip() or "\x00" in path:
         raise CommandError(f"path must be a file path, got {path!r}")
     return Path(path)
@@ -729,13 +866,27 @@ def scene_from_data(data: Any) -> Scene:
 
 
 def _listify(v):
-    return list(v) if isinstance(v, tuple) else v
+    if isinstance(v, tuple | list):
+        return [_listify(x) for x in v]
+    if isinstance(v, dict):
+        return {k: _listify(x) for k, x in v.items()}
+    return v
+
+
+def _check_materials(obj) -> None:
+    if isinstance(obj, Garment):
+        for p in obj.panels:
+            materials.sheet(p.material)
+    elif isinstance(obj, Strap):
+        materials.sheet(obj.material)
+    elif isinstance(obj, Hardware):
+        materials.rigid(obj.material)
 
 
 # Commands exposed to front ends and agents, in display order.
 COMMANDS = [
     "new_scene", "list_presets", "describe_presets", "set_settings", "set_tank", "create_object", "delete_object",
-    "get_object", "set_param", "translate_object", "get_param", "set_coupling", "describe_scene", "save_scene",
+    "get_object", "set_param", "translate_object", "get_param", "attach", "detach", "list_materials", "set_coupling", "describe_scene", "save_scene",
     "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout",

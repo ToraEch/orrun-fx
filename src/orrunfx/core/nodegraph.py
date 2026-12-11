@@ -342,7 +342,9 @@ class Cooked:
         scene.tank = self.tank
         scene.rigid_boxes = list(self.rigid_boxes)
         scene.fluids = list(self.fluids)
-        scene.coupling = [dict(r) for r in self.coupling]
+        # rules between solvers the graph does not make yet (cloth, animated colliders) stay as they are
+        kept = [r for r in scene.coupling if r["source"] not in SOLVER_KINDS or r["target"] not in SOLVER_KINDS]
+        scene.coupling = [dict(r) for r in self.coupling] + [r for r in kept if r not in self.coupling]
 
 
 def empty() -> dict:
