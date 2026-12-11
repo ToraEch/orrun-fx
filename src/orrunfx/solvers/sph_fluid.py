@@ -237,6 +237,7 @@ class SPHFluidSolver:
         self.stiffness_c = stiffness_c  # speed of sound = c * sqrt(2 g H)
         self._colliders: dict[str, BoxColliders] = {}
         self._reactions: dict[str, tuple[wp.array, wp.array, int]] = {}
+        self._out: dict[str, ForceBatch] = {}
 
     def build(self, scene: Scene, device: str) -> None:
         self.device = device
@@ -363,6 +364,10 @@ class SPHFluidSolver:
             )
             self._reactions[src] = (f, t, k + 1)
 
+    def graph_safe(self) -> bool:
+        """A frame of this solver can be captured and replayed: no host reads, fixed buffers."""
+        return True
+
     def stats(self) -> dict:
         x = self.x.numpy()
         rho = self.rho.numpy()
@@ -385,9 +390,14 @@ class SPHFluidSolver:
         f, t, k = self._reactions[source]
         if k == 0:
             return None
-        # average over the substeps since the last pull, hand out copies, restart accumulation
+        # average over the substeps since the last pull, hand out copies, restart accumulation.
+        # The copies go into buffers kept per source, so a captured frame allocates nothing.
+        if source not in self._out:
+            self._out[source] = ForceBatch(wp.empty_like(f), wp.empty_like(t))
+        out = self._out[source]
         wp.launch(k_scale, len(f), [f, t, 1.0 / k], device=self.device)
-        out = ForceBatch(wp.clone(f), wp.clone(t))
+        wp.copy(out.force, f)
+        wp.copy(out.torque, t)
         f.zero_()
         t.zero_()
         self._reactions[source] = (f, t, 0)

@@ -37,6 +37,7 @@ This is the target architecture. Sections marked *later* are not part of phase 1
 - One scene holds every body, particle set, mesh and grid. Each object is **owned** by exactly one solver, but every solver can read every object's public state (positions, velocities, colliders).
 - One clock advances frames. Inside a frame, the scheduler gives each solver its own substep count and interleaves them so exchanges happen at agreed sync points.
 - This follows Newton's design, where a single `Model` is split into parts owned by different solvers.
+- Frames are recorded once and replayed as one Warp graph when every solver allows it (see [PERFORMANCE.md](PERFORMANCE.md)).
 
 ## Coupling interfaces
 
