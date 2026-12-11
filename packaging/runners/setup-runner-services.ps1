@@ -73,7 +73,7 @@ $logon = if ($password) { @("--windowslogonaccount", $account, "--windowslogonpa
 $oldTask = "GitHubRunner-obelisk"
 if ($needNew) {
     Say "Stopping the logon-started runner"
-    schtasks /end /tn $oldTask 2>$null | Out-Null
+    Stop-ScheduledTask -TaskName $oldTask -ErrorAction SilentlyContinue
     Get-Process Runner.Listener, Runner.Worker -ErrorAction SilentlyContinue |
         Where-Object { $_.Path -like "C:\actions-runner\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
 }
@@ -151,7 +151,7 @@ Write-Host "GitHubRunners-watchdog: every 5 minutes as SYSTEM"
 # 7. Old logon task is no longer needed once both services run.
 $allUp = -not ($runners | Where-Object { (Get-Service (ServiceName $_)).Status -ne "Running" })
 if ($allUp) {
-    schtasks /delete /tn $oldTask /f 2>$null | Out-Null
+    Unregister-ScheduledTask -TaskName $oldTask -Confirm:$false -ErrorAction SilentlyContinue
     Say "Done. Both runners are services and restart themselves."
 } else {
     Say "A runner service is not running yet; kept $oldTask. See $log"

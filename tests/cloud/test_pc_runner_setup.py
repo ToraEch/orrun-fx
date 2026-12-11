@@ -51,7 +51,7 @@ def test_requires_admin_and_never_hardcodes_a_secret():
 
 def test_old_logon_task_removed_only_after_services_run():
     text = _text()
-    delete = text.index("schtasks /delete /tn $oldTask")
+    delete = text.index("Unregister-ScheduledTask -TaskName $oldTask")
     assert text.rfind("$allUp", 0, delete) > text.index("# 7.")
 
 
@@ -68,3 +68,13 @@ def test_watchdog_lives_where_only_admins_can_write():
     assert "C:\\actions-runner\\watchdog" not in text
     assert '$env:ProgramFiles "orrun-fx-runners"' in text
     assert "/inheritance:r" in text and "S-1-5-32-545:(OI)(CI)RX" in text
+
+
+def test_safe_to_run_again():
+    # Under PowerShell 5.1 with ErrorActionPreference Stop, a native command writing to stderr
+    # (schtasks on a task that is already gone) stops the script, so no schtasks calls at all.
+    text = _text()
+    assert "schtasks" not in text.split("# Undo")[1] if "# Undo" in text else True
+    code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
+    assert "schtasks" not in code
+    assert "Unregister-ScheduledTask -TaskName $oldTask -Confirm:$false -ErrorAction SilentlyContinue" in code
