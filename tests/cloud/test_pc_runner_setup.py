@@ -74,7 +74,6 @@ def test_safe_to_run_again():
     # Under PowerShell 5.1 with ErrorActionPreference Stop, a native command writing to stderr
     # (schtasks on a task that is already gone) stops the script, so no schtasks calls at all.
     text = _text()
-    assert "schtasks" not in text.split("# Undo")[1] if "# Undo" in text else True
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     assert "schtasks" not in code
     assert "Unregister-ScheduledTask -TaskName $oldTask -Confirm:$false -ErrorAction SilentlyContinue" in code
