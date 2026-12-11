@@ -40,9 +40,32 @@ jobs:
       - name: What the dataset looks like
         run: |
           set +e +o pipefail
-          for f in audio/audio_data_1_10.tar.gz mesh/mesh_16k.tar.gz; do
-            size=$(curl -sI "$BASE/$f" | tr -d '\r' | awk 'tolower($1)=="content-length:"{print $2}')
-            listing=$(curl -s "$BASE/$f" | tar -tzv 2>/dev/null | head -60 | awk '{print $3, $6}' | tr '\n' ';')
-            echo "::notice title=layout $f::bytes=$size; $listing"
-          done
+          f=audio/audio_data_1_10.tar.gz
+          curl -s "$BASE/$f" | head -c 2000000000 > /tmp/head.bin
+          echo "::notice title=magic $f::$(head -c 16 /tmp/head.bin | od -An -tx1 | tr -d '\n')"
+          listing=$( (tar -tvf /tmp/head.bin 2>&1 || true) | awk '{print $3, $6}' | head -400 | tr '\n' ';')
+          echo "::notice title=layout $f::$listing"
+          python - <<'PY'
+          import io, tarfile, numpy as np, wave
+          f = open("/tmp/head.bin", "rb")
+          try:
+              t = tarfile.open(fileobj=f, mode="r|*")
+              n = 0
+              for m in t:
+                  if m.isfile() and (m.name.endswith(".wav") or m.name.endswith(".npy") or m.name.endswith(".txt") or m.name.endswith(".json")) and n < 6:
+                      data = t.extractfile(m).read()
+                      info = ""
+                      if m.name.endswith(".wav"):
+                          w = wave.open(io.BytesIO(data))
+                          info = f"rate={w.getframerate()} ch={w.getnchannels()} width={w.getsampwidth()} frames={w.getnframes()}"
+                      elif m.name.endswith(".npy"):
+                          a = np.load(io.BytesIO(data), allow_pickle=False)
+                          info = f"shape={a.shape} dtype={a.dtype} first={a.ravel()[:6].tolist()}"
+                      else:
+                          info = data[:300].decode("utf-8", "replace").replace("\n", " | ")
+                      print(f"::notice title=file {m.name}::{info}")
+                      n += 1
+          except Exception as e:
+              print(f"::notice title=tar error::{e!r}")
+          PY
           exit 0
