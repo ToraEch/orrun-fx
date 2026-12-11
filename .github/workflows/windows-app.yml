@@ -69,6 +69,7 @@ jobs:
           if (-not $r.ok) { throw "installed app failed its self-test" }
           if ($r.checks.components.result."steam-audio".where -ne "bundled") { throw "Steam Audio was not shipped" }
       - name: Download ZOZO through the installed app, then check the app loads it
+        timeout-minutes: 20
         shell: pwsh
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -81,7 +82,10 @@ jobs:
           Start-Process -Wait -FilePath "$dir\orrunfx.exe" -ArgumentList "--self-test","$env:RUNNER_TEMP\selftest-zozo.json"
           $r = Get-Content "$env:RUNNER_TEMP\selftest-zozo.json" | ConvertFrom-Json
           $r.checks.components | ConvertTo-Json -Depth 5
-          if (-not $r.ok) { throw "the installed app does not load the ZOZO it downloaded" }
+          if (-not $r.ok) {
+            Get-Content "$env:LOCALAPPDATA\orrun-fx\orrunfx.log" -Tail 200 -ErrorAction SilentlyContinue
+            throw "the installed app does not load the ZOZO it downloaded"
+          }
       - name: Uninstall and check nothing is left
         shell: pwsh
         run: |

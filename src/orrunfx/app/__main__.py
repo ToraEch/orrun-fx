@@ -42,6 +42,38 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+ZOZO_LOAD_TIMEOUT = 180.0  # seconds
+
+
+def zozo_loads(timeout: float = ZOZO_LOAD_TIMEOUT) -> str:
+    """Import the installed ZOZO frontend on a side thread, so a hang shows up as a stack, not a stuck app."""
+    import threading
+
+    box: dict = {}
+
+    def run():
+        try:
+            from ..solvers import cloth_zozo
+
+            box["result"] = cloth_zozo.available()
+        except BaseException:  # noqa: BLE001 - reported below
+            box["error"] = traceback.format_exc()
+
+    t = threading.Thread(target=run, name="zozo-load", daemon=True)
+    t.start()
+    t.join(timeout)
+    if t.is_alive():
+        frame = sys._current_frames().get(t.ident)
+        stack = "".join(traceback.format_stack(frame)) if frame else "(no stack)"
+        raise RuntimeError(f"loading ZOZO did not finish in {timeout:.0f} s; it was stuck here:\n{stack}")
+    if "error" in box:
+        raise RuntimeError(box["error"])
+    ok, why = box["result"]
+    if not ok:
+        raise RuntimeError(why)
+    return why
+
+
 def self_test(report_path: str) -> int:
     """Everything a broken package would trip over: imports, Warp kernels on CPU, Newton, the solvers,
     Qt widgets, icons and the theme. Writes what it found; the exit code says whether it passed."""
@@ -112,12 +144,7 @@ def self_test(report_path: str) -> int:
             if missing:
                 raise RuntimeError(f"the installer should have shipped {missing}")
         if out.get("zozo", {}).get("installed"):
-            from ..solvers import cloth_zozo
-
-            ok, why = cloth_zozo.available()
-            if not ok:
-                raise RuntimeError(why)
-            out["zozo"]["loads"] = why
+            out["zozo"]["loads"] = zozo_loads()
         if out.get("steam-audio", {}).get("installed"):
             out["steam-audio"]["env"] = os.environ.get("ORRUNFX_STEAMAUDIO_HOME")
         return out

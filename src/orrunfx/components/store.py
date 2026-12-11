@@ -172,7 +172,8 @@ def env_for(c: Component, st: Status) -> dict[str, str]:
                 continue
             out[k] = str(hit)
         else:
-            out[k] = v.replace("{components}", str(home)).replace("{dest}", str(dest))
+            text = v.replace("{components}", str(home)).replace("{dest}", str(dest))
+            out[k] = str(Path(text)) if ("{components}" in v or "{dest}" in v) else text  # native separators
     return out
 
 
