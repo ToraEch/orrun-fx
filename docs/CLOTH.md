@@ -36,7 +36,9 @@ no penetration, tunic stretch p99 0.5 % (worst 0.9 %), pins within 0.06 mm.
    leather strap bends and stretches more easily than its material says (strain-based tension reads about 7x the
    buckle's weight; it falls to about 1.3x at 96 substeps). The fix in the roadmap is rods for straps and tethers
    (Newton's cable / rod joints solved with AVBD, or Stable Cosserat Rods via YarnBall), with sheets only for wide
-   leather pieces. Until then, give strap-heavy shots more substeps.
+   leather pieces. Until then, give strap-heavy shots more substeps. A side effect: a light buckle on a
+   leather strap keeps whipping around after the body stops instead of settling, so the gate only asks the heavy
+   brass buckle to settle below its root. The ZOZO contact solver (core backend, next) is the first fix to try.
 2. **Box colliders only.** Characters are boxes; animated meshes with SDFs, FBX/USD/Alembic/BVH import come next.
 3. **Hardware is box-shaped.** Mesh import (FBX, OBJ, USD, glTF) with convex decomposition comes next.
 4. **Seams are springs.** After sewing they stay as stiff springs rather than being welded into one mesh; welding and
