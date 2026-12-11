@@ -77,11 +77,16 @@ def test_step_play_and_scrub(app, window):
 
 
 def test_ui_never_blocks_while_stepping(app, window):
-    window.step(6)
+    # sending a step returns at once: the simulation runs on the worker thread
     t0 = time.perf_counter()
-    app.processEvents()
-    assert time.perf_counter() - t0 < 0.1  # the step runs on the worker thread
-    wait(app, lambda: not window.busy)
+    window.step(6)
+    assert time.perf_counter() - t0 < 0.05
+    # while it runs, the event loop keeps turning (each pass only paints a frame)
+    while window.busy:
+        t0 = time.perf_counter()
+        app.processEvents()
+        assert time.perf_counter() - t0 < 0.5
+        time.sleep(0.01)
 
 
 def test_select_and_edit_parameter_rebuilds(app, window):
