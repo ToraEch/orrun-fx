@@ -68,9 +68,8 @@ class Engine:
             raise CommandError("nothing to undo")
         label, data = self._undo.pop()
         self._redo.append((label, self.scene.to_dict()))
-        self.scene = Scene.from_dict(data)
-        self._invalidate()
-        return {"undone": label, "scene": self.describe_scene()}
+        changed = self._restore(data)
+        return {"undone": label, "resimulate": changed, "scene": self.describe_scene()}
 
     def redo(self) -> dict:
         """Redo the last undone scene change."""
@@ -78,9 +77,20 @@ class Engine:
             raise CommandError("nothing to redo")
         label, data = self._redo.pop()
         self._undo.append((label, self.scene.to_dict()))
+        changed = self._restore(data)
+        return {"redone": label, "resimulate": changed, "scene": self.describe_scene()}
+
+    def _restore(self, data: dict) -> bool:
+        def sim_part(d):
+            return {k: v for k, v in d.items() if k != "markers"}
+
+        changed = sim_part(data) != sim_part(self.scene.to_dict())
         self.scene = Scene.from_dict(data)
-        self._invalidate()
-        return {"redone": label, "scene": self.describe_scene()}
+        if changed:  # marker-only changes keep the cooked simulation
+            self._invalidate()
+        elif self.sim is not None:
+            self.sim.scene = self.scene
+        return changed
 
     def get_history(self) -> dict:
         """Labels of the undo and redo stacks, oldest first."""
@@ -190,6 +200,27 @@ class Engine:
         self._invalidate()
         return list(self.scene.coupling)
 
+    # -- markers (timeline notes; they do not change the simulation) --------------------
+    def add_marker(self, frame: int, name: str = "", note: str = "") -> list[dict]:
+        """Add a named marker with an optional note at a frame, or rename the one there."""
+        if not isinstance(frame, int) or isinstance(frame, bool) or frame < 0:
+            raise CommandError("frame must be a whole number, 0 or more")
+        self._checkpoint(f"marker at {frame}")
+        self.scene.markers = [m for m in self.scene.markers if m["frame"] != frame]
+        self.scene.markers.append({"frame": frame, "name": str(name), "note": str(note)})
+        self.scene.markers.sort(key=lambda m: m["frame"])
+        return self.list_markers()
+
+    def remove_marker(self, frame: int) -> list[dict]:
+        if all(m["frame"] != frame for m in self.scene.markers):
+            raise CommandError(f"no marker at frame {frame}")
+        self._checkpoint(f"remove marker at {frame}")
+        self.scene.markers = [m for m in self.scene.markers if m["frame"] != frame]
+        return self.list_markers()
+
+    def list_markers(self) -> list[dict]:
+        return [dict(m) for m in self.scene.markers]
+
     def describe_scene(self) -> dict:
         d = self.scene.to_dict()
         d["built"] = self.sim is not None
@@ -279,5 +310,5 @@ COMMANDS = [
     "new_scene", "list_presets", "describe_presets", "set_settings", "set_tank", "create_object", "delete_object",
     "get_object", "set_param", "get_param", "set_coupling", "describe_scene", "save_scene",
     "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
-    "undo", "redo", "get_history", "describe_params",
+    "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
 ]  # fmt: skip
