@@ -200,27 +200,48 @@ def lay_strap(strap, uv: np.ndarray) -> np.ndarray:
     return centre + across / n[:, None] * uv[:, 0:1]
 
 
-def strip_mesh(width: float, length: float, h: float) -> PanelMesh:
+def _grid_lines(lo: float, hi: float, h: float, keep: list[float]) -> np.ndarray:
+    """Evenly spaced lines from lo to hi about h apart, plus the ``keep`` lines (a hole's edges), with
+    even lines too close to a kept one dropped so no cell is a sliver."""
+    n = max(2, int(round((hi - lo) / h)))
+    even = np.linspace(lo, hi, n + 1)
+    keep = [k for k in keep if lo < k < hi]
+    near = [any(abs(e - k) < 0.35 * h for k in keep) and lo < e < hi for e in even]
+    return np.unique(np.concatenate([even[~np.array(near, bool)], keep]))
+
+
+def strip_mesh(width: float, length: float, h: float, holes=()) -> PanelMesh:
     """Structured mesh for a long narrow strip (straps, webbing, tethers).
 
     u runs across the width (centred on 0), v along the length from 0. Edges:
     0 = start (v = 0), 1 = right side, 2 = end (v = length), 3 = left side.
+    ``holes``: (distance from the start, size) of square holes on the centre line, punched through
+    (a belt's holes for a buckle's prong); the grid gets lines on their edges.
     """
     if width <= 0 or length <= 0:
         raise ValueError("strap width and length must be positive")
-    nw = max(2, int(round(width / h)))
-    nl = max(2, int(round(length / h)))
-    u = np.linspace(-width / 2, width / 2, nw + 1)
-    v = np.linspace(0.0, length, nl + 1)
+    holes = [(float(c), float(d)) for c, d in holes]
+    for c, d in holes:
+        if not (0 < d < width - 2 * min(h, width / 4) and d / 2 < c < length - d / 2):
+            raise ValueError(f"a strap hole of {d * 1000:.0f} mm at {c * 1000:.0f} mm does not fit in the strap")
+    u = _grid_lines(-width / 2, width / 2, h, sorted({x for _, d in holes for x in (-d / 2, d / 2)}))
+    v = _grid_lines(0.0, length, h, sorted(x for c, d in holes for x in (c - d / 2, c + d / 2)))
+    nw, nl = len(u) - 1, len(v) - 1
     uu, vv = np.meshgrid(u, v)  # rows along v
     uv = np.stack([uu.ravel(), vv.ravel()], 1)
 
     def vid(i, j):  # i across, j along
         return j * (nw + 1) + i
 
+    def punched(i, j):
+        cu, cv = (u[i] + u[i + 1]) / 2, (v[j] + v[j + 1]) / 2
+        return any(abs(cu) < d / 2 and abs(cv - c) < d / 2 for c, d in holes)
+
     tris = []
     for j in range(nl):
         for i in range(nw):
+            if punched(i, j):
+                continue
             a, b, c, d = vid(i, j), vid(i + 1, j), vid(i + 1, j + 1), vid(i, j + 1)
             # alternate the diagonal so the strip has no built-in twist bias
             if (i + j) % 2:
@@ -233,7 +254,14 @@ def strip_mesh(width: float, length: float, h: float) -> PanelMesh:
         [vid(i, nl) for i in range(nw, -1, -1)],
         [vid(0, j) for j in range(nl, -1, -1)],
     ]
-    return PanelMesh(uv=uv, triangles=np.array(tris, np.int32), edges=edges)
+    tris = np.array(tris, np.int32)
+    used = np.zeros(len(uv), bool)
+    used[tris.ravel()] = True
+    if not used.all():  # drop the points left inside a hole
+        new = np.cumsum(used) - 1
+        uv, tris = uv[used], new[tris].astype(np.int32)
+        edges = [[int(new[k]) for k in e] for e in edges]
+    return PanelMesh(uv=uv, triangles=tris, edges=edges)
 
 
 # -- placement ------------------------------------------------------------------------

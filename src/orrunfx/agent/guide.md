@@ -109,7 +109,7 @@ set_settings(params={"cloth_backend": "auto"})   # zozo (stiff leather, full con
 
 A real character body comes from InsideOut: `import_character(path=...)` takes the character's folder, a package's root `.usda`, or a shot `.usda` that animates it, adds its collision proxy as a `mesh_collider` (skinned with UsdSkel at every time code), and returns its measurements (height_cm, mass_kg, bmi, age_years) and bounds, so you can place garments on it. A moving body needs the zozo backend.
 
-A strap threads through a buckle frame (`shape="frame"`, a ring `bar` wide with its slot along local z) by being laid through it with `path`, the points it passes between `start` and `end`. On the zozo backend it then slides through by contact friction: pull the tail (attach it to an animated box) and the strap tightens. Don't let the strap start touching the frame.
+A strap threads through a buckle frame (`shape="frame"`, a ring `bar` wide with its slot along local z) by being laid through it with `path`, the points it passes between `start` and `end`. On the zozo backend it then slides through by contact friction: pull the tail (attach it to an animated box) and the strap tightens. Don't let the strap start touching the frame. For a latch give the strap `holes` ([[distance from start, size], ...]) and the frame a `prong` (its width) where a hole sits in the frame; to release on cue, use a separate fixed piece through a hole with `keys` that swing it out.
 
 ```
 create_object(kind="hardware", name="slide_buckle", params={"position": [0, 0, 1.0], "half_extents": [0.022, 0.01, 0.003], "material": "steel", "shape": "frame", "bar": 0.005, "fixed": True})

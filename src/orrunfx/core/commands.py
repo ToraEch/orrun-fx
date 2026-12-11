@@ -30,6 +30,7 @@ from ..scene.scene import (
     MeshCollider,
     animated_box_from_dict,
     garment_from_dict,
+    hardware_from_dict,
     mesh_collider_from_dict,
 )
 from . import nodegraph as G
@@ -49,7 +50,10 @@ KINDS = {
 # kinds whose parameters hold nested objects (panels, seams, keyframes)
 SCENE_SOLVERS = ("cloth", "anim")  # solvers whose coupling rules live in the scene, not the graph
 CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider")  # scene objects outside the node graph (for now)
-_BUILDERS = {"garment": garment_from_dict, "animated_box": animated_box_from_dict, "mesh_collider": mesh_collider_from_dict}
+_BUILDERS = {
+    "garment": garment_from_dict, "animated_box": animated_box_from_dict, "hardware": hardware_from_dict,
+    "mesh_collider": mesh_collider_from_dict,
+}  # fmt: skip
 PRESETS = presets.PRESETS
 UNDO_LIMIT = 200
 
@@ -273,7 +277,8 @@ class Engine(SoundCommands):
         garment (panels: [{name, outline: [[u, v], ...], position, rotation, wrap_radius, material}],
         seams: [{a, a_edge, b, b_edge, reverse, stiffness}], resolution, sew_time);
         strap (start, end, width, material, across, resolution);
-        hardware (position, half_extents, rotation, material, density, velocity);
+        hardware (position, half_extents, rotation, material, density, velocity; shape box|frame, bar, slots,
+        prong, fixed, keys: [{time, position, rotation}] to move a fixed piece);
         animated_box (half_extents, keys: [{time, position, rotation}]);
         mesh_collider (source: a USD file, prim, start, position, friction; or points and triangles) - see
         import_character for InsideOut characters.
