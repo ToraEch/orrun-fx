@@ -46,7 +46,7 @@ import numpy as np
 from ..cloth import materials as mats
 from ..cloth.hardware import volume as hardware_volume
 from ..cloth.pattern import build_garment, euler_matrix, lay_strap, place, strap_length, strip_mesh
-from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Scene, Strap
+from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, MeshCollider, Scene, Strap
 
 BEND_SCALE = 1.2e5  # ZOZO "bend" per (N m of rigidity / kg m^-2 of areal density)
 HARDWARE_STIFFNESS = 1.0e6  # ZOZO young-mod (per density) for hardware solids: effectively rigid
@@ -154,6 +154,24 @@ def frame_mesh(half_extents, bar: float, slots: int = 1) -> tuple[np.ndarray, np
     return v, np.array(faces), t
 
 
+def body_frames(m: MeshCollider) -> tuple[np.ndarray, np.ndarray, np.ndarray, float]:
+    """A mesh collider as (times, frames (K, N, 3), triangles, friction), read from USD or given inline."""
+    if m.source:
+        from ..scene.usd_character import read_body
+
+        b = read_body(m.source, m.prim, m.start)
+        times, frames, tris = b.times, b.frames, b.triangles
+    else:
+        if not m.points or not m.triangles:
+            raise ValueError(f"mesh collider {m.name!r} needs a USD source, or points and triangles")
+        times, frames, tris = np.zeros(1), np.asarray(m.points, float)[None], np.asarray(m.triangles, int)
+    if tris.min() < 0 or tris.max() >= frames.shape[1]:
+        raise ValueError(f"mesh collider {m.name!r}: a triangle names a point it does not have")
+    if not 0.0 <= m.friction <= 2.0:
+        raise ValueError(f"mesh collider {m.name!r}: friction {m.friction} is outside 0 to 2")
+    return times, frames + np.asarray(m.position, float), tris, float(m.friction)
+
+
 def hardware_mesh(h: Hardware) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     from ..cloth.hardware import check
 
@@ -258,6 +276,8 @@ class ZozoClothSolver:
                 )
             self.colliders[o.name] = o
         self.hardware = [h for h in scene.hardware if h.solver == self.name]
+        # mesh bodies (character proxies): read once, posed at every time code of their shot
+        self.bodies = {m.name: body_frames(m) for m in scene.mesh_colliders if m.solver == self.name}
         self.objects: dict[str, dict] = {}
         self.order: list[tuple[str, int]] = []  # (object name, vertex count) in ZOZO order
         self.attachment_records: list[tuple] = []
@@ -292,6 +312,20 @@ class ZozoClothSolver:
             self.objects[name] = {"kind": "collider", "start": n_total, "count": len(local), "local": local}
             self.order.append((name, len(local)))
             n_total += len(local)
+
+        for name, (times, frames, tris, mu) in self.bodies.items():
+            app.asset.add.tri(name, frames[0], tris)
+            o = zs.add(name)
+            o.param.set("friction", mu)
+            pin = o.pin()  # pinned all over: a body that does not move is built as a static mesh
+            if len(times) > 1:
+                for ta, tb, x in zip(times[:-1], times[1:], frames[1:], strict=True):
+                    pin.move_to(x, float(ta), float(tb))
+            self._zobj[name] = o
+            self.objects[name] = {"kind": "collider", "start": n_total, "count": len(frames[0]), "local": frames[0],
+                                  "triangles": tris, "friction": mu}  # fmt: skip
+            self.order.append((name, len(frames[0])))
+            n_total += len(frames[0])
 
         for h in self.hardware:
             v, f, t = hardware_mesh(h)
@@ -349,10 +383,10 @@ class ZozoClothSolver:
             # "min" takes the smaller coefficient, so zero on the colliders and garments is enough)
             zs.set_param_anim_times([0.0, sew_time, sew_time + 0.05])
             for name, o in self.objects.items():
-                if o["kind"] == "collider" and len(self._key_times(self.colliders[name])) < 2:
+                if self._still(name):
                     continue  # a still collider is a static mesh with fixed parameters; the garment's zero friction is enough
                 if o["kind"] in ("collider", "garment"):
-                    mu = COLLIDER_FRICTION if o["kind"] == "collider" else o["friction"]
+                    mu = o.get("friction", COLLIDER_FRICTION)
                     self._zobj[name].set_param_anim("friction", [0.0, 0.0, mu])
             for name, ks in self._shrinking.items():
                 # shrink while sewing, in step with the seams, so a belt cinches before gravity comes on
@@ -399,7 +433,7 @@ class ZozoClothSolver:
             parts.append(x)
             o = self.objects[name]
             # ZOZO also drops fully pinned hardware that never moves from its output
-            is_static = (o["kind"] == "collider" and len(self._key_times(self.colliders[name])) < 2) or o.get("fixed", False)
+            is_static = self._still(name) or o.get("fixed", False)
             static.append(np.full(len(x), is_static))
         mine = np.concatenate(parts)
         static = np.concatenate(static)
@@ -432,6 +466,14 @@ class ZozoClothSolver:
         zs.add.invisible.wall(hi.tolist(), [-1.0, 0.0, 0.0])
         zs.add.invisible.wall(lo.tolist(), [0.0, 1.0, 0.0])
         zs.add.invisible.wall(hi.tolist(), [0.0, -1.0, 0.0])
+
+    def _still(self, name: str) -> bool:
+        """A collider that never moves: ZOZO builds it as a static mesh, absent from its output."""
+        if self.objects[name]["kind"] != "collider":
+            return False
+        if name in self.bodies:
+            return len(self.bodies[name][0]) < 2
+        return len(self._key_times(self.colliders[name])) < 2
 
     @staticmethod
     def _pose_matrix(box: AnimatedBox, t: float) -> np.ndarray:

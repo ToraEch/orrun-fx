@@ -1,2 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Film audio tools: set acoustics, foley, voice. Subpackages are imported on use."""
+"""Sound from simulations: physical sound (modal synthesis), acoustics, foley and voice.
+
+Subpackages are imported on demand; this module imports nothing.
+"""

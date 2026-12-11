@@ -217,7 +217,29 @@ class AnimatedBox:
     solver: str = "anim"
 
 
-CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes")
+@dataclass
+class MeshCollider:
+    """A triangle-mesh body the cloth collides with: a character's collision proxy, a prop, a set piece.
+
+    From a USD file (``source``): an InsideOut character package or a shot that animates one. ``prim``
+    picks the mesh; empty takes the one marked ``insideout:collider``. A skinned mesh is posed with
+    UsdSkel at each time code, so the body deforms through the shot; ``start`` is the time code at
+    t = 0 (default: the stage's start). Without a source, ``points`` and ``triangles`` give a still mesh.
+    ``position`` moves the whole body. Solved by the cloth solver itself (no coupling rule needed).
+    """
+
+    name: str
+    source: str = ""
+    prim: str = ""
+    start: float | None = None
+    position: Vec3 = (0.0, 0.0, 0.0)
+    points: tuple[Vec3, ...] = ()
+    triangles: tuple[tuple[int, int, int], ...] = ()
+    friction: float = 0.5
+    solver: str = "cloth"
+
+
+CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes", "mesh_colliders")
 
 
 @dataclass
@@ -230,6 +252,7 @@ class Scene:
     straps: list[Strap] = field(default_factory=list)
     hardware: list[Hardware] = field(default_factory=list)
     animated_boxes: list[AnimatedBox] = field(default_factory=list)
+    mesh_colliders: list[MeshCollider] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     # Coupling rules: {"source": solver, "target": solver, "mode": "one_way" | "lagged" | "strong"}
     coupling: list[dict[str, str]] = field(default_factory=list)
@@ -250,6 +273,7 @@ class Scene:
             Strap: self.straps,
             Hardware: self.hardware,
             AnimatedBox: self.animated_boxes,
+            MeshCollider: self.mesh_colliders,
         }
 
     def objects(self) -> list:
@@ -302,6 +326,7 @@ class Scene:
             straps=[Strap(**{**fix(x), "path": tuple(tuple(q) for q in x.get("path", ()))}) for x in data.get("straps", [])],
             hardware=[Hardware(**fix(x)) for x in data.get("hardware", [])],
             animated_boxes=[animated_box_from_dict(x) for x in data.get("animated_boxes", [])],
+            mesh_colliders=[mesh_collider_from_dict(x) for x in data.get("mesh_colliders", [])],
             attachments=[Attachment(**{k: _tup(v) for k, v in x.items()}) for x in data.get("attachments", [])],
             coupling=list(data.get("coupling", [])),
             markers=[dict(m) for m in data.get("markers", [])],
@@ -340,3 +365,12 @@ def animated_box_from_dict(d: dict) -> AnimatedBox:
     d = {k: _tup(v) for k, v in d.items()}
     d["keys"] = [k if isinstance(k, Keyframe) else Keyframe(**{a: _tup(b) for a, b in k.items()}) for k in d.get("keys", [])]
     return AnimatedBox(**d)
+
+
+def mesh_collider_from_dict(d: dict[str, Any]) -> MeshCollider:
+    d = dict(d)
+    d["points"] = tuple(tuple(float(c) for c in p) for p in d.get("points", ()))
+    d["triangles"] = tuple(tuple(int(i) for i in t) for t in d.get("triangles", ()))
+    if "position" in d:
+        d["position"] = tuple(d["position"])
+    return MeshCollider(**d)

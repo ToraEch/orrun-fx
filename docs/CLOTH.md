@@ -44,7 +44,8 @@ separate process held between frames; Orrun FX advances it one frame at a time a
 | Straps | `Strap` | A strip of sheet material between two points; `across` sets which way its width faces. |
 | Hardware | `Hardware` | Rigid pieces with density from their material; solved in the same implicit solve as the cloth, so a heavy buckle drags its strap and the strap holds it, with no lag. `shape` "box" (solid) or "frame" (a buckle frame a strap passes through: a rectangular ring `bar` wide, opening along local z, `slots` 1 or 2 as on a slide). `fixed` holds a piece where it is (riveted to something solid). |
 | Attachments | `Attachment`, `attach` command | Pin a strap end or a garment edge (or one point of it) to the world, a hardware piece, or a collider. `length` pins a patch (riveted or stitched, holds bending) instead of one row (a hinge, like a strap looped over a buckle bar). Hard or with a stiffness. |
-| Animated colliders | `AnimatedBox`, `solvers/animated.py` | Keyframed boxes (position, rotation) standing in for characters and props until animated meshes and mocap land. Driven by the clock, they push every solver coupled to them. |
+| Animated colliders | `AnimatedBox`, `solvers/animated.py` | Keyframed boxes (position, rotation) for simple props and stand-in bodies. Driven by the clock, they push every solver coupled to them. |
+| Character bodies | `MeshCollider`, `import_character`, `scene/usd_character.py` | Triangle-mesh bodies the cloth collides with, from USD: an InsideOut character package (its collision proxy) or a shot that animates it, skinned with UsdSkel at every time code so the body deforms through the shot. Still or moving on `zozo`, still on `vbd`. Also inline points and triangles for props. Needs `usd-core` (the `usd` extra). |
 | Coupling | `solvers/cloth_vbd.py` | Colliders of other solvers are mirrored as kinematic bodies that keep moving between sync points. Contact forces the cloth puts on them are averaged over the sync interval and sent back (lagged two-way), so cloth weighs on a rigid crate. A body coupled to several solvers gets the sum of their reactions. |
 | Air drag | `ClothSolver(air_drag=...)` | Per-triangle air resistance, strong against the face and weak along it. Wind fields (phase 3) plug in here. |
 | Backends | `settings.cloth_backend` | `zozo`, `vbd` and `auto` (see above). `nedo` is reserved: it reports that Newton has no `SolverNeDO` yet. |
@@ -154,6 +155,24 @@ fixed buckle carries the pull to a weight on its other end, straight or from the
 Rules: the strap must not start touching the frame or a box it is tied to (ZOZO refuses a scene that starts
 intersecting), and the slot must be wider than the strap and taller than its thickness.
 
+## Character bodies from InsideOut
+
+InsideOut publishes each character as a versioned USD package (its `docs/USD_PACKAGE.md`): plain-text USD,
+Z up, metres, a `SkelRoot` with a UsdSkel skeleton, and a collision proxy at `/<Name>/Geo/<Body>_Proxy`
+(purpose "proxy", `insideout:collider = true`) that inherits the body and so skins with it.
+`import_character(path)` adds it as a `MeshCollider`:
+
+- `path` is the character's folder (the newest version in `versions.json`), a package's root `.usda`, or a
+  shot that sublayers or references the package and binds a `SkelAnimation`.
+- The proxy is fan-triangulated and posed with UsdSkel at every time code of the shot (`start` is the time
+  code at t = 0); the ZOZO backend then drives the body through those poses, so cloth on it rides along.
+- The result also gives the character's measurements (`insideout:measure:*`: height, mass, BMI, age) for
+  sizing patterns, its version, and its bounds.
+
+Checked in `tests/cloth/test_mesh_colliders.py` with a small package written by InsideOut's own publisher
+(`tests/data/insideout`): a scarf hangs on the still body and rides along when the shot walks it and leans
+its spine. The real base body (13,718 points, 104 joints) reads in 0.3 s and builds in ZOZO cleanly.
+
 ## Known limits (next milestones)
 
 1. **Stiff leather in VBD.** At 48 substeps and 10 iterations VBD does not fully converge on stiff, light strips: a
@@ -163,7 +182,9 @@ intersecting), and the slot must be wider than the strap and taller than its thi
    leather pieces. Until then, give strap-heavy shots more substeps. A side effect: a light buckle on a
    leather strap keeps whipping around after the body stops instead of settling, so the gate only asks the heavy
    brass buckle to settle below its root. **Fixed by the `zozo` backend**, which holds the real stiffness.
-2. **Box colliders only.** Characters are boxes; animated meshes with SDFs, FBX/USD/Alembic/BVH import come next.
+2. **Colliders:** boxes, and triangle meshes from USD (InsideOut characters, skinned per frame). Not yet: FBX,
+   Alembic and BVH import, SDF colliders, and moving meshes on VBD. Garments are still drafted for the box
+   mannequin; sizing them from a character's measurements comes next.
 3. **Hardware is boxes and buckle frames.** Mesh import (FBX, OBJ, USD, glTF) with convex decomposition comes next.
 4. **Seams are springs.** After sewing they stay as stiff springs rather than being welded into one mesh; welding and
    seam-line bending (seam allowance stiffness) come with the pattern editor.
