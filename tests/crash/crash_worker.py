@@ -30,6 +30,7 @@ def main() -> None:
 
     if mode == "save":
         a, b = big_scene("a"), big_scene("b")
+        a.save(path)  # one finished save first: a kill before it would leave no file at all
         ready.write_text("go")
         while True:
             a.save(path)
