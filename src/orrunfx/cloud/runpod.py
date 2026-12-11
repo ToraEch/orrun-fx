@@ -45,7 +45,8 @@ RUNNER_BOOTSTRAP = r"""set -euo pipefail
 export DEBIAN_FRONTEND=noninteractive
 apt-get update -qq
 apt-get install -y -qq curl ca-certificates git tar python3 python3-venv python3-pip \
-  libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 >/dev/null
+  libegl1 libgl1 libopengl0 libxkbcommon0 libfontconfig1 libfreetype6 libdbus-1-3 \
+  libglib2.0-0t64 libxcb-cursor0 >/dev/null
 mkdir -p /actions-runner && cd /actions-runner
 ver=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest \
   | python3 -c 'import json,sys; print(json.load(sys.stdin)["tag_name"].lstrip("v"))')
