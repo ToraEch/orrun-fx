@@ -72,6 +72,17 @@ class OrbitCamera:
         sy = h * 0.5 - (rel @ u) / zc * s
         return np.stack([sx, sy], 1), z
 
+    VIEWS = {  # yaw, pitch in degrees
+        "persp": (58.0, 24.0),
+        "front": (90.0, 0.0),  # looking along +Y
+        "side": (180.0, 0.0),  # looking along -X
+        "top": (90.0, 85.9),  # just under the pitch limit
+    }
+
+    def set_view(self, name: str) -> None:
+        yaw, pitch = self.VIEWS[name]
+        self.yaw, self.pitch = math.radians(yaw), math.radians(pitch)
+
     def frame(self, lo, hi):
         lo, hi = np.asarray(lo, float), np.asarray(hi, float)
         self.target = (lo + hi) / 2
@@ -79,7 +90,36 @@ class OrbitCamera:
         self.distance = radius / math.sin(0.5 * self.fov) * 1.05
 
 
-class Viewport(QWidget):
+class ViewportControls:
+    """Display toggles and camera views shared by the software and GPU viewports."""
+
+    def _init_controls(self) -> None:
+        self.show_grid = True
+        self.show_tank = True
+        self.show_particles = True
+        self.show_bodies = True
+
+    def set_display(self, what: str, on: bool) -> None:
+        setattr(self, f"show_{what}", bool(on))
+        self.update()
+
+    def frame_all(self) -> None:
+        if self.scene is None:
+            return
+        if self.scene.tank is not None:
+            self.camera.frame(self.scene.tank.lo, self.scene.tank.hi)
+        elif self.scene.rigid_boxes or self.scene.fluids:
+            pts = [np.array(b.position) for b in self.scene.rigid_boxes]
+            pts += [np.array(f.lo) for f in self.scene.fluids] + [np.array(f.hi) for f in self.scene.fluids]
+            self.camera.frame(np.min(pts, 0) - 0.1, np.max(pts, 0) + 0.1)
+        self.update()
+
+    def set_view(self, name: str) -> None:
+        self.camera.set_view(name)
+        self.frame_all()
+
+
+class Viewport(ViewportControls, QWidget):
     def __init__(self, parent=None):
         super().__init__(parent)
         self.setMinimumSize(320, 240)
@@ -88,7 +128,7 @@ class Viewport(QWidget):
         self.snapshot = None
         self.scene = None
         self.selected: str | None = None
-        self.show_grid = True
+        self._init_controls()
         self._drag = None
 
     # -- data -----------------------------------------------------------------------
@@ -113,10 +153,11 @@ class Viewport(QWidget):
         p.fillRect(self.rect(), g)
         if self.show_grid:
             self._draw_grid(p, w, h)
-        if self.scene is not None and self.scene.tank is not None:
+        tank = self.show_tank and self.scene is not None and self.scene.tank is not None
+        if tank:
             self._draw_tank(p, w, h, back=True)
         self._draw_contents(p, w, h)
-        if self.scene is not None and self.scene.tank is not None:
+        if tank:
             self._draw_tank(p, w, h, back=False)
         self._draw_axes(p, h)
         p.end()
@@ -161,19 +202,21 @@ class Viewport(QWidget):
     def _draw_contents(self, p, w, h):
         items = []  # (depth, kind, payload) drawn back to front
         snap = self.snapshot
-        if snap is not None and snap.points is not None and len(snap.points):
+        if self.show_particles and snap is not None and snap.points is not None and len(snap.points):
             pts, z = self.camera.project(snap.points, w, h)
             sp = snap.speeds if snap.speeds is not None else np.zeros(len(pts))
             for i in range(len(pts)):
                 items.append((z[i], 0, (pts[i], z[i], sp[i])))
-        if snap is not None and snap.bodies is not None and self.scene is not None:
+        if not self.show_bodies:
+            pass
+        elif snap is not None and snap.bodies is not None and self.scene is not None:
             for i, b in enumerate(self.scene.rigid_boxes):
                 if i < len(snap.bodies):
                     pos = snap.bodies[i, :3]
                     zc = (pos - self.camera.eye()) @ self.camera.basis()[0]
                     items.append((zc, 1, (b, snap.bodies[i])))
         elif self.scene is not None:
-            for b in self.scene.rigid_boxes:
+            for b in self.scene.rigid_boxes:  # not built yet: show start positions
                 pos = np.array(b.position)
                 zc = (pos - self.camera.eye()) @ self.camera.basis()[0]
                 items.append((zc, 1, (b, np.array([*b.position, 0, 0, 0, 1.0]))))
@@ -264,8 +307,7 @@ class Viewport(QWidget):
         self.update()
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key_F and self.scene is not None and self.scene.tank is not None:
-            self.camera.frame(self.scene.tank.lo, self.scene.tank.hi)
-            self.update()
+        if e.key() == Qt.Key_F:
+            self.frame_all()
         else:
             super().keyPressEvent(e)

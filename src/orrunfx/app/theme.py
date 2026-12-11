@@ -130,10 +130,39 @@ QToolButton#tab:checked {{ color: {t["text"]}; border-bottom: 2px solid {t["acce
 QFrame#header {{ background: {t["bg.panel"]}; border: 1px solid {t["border"]}; border-radius: {t["radius"]}px; }}
 QFrame#timeline {{ background: {t["bg.panel"]}; border: 1px solid {t["border"]}; border-radius: {t["radius"]}px; }}
 QFrame#palette {{ background: {t["bg.input"]}; border: 1px solid {t["border"]}; border-radius: {t["radius"]}px; }}
+QToolButton#palette {{ background: {t["bg.input"]}; border: 1px solid {t["border"]}; border-radius: {t["radius"]}px;
+    color: {t["text.faint"]}; padding: 5px 10px; text-align: left; }}
+QToolButton#palette:hover {{ border-color: {t["border.strong"]}; color: {t["text.dim"]}; }}
+QFrame#palettePopup {{ background: {t["bg.raised"]}; border: 1px solid {t["border.strong"]}; border-radius: 8px; }}
+QFrame#palettePopup QListWidget {{ background: transparent; border: none; }}
+QFrame#palettePopup QListWidget::item {{ padding: 6px 8px; border-radius: 4px; }}
+QFrame#palettePopup QListWidget::item:selected {{ background: {t["accent.soft"]}; color: {t["text"]}; }}
+QFrame#strip {{ background: {t["bg.panel"]}; border: none; border-bottom: 1px solid {t["border"]};
+    border-top-left-radius: {t["radius"]}px; border-top-right-radius: {t["radius"]}px; }}
+QToolButton#chip {{ background: {t["bg.raised"]}; border: 1px solid {t["border"]}; border-radius: 12px;
+    color: {t["text.dim"]}; padding: 3px 12px; }}
+QToolButton#chip:hover {{ border-color: {t["border.strong"]}; color: {t["text"]}; }}
+QToolButton#chip:checked {{ background: {t["accent.soft"]}; border-color: {t["accent"]}; color: {t["text"]}; }}
+QToolButton#chip:disabled {{ color: {t["text.faint"]}; border-style: dashed; }}
+QFrame#rail {{ background: {t["bg.panel"]}; border: none; }}
+QFrame#railLeft {{ background: {t["bg.panel"]}; border: none; border-right: 1px solid {t["border"]}; }}
+QFrame#railRight {{ background: {t["bg.panel"]}; border: none; border-left: 1px solid {t["border"]}; }}
+QToolButton#rail {{ background: transparent; border: 1px solid transparent; border-radius: 4px; color: {t["text.dim"]};
+    min-width: 46px; min-height: 26px; font-size: {t["size.xs"]}px; font-weight: 600; }}
+QToolButton#rail:hover {{ background: {t["bg.hover"]}; color: {t["text"]}; }}
+QToolButton#rail:checked {{ background: {t["accent.soft"]}; color: {t["text"]}; border-color: {t["accent"]}; }}
+QToolButton#toggle {{ background: transparent; border: 1px solid {t["border"]}; border-radius: 4px; color: {t["text.dim"]};
+    padding: 4px 10px; }}
+QToolButton#toggle:checked {{ background: {t["accent.soft"]}; border-color: {t["accent"]}; color: {t["text"]}; }}
+QProgressBar#cook {{ background: {t["bg.input"]}; border: none; border-radius: 3px; max-height: 6px; }}
+QProgressBar#cook::chunk {{ background: {t["state.cooking"]}; border-radius: 3px; }}
 QStatusBar {{ background: {t["bg.app"]}; color: {t["text.faint"]}; font-size: {t["size.xs"]}px; }}
 QStatusBar::item {{ border: none; }}
 QScrollBar:vertical {{ background: transparent; width: 10px; margin: 2px; }}
 QScrollBar::handle:vertical {{ background: {t["bg.hover"]}; border-radius: 4px; min-height: 24px; }}
-QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; }}
+QScrollBar:horizontal {{ background: transparent; height: 10px; margin: 2px; }}
+QScrollBar::handle:horizontal {{ background: {t["bg.hover"]}; border-radius: 4px; min-width: 24px; }}
+QScrollBar::add-line, QScrollBar::sub-line {{ height: 0; width: 0; }}
+QScrollBar::add-page, QScrollBar::sub-page {{ background: transparent; }}
 QToolTip {{ background: {t["bg.raised"]}; border: 1px solid {t["border"]}; padding: 4px 8px; }}
 """

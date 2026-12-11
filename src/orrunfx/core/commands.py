@@ -14,11 +14,13 @@ from typing import Any
 
 from ..scene import presets
 from ..scene.scene import FluidBlock, RigidBox, Scene, Settings, Tank
+from . import params as P
 from .cache import CacheRecorder
 from .simulation import Simulation
 
 KINDS = {"rigid_box": RigidBox, "fluid_block": FluidBlock}
-PRESETS = {"fluid_tank_gate": presets.fluid_tank_gate}
+PRESETS = presets.PRESETS
+UNDO_LIMIT = 200
 
 
 class CommandError(ValueError):
@@ -29,39 +31,102 @@ def _coerce(value: Any) -> Any:
     return tuple(value) if isinstance(value, list) else value
 
 
+def _validate_box(kind: str, values: dict) -> None:
+    for k, v in values.items():
+        try:
+            P.validate(kind, k, v)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
+    lo, hi = values.get("lo"), values.get("hi")
+    if lo is not None and hi is not None and any(a >= b for a, b in zip(lo, hi, strict=True)):
+        raise CommandError(f"hi {list(hi)} must be above lo {list(lo)} on every axis")
+
+
 class Engine:
-    """Holds one scene and, once built, its running simulation."""
+    """Holds one scene and, once built, its running simulation.
+
+    Every command that changes the scene is undoable: the engine keeps the
+    scene as it was before each change (scenes are small plain data).
+    """
 
     def __init__(self, scene: Scene | None = None):
         self.scene = scene or Scene()
         self.sim: Simulation | None = None
         self.recorder: CacheRecorder | None = None
+        self._undo: list[tuple[str, dict]] = []
+        self._redo: list[tuple[str, dict]] = []
+
+    # -- undo -----------------------------------------------------------------------
+    def _checkpoint(self, label: str) -> None:
+        self._undo.append((label, self.scene.to_dict()))
+        del self._undo[:-UNDO_LIMIT]
+        self._redo.clear()
+
+    def undo(self) -> dict:
+        """Undo the last scene change. Returns what was undone and the scene."""
+        if not self._undo:
+            raise CommandError("nothing to undo")
+        label, data = self._undo.pop()
+        self._redo.append((label, self.scene.to_dict()))
+        self.scene = Scene.from_dict(data)
+        self._invalidate()
+        return {"undone": label, "scene": self.describe_scene()}
+
+    def redo(self) -> dict:
+        """Redo the last undone scene change."""
+        if not self._redo:
+            raise CommandError("nothing to redo")
+        label, data = self._redo.pop()
+        self._undo.append((label, self.scene.to_dict()))
+        self.scene = Scene.from_dict(data)
+        self._invalidate()
+        return {"redone": label, "scene": self.describe_scene()}
+
+    def get_history(self) -> dict:
+        """Labels of the undo and redo stacks, oldest first."""
+        return {"undo": [lab for lab, _ in self._undo], "redo": [lab for lab, _ in reversed(self._redo)]}
+
+    def describe_params(self, kind: str | None = None) -> dict:
+        """Labels, units, hard limits and slider ranges of every parameter (or one kind's)."""
+        kinds = [kind] if kind else list(P.SPECS)
+        for k in kinds:
+            if k not in P.SPECS:
+                raise CommandError(f"unknown kind {k!r}; choose from {sorted(P.SPECS)}")
+        return {k: {n: s.to_dict() for n, s in P.SPECS[k].items()} for k in kinds}
 
     # -- scene editing -----------------------------------------------------------
     def new_scene(self, preset: str | None = None, **options) -> dict:
         """Start an empty scene, or one of the presets (see list_presets)."""
-        if preset is None:
-            self.scene = Scene()
-        elif preset in PRESETS:
-            self.scene = PRESETS[preset](**options)
-        else:
+        if preset is not None and preset not in PRESETS:
             raise CommandError(f"unknown preset {preset!r}; choose from {sorted(PRESETS)}")
+        scene = Scene() if preset is None else PRESETS[preset].build(**options)
+        self._checkpoint(f"new scene ({preset})" if preset else "new scene")
+        self.scene = scene
         self._invalidate()
         return self.describe_scene()
 
     def list_presets(self) -> list[str]:
-        return sorted(PRESETS)
+        return list(PRESETS)
+
+    def describe_presets(self) -> list[dict]:
+        """Every preset with its display label and a one-line description."""
+        return [{"name": n, "label": p.label, "description": p.description} for n, p in PRESETS.items()]
 
     def set_settings(self, **values) -> dict:
         valid = {f.name for f in fields(Settings)}
         for k, v in values.items():
             if k not in valid:
                 raise CommandError(f"unknown setting {k!r}; valid: {sorted(valid)}")
+        _validate_box("settings", {k: v for k, v in values.items() if k == "fps"})
+        self._checkpoint("change settings")
+        for k, v in values.items():
             setattr(self.scene.settings, k, _coerce(v))
         self._invalidate()
         return self.describe_scene()["settings"]
 
     def set_tank(self, lo: list[float], hi: list[float]) -> dict:
+        _validate_box("tank", {"lo": lo, "hi": hi})
+        self._checkpoint("change tank")
         self.scene.tank = Tank(tuple(lo), tuple(hi))
         self._invalidate()
         return {"lo": list(lo), "hi": list(hi)}
@@ -75,6 +140,10 @@ class Engine:
             obj = KINDS[kind](name=name, **{k: _coerce(v) for k, v in params.items()})
         except TypeError as e:
             raise CommandError(str(e)) from None
+        _validate_box(kind, {k: v for k, v in params.items() if P.spec(kind, k)})
+        if name in self.scene.object_names():
+            raise CommandError(f"object {name!r} already exists")
+        self._checkpoint(f"create {name}")
         try:
             self.scene.add(obj)
         except ValueError as e:
@@ -84,6 +153,7 @@ class Engine:
 
     def delete_object(self, name: str) -> dict:
         self._find(name)
+        self._checkpoint(f"delete {name}")
         self.scene.remove(name)
         self._invalidate()
         return {"deleted": name}
@@ -97,6 +167,12 @@ class Engine:
         obj = self._find(name)
         if param == "name" or param not in {f.name for f in fields(obj)}:
             raise CommandError(f"{name!r} has no settable parameter {param!r}")
+        kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
+        candidate = {param: value}
+        if param in ("lo", "hi"):
+            candidate = {"lo": obj.lo, "hi": obj.hi, param: value}
+        _validate_box(kind, candidate)
+        self._checkpoint(f"set {name}.{param}")
         setattr(obj, param, _coerce(value))
         self._invalidate()
         return self.get_object(name)
@@ -108,6 +184,7 @@ class Engine:
         """Couple two solvers. mode: one_way, lagged (two-way, one step late) or strong (not yet)."""
         if mode not in ("one_way", "lagged", "strong"):
             raise CommandError(f"unknown coupling mode {mode!r}")
+        self._checkpoint(f"couple {source} → {target}")
         self.scene.coupling = [r for r in self.scene.coupling if (r["source"], r["target"]) != (source, target)]
         self.scene.coupling.append({"source": source, "target": target, "mode": mode})
         self._invalidate()
@@ -123,7 +200,9 @@ class Engine:
         return {"saved": str(Path(path))}
 
     def load_scene(self, path: str) -> dict:
-        self.scene = Scene.load(path)
+        scene = Scene.load(path)
+        self._checkpoint(f"load {Path(path).name}")
+        self.scene = scene
         self._invalidate()
         return self.describe_scene()
 
@@ -197,7 +276,8 @@ def _listify(v):
 
 # Commands exposed to front ends and agents, in display order.
 COMMANDS = [
-    "new_scene", "list_presets", "set_settings", "set_tank", "create_object", "delete_object",
+    "new_scene", "list_presets", "describe_presets", "set_settings", "set_tank", "create_object", "delete_object",
     "get_object", "set_param", "get_param", "set_coupling", "describe_scene", "save_scene",
     "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
+    "undo", "redo", "get_history", "describe_params",
 ]  # fmt: skip
