@@ -229,6 +229,8 @@ class Engine:
             if k not in valid:
                 raise CommandError(f"unknown setting {k!r}; valid: {sorted(valid)}")
         _validate_box("settings", {k: v for k, v in values.items() if k in ("fps", "gravity")})
+        if "repeatable" in values and not isinstance(values["repeatable"], bool):
+            raise CommandError("repeatable is true (bit-identical re-runs) or false (fast)")
         if "cloth_backend" in values and values["cloth_backend"] not in ("auto", "vbd", "zozo", "nedo"):
             raise CommandError(f"cloth_backend must be auto, vbd, zozo or nedo, got {values['cloth_backend']!r}")
         self._checkpoint("change settings")

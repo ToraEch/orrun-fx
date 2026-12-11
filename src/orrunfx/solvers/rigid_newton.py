@@ -14,10 +14,8 @@ from ..coupling.interfaces import BoxColliders, ForceBatch
 from ..scene.scene import Scene
 from .statics import WALL, add_static_colliders  # noqa: F401  (WALL re-exported)
 
-# Bit-exact re-runs on GPU: float atomics (the per-body reaction sums) are
-# reduced in a fixed order. Set per module, because module options are fixed
-# when the module is imported, before any global config change could apply.
-wp.set_module_options({"deterministic": wp.DeterministicMode.RUN_TO_RUN})
+# Fast or bit-exact re-runs on GPU is chosen per scene; core/determinism.py sets this module's option.
+from ..core import determinism  # noqa: E402
 
 
 
@@ -53,9 +51,9 @@ class NewtonRigidSolver:
             b.add_shape_box(body, hx=o.half_extents[0], hy=o.half_extents[1], hz=o.half_extents[2], cfg=cfg)
         self.model = b.finalize(device=device)
         self.solver = newton.solvers.SolverXPBD(
-            self.model, iterations=self.iterations, deterministic=wp.DeterministicMode.RUN_TO_RUN
+            self.model, iterations=self.iterations, deterministic=determinism.mode()
         )
-        self.pipeline = newton.CollisionPipeline(self.model, deterministic=wp.DeterministicMode.RUN_TO_RUN)
+        self.pipeline = newton.CollisionPipeline(self.model, deterministic=determinism.mode())
         self.contacts = self.pipeline.contacts()
         self.control = self.model.control()
         n = self.model.body_count

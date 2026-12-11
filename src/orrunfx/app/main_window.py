@@ -341,8 +341,11 @@ class MainWindow(QMainWindow):
         self.scene_label.setObjectName("dim")
         h.addWidget(self.scene_label)
         h.addSpacing(10)
-        self.repeat_badge = badge("REPEATABLE", TOKENS["state.cached"])
-        self.repeat_badge.setToolTip("Re-runs give bit-identical results")
+        self.repeat_badge = QToolButton()
+        self.repeat_badge.setObjectName("badge")
+        self.repeat_badge.setCursor(Qt.PointingHandCursor)
+        self.repeat_badge.clicked.connect(self.toggle_repeatable)
+        self._show_repeatable(False)
         self.device_badge = badge("CPU", TOKENS["text.dim"])
         h.addWidget(self.repeat_badge)
         h.addSpacing(4)
@@ -914,6 +917,27 @@ class MainWindow(QMainWindow):
             self.cook_to(target)
 
     # -- view controls ------------------------------------------------------------------------
+    def toggle_repeatable(self) -> None:
+        """Fast (quick on the GPU while working) or repeatable (bit-identical re-runs, for caches and renders)."""
+        on = not self.engine.scene.settings.repeatable
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("set_settings", repeatable=on)
+        self.notice("Repeatable: re-runs give bit-identical results (slower on the GPU)" if on
+                    else "Fast: quicker on the GPU; re-runs can differ in the last digits", 5000)
+        self._scene_changed(target)
+
+    def _show_repeatable(self, on: bool) -> None:
+        colour = TOKENS["state.cached"] if on else TOKENS["text.dim"]
+        c = QColor(colour)
+        self.repeat_badge.setText("REPEATABLE" if on else "FAST")
+        self.repeat_badge.setStyleSheet(f"QToolButton#badge {{ background: rgba({c.red()},{c.green()},{c.blue()},40);"
+                                        f" color: {colour}; border: none; }}")
+        self.repeat_badge.setToolTip(
+            ("Repeatable: re-runs give bit-identical results. Use it for caches and renders." if on else
+             "Fast: several times quicker on the GPU; re-runs can differ slightly.") + "\nClick to switch.")
+
     def set_view(self, name: str) -> None:
         self.viewport.set_view(name)
         self.view_buttons[name].setChecked(True)
@@ -985,6 +1009,8 @@ class MainWindow(QMainWindow):
             Entry("Add box tool", "Tool", lambda: self.set_tool("add"), "Shift+A"),
             Entry("Delete selected", "Action", self.delete_selected, "X", enabled=self.selected is not None),
             Entry("Maximize viewport", "View", self.toggle_maximize, "Ctrl+Space"),
+            Entry(f"Switch to {'fast' if self.engine.scene.settings.repeatable else 'repeatable'} runs", "Simulation",
+                  self.toggle_repeatable, hint="Fast is quicker on the GPU; repeatable re-runs are bit-identical"),
             Entry("Add marker at this frame", "Timeline", self.add_marker, "M"),
             Entry(f"Turn loop {'off' if self.loop_btn.isChecked() else 'on'}", "Timeline", self.loop_btn.toggle, "L"),
             Entry(f"{'Every-frame' if self.realtime_btn.isChecked() else 'Real-time'} playback", "Timeline",
@@ -1211,6 +1237,7 @@ class MainWindow(QMainWindow):
     # -- outliner ----------------------------------------------------------------------------
     def _refresh_scene(self) -> None:
         scene = self.engine.scene
+        self._show_repeatable(scene.settings.repeatable)
         if not self.pending:
             self._reserved.clear()
         self.viewport.set_scene(scene)
@@ -1446,7 +1473,8 @@ class MainWindow(QMainWindow):
         self._title_row("scene_data", "text", self.scene_label.text(), "")
         sim = PropPanel("Simulation")
         self._rows(sim, "settings", "__settings__", {"fps": s.fps, "gravity": list(s.gravity)}, ("fps", "gravity"))
-        dev = QLabel(f"Device: {s.device or 'best available (RTX if present)'}   ·   repeatable runs")
+        dev = QLabel(f"Device: {s.device or 'best available (RTX if present)'}   ·   "
+                     f"{'repeatable runs' if s.repeatable else 'fast runs'}")
         dev.setObjectName("faint")
         sim.body_layout.addWidget(dev)
         self.params_layout.addWidget(sim)

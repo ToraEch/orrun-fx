@@ -105,5 +105,5 @@ The cloth backend: `zozo` is the ZOZO contact solver (hero quality: real leather
 - Keep objects inside the tank and above its floor at frame 0; overlapping starts explode.
 - Prefer `lagged` coupling. `strong` is reserved for heavy bodies in deep water and is not implemented yet.
 - A box with a half size under about the particle spacing barely interacts with the fluid; make it larger or the spacing smaller.
-- Use a fixed `seed` in settings and on Randomize nodes for repeatable shots.
+- Use a fixed `seed` in settings and on Randomize nodes for repeatable shots, and `set_settings(params={"repeatable": True})` before recording a cache you need to match exactly later. Scenes run in fast mode by default, which is several times quicker on the GPU but not bit-identical run to run.
 - When something looks wrong, read `describe_graph` warnings and `graph_status` before changing numbers.

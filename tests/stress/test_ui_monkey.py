@@ -270,7 +270,7 @@ def a_timeline(r, w):
 
 
 def a_window(r, w):
-    op = r.choice(["resize", "workspace", "view", "display", "maximize", "palette", "dock"])
+    op = r.choice(["resize", "workspace", "view", "display", "maximize", "palette", "dock", "repeatable"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
@@ -285,6 +285,8 @@ def a_window(r, w):
         w.open_palette()
         w.palette.input.setText(r.choice(["", "pre", "undo", "zz", "node"]))
         QTest.keyClick(w.palette.input, Qt.Key_Escape)
+    elif op == "repeatable":
+        w.repeat_badge.click()
     else:
         w.node_dock.setFloating(not w.node_dock.isFloating())
 
