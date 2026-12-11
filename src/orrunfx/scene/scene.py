@@ -21,6 +21,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import time
 from dataclasses import asdict, dataclass, field, fields, is_dataclass
 from pathlib import Path
 from typing import Any
@@ -349,6 +350,21 @@ def _plain(v):
     return {n: _plain(getattr(v, n)) for n in names}
 
 
+def retry_sharing(fn, *args, attempts: int = 40, wait: float = 0.025):
+    """Call ``fn``, retrying for about a second on PermissionError.
+
+    On Windows a file that another process (a virus scanner, the search indexer, a reader or a
+    process that is just exiting) still has open cannot be opened, replaced or deleted for a moment.
+    Elsewhere PermissionError is real, so it is raised at once."""
+    for i in range(attempts):
+        try:
+            return fn(*args)
+        except PermissionError:
+            if os.name != "nt" or i == attempts - 1:
+                raise
+            time.sleep(wait)
+
+
 def atomic_write_text(path: Path, text: str) -> None:
     """Write to a temporary file next to ``path``, flush it to disk, then rename it over ``path``."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -358,7 +374,7 @@ def atomic_write_text(path: Path, text: str) -> None:
             f.write(text)
             f.flush()
             os.fsync(f.fileno())
-        os.replace(tmp, path)
+        retry_sharing(os.replace, tmp, path)
     except BaseException:
         try:
             os.unlink(tmp)

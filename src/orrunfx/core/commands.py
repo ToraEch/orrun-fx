@@ -33,6 +33,7 @@ from ..scene.scene import (
     Tank,
     animated_box_from_dict,
     garment_from_dict,
+    retry_sharing,
 )
 from . import nodegraph as G
 from . import params as P
@@ -745,7 +746,7 @@ class Engine:
         try:
             if p.stat().st_size > MAX_SCENE_BYTES:
                 raise CommandError(f"{p.name} is larger than {MAX_SCENE_BYTES // 2**20} MB; not a scene file")
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = json.loads(retry_sharing(p.read_text, "utf-8"))
         except OSError as e:
             raise CommandError(f"could not read {p}: {e.strerror or e}") from None
         except (ValueError, RecursionError) as e:  # bad UTF-8, bad JSON, absurd nesting
@@ -839,7 +840,7 @@ class Engine:
         """An engine holding the scene from an autosave file; ``recovered_frame`` is the frame it had cooked to."""
         p = Path(path)
         try:
-            data = json.loads(p.read_text(encoding="utf-8"))
+            data = json.loads(retry_sharing(p.read_text, "utf-8"))
         except (OSError, ValueError, RecursionError) as e:
             raise CommandError(f"cannot read the autosave {p}: {e}") from None
         if not isinstance(data, dict) or data.get("orrunfx_autosave") != 1:
