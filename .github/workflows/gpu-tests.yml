@@ -1,12 +1,9 @@
-# GPU tests. The local RTX 4090 is free, so it goes to the big jobs; short checks never wait for it.
-#
-# Short runs (pushes and PR checks, the default):
+# GPU tests never wait for the local RTX 4090 (only big renders do, see look-test.yml):
 # 1. If the self-hosted runner labelled "local-gpu" (Tora's PC) is idle and no
 #    other job is queued for it, the tests run there for free.
 # 2. Otherwise this run starts its own short-lived RunPod 4090 pod (a one-job
 #    ephemeral runner, terminated afterwards) at once. No cap on pods at a time.
-# Long runs (kind=long by hand: soak, big sims) wait for the local 4090 while
-# it is online and use a pod only when it is offline. See docs/CLOUD_GPU.md.
+# See docs/CLOUD_GPU.md.
 #
 # Runs on pushes to main, on PRs labelled "gpu", by hand (Actions tab ->
 # gpu-tests -> Run workflow), and nightly with the heavy extreme tests (long
@@ -32,11 +29,6 @@ on:
         description: Run the heavy nightly extreme tests
         type: boolean
         default: false
-      kind:
-        description: short (overflow to a pod when the 4090 is busy) or long (wait for the 4090)
-        type: choice
-        options: [short, long]
-        default: short
       est_minutes:
         description: Estimated minutes on a 4090 (over 60 picks a faster pod card)
         default: "0"
@@ -86,7 +78,6 @@ jobs:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           FORCE_CLOUD: ${{ inputs.force_cloud || false }}
-          KIND: ${{ inputs.kind || 'short' }}
           GH_ACTIONS_TOKEN: ${{ github.token }}
           PYTHONPATH: src
         run: |
@@ -97,7 +88,7 @@ jobs:
           if [ "$FORCE_CLOUD" = "true" ]; then
             target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
           else
-            target=$(python -m orrunfx.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind "$KIND")
+            target=$(python -m orrunfx.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind short)
           fi
           echo "target=$target" >> "$GITHUB_OUTPUT"
           case "$target" in

@@ -19,10 +19,11 @@ Usage::
     python -m orrunfx.cloud.runpod pick --repo OWNER/NAME [--local-label local-gpu] [--kind short|long]
     python -m orrunfx.cloud.runpod pick-gpu [--est-minutes N] [--approved]
 
-Routing (Tora's rules, docs/CLOUD_GPU.md): the local 4090 is free, so long jobs
-(nightly, soak, renders, big sims) wait for it whenever it is online. Short jobs
-(PR and push checks) use it only when it is idle with nothing queued; otherwise
-each starts its own 4090 pod at once, with no cap on how many run together.
+Routing (Tora's rules, docs/CLOUD_GPU.md): only big renders, expected to run
+longer than 30 minutes, wait for the free local 4090 when it is busy. Every
+other job (checks, nightly, soak, big sims, short renders) uses it only when it
+is idle with nothing queued; otherwise each starts its own 4090 pod at once,
+with no cap on how many run together.
 Faster cards only for jobs that would take over an hour on a 4090.
 
 Environment: ``RUNPOD_API_KEY`` (scope pods:write), and for ``wait-runner``
@@ -49,6 +50,7 @@ FAST_GPU = "NVIDIA GeForce RTX 5090"  # render-safe and cheapest of the faster c
 FAST_GPU_SPEEDUP = 1.6  # rough RTX 5090 vs 4090 speed on our kernels, used only for the routing estimate
 FAST_GPU_AFTER_MINUTES = 60.0  # a faster card only for jobs longer than this on a 4090
 ASK_ABOVE_MINUTES = 30.0  # ask Tora before a faster-card job longer than this
+RENDER_WAIT_ABOVE_MINUTES = 30.0  # only renders longer than this wait for the local 4090
 DEFAULT_IMAGE = "nvidia/cuda:12.8.1-runtime-ubuntu24.04"
 # Built by .github/workflows/gpu-image.yml; used whenever it can be pulled without a login.
 PREBUILT_IMAGE = "ghcr.io/toraech/orrun-fx-gpu-runner:latest"
@@ -250,6 +252,13 @@ def local_queue(repo: str, label: str, pat: str, transport: Transport = _urllib_
 KINDS = ("short", "long")
 
 
+def job_kind(render_minutes: float | None = None) -> str:
+    """"long" (wait for the local 4090) only for a render expected to run over 30 minutes."""
+    if render_minutes is not None and render_minutes > RENDER_WAIT_ABOVE_MINUTES:
+        return "long"
+    return "short"
+
+
 def pick_target(
     *,
     local_free: bool,
@@ -261,8 +270,9 @@ def pick_target(
 ) -> str:
     """Where a GPU job runs: "local", "cloud" or "none".
 
-    Long jobs wait for the free local 4090 whenever it is online. Short jobs take it only when it is
-    idle with nothing queued, and otherwise start their own pod at once instead of waiting.
+    Long jobs (renders over 30 minutes, see ``job_kind``) wait for the free local 4090 whenever it is
+    online. Everything else takes it only when it is idle with nothing queued, and otherwise starts its
+    own pod at once instead of waiting.
     """
     if kind not in KINDS:
         raise ValueError(f"kind must be one of {KINDS}, not {kind!r}")
@@ -335,7 +345,9 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--local-label", default="local-gpu")
     k.add_argument("--gpus", type=int, default=1)
     k.add_argument("--kind", default="short", choices=KINDS,
-                   help="short: PR/push checks, overflow to pods; long: nightly, soak, renders, big sims, wait for local")
+                   help="short: overflow to a pod when the 4090 is busy; long: wait for the 4090")
+    k.add_argument("--render-minutes", type=float, default=None,
+                   help="a render's expected minutes; over 30 makes it a long job, else short")
     g = sub.add_parser("pick-gpu", help="print the pod GPU type for a job of the given 4090 length")
     g.add_argument("--est-minutes", type=float, default=0.0, help="estimated run time on a 4090")
     g.add_argument("--approved", action="store_true", help="Tora approved a long faster-card run")
@@ -352,6 +364,8 @@ def main(argv: list[str] | None = None) -> int:
         return 0 if ok else 1
 
     if a.cmd == "pick":
+        if a.render_minutes is not None:
+            a.kind = job_kind(a.render_minutes)
         pat = os.environ.get("GH_RUNNER_PAT", "")
         free = bool(pat) and local_runner_free(a.repo, a.local_label, pat)
         online = free or (bool(pat) and a.kind == "long" and local_runner_online(a.repo, a.local_label, pat))
