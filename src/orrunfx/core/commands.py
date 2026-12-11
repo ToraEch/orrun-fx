@@ -18,6 +18,7 @@ from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
+from ..audio.commands import ACOUSTICS_COMMANDS, AudioCommands
 from ..audio.modal.commands import SOUND_COMMANDS, SoundCommands
 from ..scene import presets
 from ..cloth import materials
@@ -154,7 +155,7 @@ def _validate_box(kind: str, values: dict) -> None:
         raise CommandError(f"hi {list(hi)} must be above lo {list(lo)} on every axis")
 
 
-class Engine(SoundCommands):
+class Engine(SoundCommands, AudioCommands):
     """Holds one scene and, once built, its running simulation.
 
     Every command that changes the scene is undoable: the engine keeps the
@@ -989,8 +990,8 @@ def _check_materials(obj) -> None:
 # Commands exposed to front ends and agents, in display order.
 # the sound commands keep the same contract as every other command: refusals are CommandErrors and
 # anything unexpected becomes an InternalError that names the command
-for _name in SOUND_COMMANDS:
-    setattr(Engine, _name, _guarded(mutates=False)(getattr(SoundCommands, _name)))
+for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS):
+    setattr(Engine, _name, _guarded(mutates=False)(getattr(Engine, _name)))
 
 COMMANDS = [
     "new_scene", "list_presets", "describe_presets", "set_settings", "set_tank", "create_object", "delete_object",
@@ -1000,5 +1001,5 @@ COMMANDS = [
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
-    *SOUND_COMMANDS,
+    *SOUND_COMMANDS, *ACOUSTICS_COMMANDS,
 ]  # fmt: skip

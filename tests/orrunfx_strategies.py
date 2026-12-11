@@ -64,10 +64,16 @@ def kind_params(kind: str) -> st.SearchStrategy:
 
 
 # -- command calls ------------------------------------------------------------------------
+# commands that write files, run Blender or download (fuzzed with real files elsewhere, or not at all:
+# acoustics_fetch_steam_audio downloads 180 MB and acoustics_export_blend starts Blender)
+FILE_COMMANDS = ("save_scene", "load_scene", "export_cache", "acoustics_fetch_steam_audio", "acoustics_export_blend",
+                 "acoustics_bake", "acoustics_convolve")
+
+
 @st.composite
 def command_call(draw, engine: Engine, allow_files: bool = False):
     """(command name, kwargs) with argument values chosen to break things."""
-    choices = [c for c in COMMANDS if allow_files or c not in ("save_scene", "load_scene", "export_cache")]
+    choices = [c for c in COMMANDS if allow_files or c not in FILE_COMMANDS]
     name = draw(st.sampled_from(choices))
     sig = inspect.signature(getattr(engine, name))
     kw = {}
