@@ -8,6 +8,7 @@ data, so the MCP server can expose them one-to-one.
 
 from __future__ import annotations
 
+import copy
 from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
@@ -109,33 +110,43 @@ class Engine:
         self._report = {"cooked": cooked.cooked, "reused": cooked.reused, "warnings": cooked.warnings,
                         "makers": cooked.makers}
 
-    def _edit(self, label: str, change) -> Any:
+    def _edit(self, label: str, change, verify=None) -> Any:
         """Run ``change(graph)``, recook, and keep the edit as one undo step.
 
         If the edited graph cannot cook, nothing changes and the reason is raised. The simulation is
         kept when the cooked scene is the same as before (for example after moving a node).
         """
         before = self.scene.to_dict()
-        g = G.Graph(self.scene.graph)
+        g = G.Graph(copy.deepcopy(before["graph"]))  # edit a copy; the live scene stays untouched
         try:
             result = change(g)
             cooked = g.cook(self._cook_cache)
+            if verify is not None:
+                verify(cooked)
         except G.GraphError as e:
-            self.scene.graph = before["graph"]
             raise CommandError(str(e)) from None
         self._undo.append((label, before))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
-        cooked.apply(self.scene)
+        # Publish a new scene object instead of changing the old one in place: the UI thread may be
+        # drawing the old one right now, and must never see it half changed.
+        scene = Scene.from_dict({**before, "graph": g.data})
+        cooked.apply(scene)
+        self.scene = scene
         self._note(cooked)
-        if _sim_part(self.scene.to_dict()) != _sim_part(before):
+        if _sim_part(scene.to_dict()) != _sim_part(before):
             self._invalidate()
+        elif self.sim is not None:
+            self.sim.scene = scene
         return result
 
     def _ensure_solver(self, g: G.Graph, kind: str) -> str:
         """The solver node of a kind, created and wired to the Output (and the tanks) when missing."""
         found = g.solver_node(kind)
         if found:
+            outs = g.of_type("output")
+            if not any(e["from"] == found and e["out"] == "state" for e in g.links):
+                g.connect(found, "state", outs[0] if outs else g.add_node("output", g.unique_id("output")), "solvers")
             return found
         solver = g.add_node(f"{kind}_solver", g.unique_id(f"{kind}_solver"))
         outs = g.of_type("output")
@@ -219,8 +230,10 @@ class Engine:
                 raise CommandError(f"unknown setting {k!r}; valid: {sorted(valid)}")
         _validate_box("settings", {k: v for k, v in values.items() if k in ("fps", "gravity")})
         self._checkpoint("change settings")
+        scene = Scene.from_dict(self.scene.to_dict())  # publish a new object; never change the drawn one
         for k, v in values.items():
-            setattr(self.scene.settings, k, _coerce(v))
+            setattr(scene.settings, k, _coerce(v))
+        self.scene = scene
         self._invalidate()
         return self.describe_scene()["settings"]
 
@@ -279,7 +292,11 @@ class Engine:
             g.add_node(kind, name, params)
             g.connect(name, "objects", self._ensure_solver(g, "rigid" if kind == "rigid_box" else "fluid"), "objects")
 
-        self._edit(f"create {name}", change)
+        def verify(cooked: G.Cooked):
+            if name not in [o.name for o in (*cooked.rigid_boxes, *cooked.fluids)]:
+                raise G.GraphError(f"{name!r} would not reach the Output; check the solver's wiring")
+
+        self._edit(f"create {name}", change, verify)
         return self.get_object(name)
 
     def delete_object(self, name: str) -> dict:

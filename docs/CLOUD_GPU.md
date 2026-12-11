@@ -34,6 +34,22 @@ A GPU test run takes about 10 minutes on a 4090, so roughly $0.15 per run.
 `GH_RUNNER_PAT` is needed for both paths (it checks whether the local runner is
 free). Without `RUNPOD_API_KEY` there is no cloud fallback.
 
+## Prebuilt pod image (fast boot)
+
+A plain CUDA pod spends ~14 paid minutes before a job starts (about 8 to boot, install system
+packages and register the runner, about 6 to pip-install Warp, Newton and Qt). The prebuilt image
+`ghcr.io/toraech/orrun-fx-gpu-runner:latest` (`docker/gpu-runner/Dockerfile`) has the GitHub runner,
+all Python dependencies (in `/opt/venv`) and Blender already inside, so a job only checks out the
+code and installs Orrun FX itself (`pip install --no-deps -e .`, seconds).
+
+- Built by the `gpu-image` workflow whenever `pyproject.toml` or `docker/gpu-runner/` changes, and
+  weekly (keeps the runner version current; GitHub rejects runners that fall too far behind).
+- Pods use it automatically when it can be pulled without a login (`python -m orrunfx.cloud.runpod
+  pick-image`); otherwise they fall back to the plain CUDA image, so nothing breaks.
+- **One-time step:** the package starts private (the repo is private) and RunPod can't pull it.
+  Make it public once: GitHub, your profile, Packages, `orrun-fx-gpu-runner`, Package settings,
+  Change visibility, Public. It only holds open-source third-party software, no Orrun FX code.
+
 ## Local runner (Tora's PC, Windows)
 
 Needs Python 3.12+, Git for Windows (for bash) and an NVIDIA driver. Register it

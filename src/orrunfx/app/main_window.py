@@ -42,7 +42,7 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..core import nodegraph as G
 from ..core import params as P
-from ..core.commands import PRESETS, Engine
+from ..core.commands import PRESETS, CommandError, Engine
 from .icons import icon
 from .node_editor import NodeView
 from .palette import CommandPalette, Entry
@@ -441,6 +441,7 @@ class MainWindow(QMainWindow):
         self.node_view.addRequested.connect(self.add_node)
         self.node_view.node_types = self.engine.describe_node_types()
         self.selected_node: str | None = None  # a node that is not an object (Array, a solver…)
+        self._reserved: set[str] = set()  # names given to queued create commands
         self.node_view.message.connect(lambda m: self.notice(m, 5000))
         self.node_dock = self._dock("Node Editor", "nodetree", self.node_view, Qt.BottomDockWidgetArea)
         self.node_dock.header.add(icon_button("zoom_all", "Frame all nodes  (Home)", self.node_view.frame_all))
@@ -547,12 +548,18 @@ class MainWindow(QMainWindow):
         self.send("translate_object", name=name, offset=offset)
         self._scene_changed(target)
 
-    def _on_add(self, position: list[float]) -> None:
-        names = set(self.engine.scene.object_names())
+    def _new_name(self, base: str) -> str:
+        """A free object name. Names handed to commands still in the queue count as taken, so fast
+        repeated adds never collide."""
+        taken = set(self.engine.scene.object_names()) | set(self.engine.scene.graph["nodes"]) | self._reserved
         n = 1
-        while f"box{n}" in names:
+        while f"{base}{n}" in taken:
             n += 1
-        name = f"box{n}"
+        self._reserved.add(f"{base}{n}")
+        return f"{base}{n}"
+
+    def _on_add(self, position: list[float]) -> None:
+        name = self._new_name("box")
         target = self.slider.value()
         self.cancel_cook()
         self.stop()
@@ -616,19 +623,16 @@ class MainWindow(QMainWindow):
             else:
                 self._on_add([0.0, 0.0, 1.0])
             return
-        names = set(self.engine.scene.object_names())
-        n = 1
-        while f"fluid{n}" in names:
-            n += 1
+        name = self._new_name("fluid")
         tank = self.engine.scene.tank
         lo = list(tank.lo) if tank is not None else [0.0, 0.0, 0.0]
         spacing = self.engine.scene.fluids[0].spacing if self.engine.scene.fluids else self.preset_spacing
         target = self.slider.value()
         self.cancel_cook()
         self.stop()
-        self.send("create_object", kind="fluid_block", name=f"fluid{n}", lo=lo,
+        self.send("create_object", kind="fluid_block", name=name, lo=lo,
                   hi=[lo[0] + 0.3, lo[1] + 0.3, lo[2] + 0.3], spacing=spacing)
-        self._select_after = f"fluid{n}"
+        self._select_after = name
         self._scene_changed(target)
 
     def _on_node_select(self, name) -> None:
@@ -1155,6 +1159,7 @@ class MainWindow(QMainWindow):
             self._end_cook()
         self.status_left.setText(f"⚠ {message}")
         self._log("error", message, {})
+        self._refresh_scene()  # a refused command changes nothing, but never let the views drift from the engine
 
     def _on_frame(self, snap: Snapshot) -> None:
         self.frames[snap.frame] = snap
@@ -1201,6 +1206,8 @@ class MainWindow(QMainWindow):
     # -- outliner ----------------------------------------------------------------------------
     def _refresh_scene(self) -> None:
         scene = self.engine.scene
+        if not self.pending:
+            self._reserved.clear()
         self.viewport.set_scene(scene)
         self.scene_label.setText(PRESETS[self.preset].label if self.preset in PRESETS else "untitled")
         self.viewport.hidden &= set(scene.object_names())
@@ -1284,6 +1291,9 @@ class MainWindow(QMainWindow):
             self.select(name)
 
     def select(self, name: str) -> None:
+        if name not in self.engine.scene.object_names():  # a stale row or node: a queued command removed it
+            self.deselect()
+            return
         self.selected = name
         self.selected_node = None
         self.viewport.selected = name
@@ -1317,6 +1327,9 @@ class MainWindow(QMainWindow):
 
     def _fill_props(self) -> None:
         self._clear_params()
+        if self.selected and self.selected not in self.engine.scene.object_names():
+            self.selected = None  # removed by a command (undo, a node edit, a new scene)
+            self.viewport.selected = None
         if self.prop_tab == "scene":
             self._fill_scene_props()
         elif self.selected:
@@ -1459,12 +1472,16 @@ class MainWindow(QMainWindow):
     def _edit(self, name, key, axis, value) -> None:
         settings = name == "__settings__"
         node = name[len(NODE_OWNER):] if name.startswith(NODE_OWNER) else None
-        if node:
-            current = self.engine.get_node(node)["params"][key]
-            if self._spec("", name, key).integer:
-                value = int(round(value))
-        else:
-            current = getattr(self.engine.scene.settings, key) if settings else self.engine.get_object(name)[key]
+        try:  # the field may belong to an object or node that a queued command (undo, delete) just removed
+            if node:
+                current = self.engine.get_node(node)["params"][key]
+                if self._spec("", name, key).integer:
+                    value = int(round(value))
+            else:
+                current = getattr(self.engine.scene.settings, key) if settings else self.engine.get_object(name)[key]
+        except (CommandError, KeyError):
+            self.notice(f"{node or name} no longer exists")
+            return
         if axis:
             new = list(current)
             new["xyz".index(axis)] = value

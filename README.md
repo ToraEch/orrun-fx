@@ -86,3 +86,5 @@ Copyright (C) 2026 the orrun-fx contributors.
 This program is free software: you can redistribute it and/or modify it under the terms of the GNU General Public License as published by the Free Software Foundation, either version 3 of the License, or (at your option) any later version. See [LICENSE](LICENSE).
 
 NVIDIA CUDA redistributables are not part of this repository and follow NVIDIA's own terms.
+
+Testing, including the UI stress tests: [docs/TESTING.md](docs/TESTING.md).
