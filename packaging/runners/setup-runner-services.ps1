@@ -1,0 +1,141 @@
+# Turns the GitHub Actions runners on Tora's PC into Windows services.
+#
+#   * "obelisk"   (C:\actions-runner)    labels: self-hosted, Windows, X64, local-gpu   (GPU jobs)
+#   * "obelisk-2" (C:\actions-runner-2)  labels: self-hosted, Windows, X64, pc-ci       (CPU CI jobs)
+#
+# Services start at boot without anyone signing in, Windows restarts them if they crash, and a
+# SYSTEM watchdog task starts any runner service that has stopped (checked every 5 minutes).
+# The old per-user logon task "GitHubRunner-obelisk" is removed once the services are running.
+#
+# Run it as administrator: double-click "Set up PC runners.cmd" (it asks for admin), or
+#   powershell -ExecutionPolicy Bypass -File setup-runner-services.ps1
+# Safe to run again: runners that are already services are left alone (only recovery settings,
+# the watchdog task and PATH are refreshed).
+#
+# Undo: in an admin prompt, run each runner folder's  config.cmd remove --token <removal token>
+# and  schtasks /delete /tn GitHubRunners-watchdog /f
+
+param(
+    [string]$Repo = "ToraEch/orrun-fx",
+    [string]$Gh = "$env:USERPROFILE\gh-cli\bin\gh.exe",
+    [string]$GitBin = "C:\Program Files\Git\bin"
+)
+
+$ErrorActionPreference = "Stop"
+$log = Join-Path $env:PUBLIC "orrunfx-runner-setup.log"
+Start-Transcript -Path $log -Append | Out-Null
+
+function Say($msg) { Write-Host ""; Write-Host "== $msg" -ForegroundColor Cyan }
+
+$admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
+    [Security.Principal.WindowsBuiltInRole]::Administrator)
+if (-not $admin) { throw "Run this as administrator (right-click, Run as administrator)." }
+if (-not (Test-Path $Gh)) { $Gh = (Get-Command gh -ErrorAction Stop).Source }
+
+$runners = @(
+    @{ Name = "obelisk";   Dir = "C:\actions-runner";   Labels = "local-gpu" },
+    @{ Name = "obelisk-2"; Dir = "C:\actions-runner-2"; Labels = "pc-ci" }
+)
+$owner, $repoName = $Repo.Split("/")
+function ServiceName($r) { "actions.runner.$owner-$repoName.$($r.Name)" }
+function Token($kind) { (& $Gh api -X POST "repos/$Repo/actions/runners/$kind" --jq .token).Trim() }
+
+# 1. Git's bash on the machine PATH, so jobs running as a service find it.
+Say "Machine PATH"
+$machinePath = [Environment]::GetEnvironmentVariable("Path", "Machine")
+if (($machinePath -split ";") -notcontains $GitBin) {
+    [Environment]::SetEnvironmentVariable("Path", "$machinePath;$GitBin", "Machine")
+    Write-Host "Added $GitBin"
+} else { Write-Host "Already has $GitBin" }
+
+# 2. Which Windows account the services run as. Tora's own account keeps the GPU jobs' Python,
+#    caches and Blender working exactly as they do now.
+Say "Service account"
+$account = "$env:USERDOMAIN\$env:USERNAME"
+$needNew = $runners | Where-Object { -not (Get-Service (ServiceName $_) -ErrorAction SilentlyContinue) }
+$password = $null
+if ($needNew) {
+    Write-Host "The runners will run as $account so GPU jobs keep your Python, caches and drivers."
+    Write-Host "Type your Windows sign-in password (not your PIN). Windows stores it for the service."
+    $sec = Read-Host -AsSecureString "Password for $account"
+    $password = [Runtime.InteropServices.Marshal]::PtrToStringAuto(
+        [Runtime.InteropServices.Marshal]::SecureStringToBSTR($sec))
+}
+# Blank password: fall back to the built-in NETWORK SERVICE account (GPU and UI jobs may then fail).
+$logon = if ($password) { @("--windowslogonaccount", $account, "--windowslogonpassword", $password) } else { @() }
+
+# 3. Stop the old logon-started runner so its folder can be re-registered as a service.
+$oldTask = "GitHubRunner-obelisk"
+if ($needNew) {
+    Say "Stopping the logon-started runner"
+    schtasks /end /tn $oldTask 2>$null | Out-Null
+    Get-Process Runner.Listener, Runner.Worker -ErrorAction SilentlyContinue |
+        Where-Object { $_.Path -like "C:\actions-runner\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+}
+
+# 4. Register each runner as a service.
+foreach ($r in $runners) {
+    $svc = ServiceName $r
+    Say "$($r.Name) -> service $svc"
+    if (Get-Service $svc -ErrorAction SilentlyContinue) { Write-Host "Already a service."; continue }
+
+    if (-not (Test-Path (Join-Path $r.Dir "config.cmd"))) {
+        $rel = & $Gh api repos/actions/runner/releases/latest --jq .tag_name
+        $ver = $rel.TrimStart("v")
+        $zip = Join-Path $env:TEMP "actions-runner-win-x64-$ver.zip"
+        Write-Host "Downloading runner $ver"
+        Invoke-WebRequest "https://github.com/actions/runner/releases/download/v$ver/actions-runner-win-x64-$ver.zip" -OutFile $zip
+        New-Item -ItemType Directory -Force $r.Dir | Out-Null
+        Expand-Archive $zip -DestinationPath $r.Dir -Force
+        Remove-Item $zip
+    }
+
+    Push-Location $r.Dir
+    try {
+        if (Test-Path ".runner") {
+            Write-Host "Removing the old (non-service) registration"
+            & .\config.cmd remove --token (Token "remove-token")
+            if ($LASTEXITCODE) { throw "config.cmd remove failed ($LASTEXITCODE)" }
+        }
+        & .\config.cmd --unattended --url "https://github.com/$Repo" --token (Token "registration-token") `
+            --name $r.Name --labels $r.Labels --work _work --replace `
+            --runasservice @logon
+        if ($LASTEXITCODE) { throw "config.cmd failed for $($r.Name) ($LASTEXITCODE)" }
+    } finally { Pop-Location }
+}
+$password = $null; $logon = $null
+
+# 5. Restart on crash, start at boot.
+Say "Crash recovery"
+foreach ($r in $runners) {
+    $svc = ServiceName $r
+    sc.exe config $svc start= delayed-auto | Out-Null
+    sc.exe failure $svc reset= 3600 actions= restart/30000/restart/60000/restart/120000 | Out-Null
+    sc.exe failureflag $svc 1 | Out-Null
+    if ((Get-Service $svc).Status -ne "Running") { Start-Service $svc }
+    Write-Host "$svc : $((Get-Service $svc).Status)"
+}
+
+# 6. Watchdog: catches a runner that exits cleanly (which service recovery ignores).
+Say "Watchdog task"
+$wd = "C:\actions-runner\watchdog.ps1"
+@'
+Get-Service "actions.runner.*" | Where-Object { $_.Status -eq "Stopped" -and $_.StartType -ne "Disabled" } |
+    ForEach-Object {
+        Add-Content "$env:PUBLIC\orrunfx-runner-watchdog.log" "$(Get-Date -Format s) starting $($_.Name)"
+        Start-Service $_.Name
+    }
+'@ | Set-Content -Encoding UTF8 $wd
+schtasks /create /tn GitHubRunners-watchdog /ru SYSTEM /rl HIGHEST /sc minute /mo 5 /f `
+    /tr "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $wd" | Out-Null
+Write-Host "GitHubRunners-watchdog: every 5 minutes as SYSTEM"
+
+# 7. Old logon task is no longer needed once both services run.
+$allUp = -not ($runners | Where-Object { (Get-Service (ServiceName $_)).Status -ne "Running" })
+if ($allUp) {
+    schtasks /delete /tn $oldTask /f 2>$null | Out-Null
+    Say "Done. Both runners are services and restart themselves."
+} else {
+    Say "A runner service is not running yet; kept $oldTask. See $log"
+}
+Stop-Transcript | Out-Null

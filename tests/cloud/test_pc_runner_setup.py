@@ -1,0 +1,59 @@
+"""Checks on packaging/runners: the script that makes the PC's runners Windows services."""
+
+from pathlib import Path
+import re
+
+ROOT = Path(__file__).resolve().parents[2]
+SCRIPT = ROOT / "packaging" / "runners" / "setup-runner-services.ps1"
+LAUNCHER = ROOT / "packaging" / "runners" / "Set up PC runners.cmd"
+
+
+def _text():
+    return SCRIPT.read_text(encoding="utf-8")
+
+
+def _runners():
+    return re.findall(r'Name = "([^"]+)";\s*Dir = "([^"]+)";\s*Labels = "([^"]+)"', _text())
+
+
+def test_two_runners_with_distinct_names_and_folders():
+    runners = _runners()
+    assert [n for n, _, _ in runners] == ["obelisk", "obelisk-2"]
+    assert len({d for _, d, _ in runners}) == 2
+
+
+def test_only_the_gpu_runner_carries_local_gpu():
+    # gpu-tests and look-test route by the local-gpu label: a second runner with it would look like a
+    # free 4090 and two GPU jobs would share one card.
+    labels = {n: lb.split(",") for n, _, lb in _runners()}
+    assert labels["obelisk"] == ["local-gpu"]
+    assert "local-gpu" not in labels["obelisk-2"]
+
+
+def test_services_restart_themselves():
+    text = _text()
+    assert "--runasservice" in text
+    assert re.search(r"sc\.exe failure .*restart/", text)
+    assert "GitHubRunners-watchdog" in text and "/ru SYSTEM" in text
+    assert "start= delayed-auto" in text
+
+
+def test_requires_admin_and_never_hardcodes_a_secret():
+    text = _text()
+    assert "IsInRole" in text and "Administrator" in text
+    assert "Read-Host -AsSecureString" in text
+    assert not re.search(r"--token\s+[A-Z0-9]{20,}", text)
+    assert not re.search(r"ghp_|github_pat_", text)
+
+
+def test_old_logon_task_removed_only_after_services_run():
+    text = _text()
+    delete = text.index("schtasks /delete /tn $oldTask")
+    assert text.rfind("$allUp", 0, delete) > text.index("# 7.")
+
+
+def test_launcher_elevates_and_runs_the_script_beside_it():
+    raw = LAUNCHER.read_bytes()
+    assert b"\r\n" in raw  # cmd.exe wants CRLF
+    text = raw.decode()
+    assert "-Verb RunAs" in text and "%~dp0setup-runner-services.ps1" in text
