@@ -57,7 +57,7 @@ class SoundCommands:
         ``materials`` maps box names to acoustic materials (see list_sound_materials); others are
         guessed from density. Hits ring the objects, add a contact click and thud the floor (its own
         stem; ``floor_material`` such as concrete or wood, ``floor=False`` for none); slides and drags
-        scrape. ``room`` (booth, room, workshop, hangar) also writes mix_room.wav with a preview reverb.
+        scrape. Fluids make bubble sound (pours, splashes, bodies plunging in) as their own stem. ``room`` (booth, room, workshop, hangar) also writes mix_room.wav with a preview reverb.
         The scene and any running simulation are not changed."""
         from ...core.commands import CommandError
         from .materials import acoustic
@@ -65,8 +65,8 @@ class SoundCommands:
 
         if not (0 < seconds <= 600):
             raise CommandError("seconds must be in (0, 600]")
-        if not self.scene.rigid_boxes:
-            raise CommandError("the scene has no rigid boxes to make sound")
+        if not self.scene.rigid_boxes and not self.scene.fluids:
+            raise CommandError("the scene has no rigid boxes or fluid to make sound")
         if listener is not None and len(listener) != 3:
             raise CommandError("listener needs 3 values (x, y, z)")
         if not (1 <= max_modes <= 256):

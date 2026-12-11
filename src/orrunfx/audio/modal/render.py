@@ -18,7 +18,7 @@ from pathlib import Path
 import numpy as np
 
 from .. import wav
-from ..events import EventList, EventSettings, SoundEvent
+from ..events import EventList, EventSettings, SoundEvent  # noqa: F401
 from . import materials as M
 from . import tetmesh
 from .model import ModalModel, compute_cached
@@ -59,6 +59,9 @@ class SoundSettings:
     roll_roughness: float = 0.03
     roll_patch: float = 0.004  # m, contact patch that smooths the surface under a rolling body
     room: str | None = None  # None (dry) or a preset from audio.modal.room: adds mix_room.wav
+    # phase 3
+    liquid: bool = True  # fluids make bubble sound (their own stem, named after the fluid)
+    water_to_air: float = 0.03  # share of the underwater pressure heard above the surface
     events: EventSettings = field(default_factory=EventSettings)
 
 
@@ -259,28 +262,80 @@ def simulate_and_render(scene, seconds: float, out_dir: str | Path, materials: d
         M.acoustic(m)  # unknown names fail before the sim runs
     sim = Simulation(scene, substeps=substeps)
     rigid = sim.solvers.get("rigid")
-    if rigid is None:
-        raise ValueError("the scene has no rigid bodies to make sound")
-    rec = ContactRecorder(rigid).attach()
+    fluid = sim.solvers.get("fluid")
+    if rigid is None and fluid is None:
+        raise ValueError("the scene has no rigid bodies or fluid to make sound")
+    rec = ContactRecorder(rigid).attach() if rigid is not None else None
+    bub = None
+    if fluid is not None and s.liquid:
+        from .bubbles import BubbleRecorder, EntrainmentSettings
+
+        bub = BubbleRecorder(fluid, EntrainmentSettings(seed=scene.settings.seed))
+    entries = []  # (time, body index, position, speed) of bodies plunging into the fluid
     frames = int(round(seconds * scene.settings.fps))
-    for _ in range(frames):
+    dt_frame = 1.0 / scene.settings.fps
+    prev_q = rigid.body_transforms().copy() if (rigid is not None and bub is not None) else None
+    inside = np.zeros(len(scene.rigid_boxes), dtype=bool)
+    for f in range(frames):
         sim.step(1)
-        rec.drain()
+        if rec is not None:
+            rec.drain()
+        if bub is not None:
+            t_now = (f + 1) * dt_frame
+            bub.record(t_now, dt_frame)
+            if prev_q is not None:
+                q = rigid.body_transforms()
+                surf = fluid.stats()["surface_height"]
+                for i, b in enumerate(scene.rigid_boxes):
+                    bottom = q[i, 2] - b.half_extents[2]
+                    was = inside[i]
+                    inside[i] = bottom < surf
+                    vz = (q[i, 2] - prev_q[i, 2]) / dt_frame
+                    if inside[i] and not was and vz < -0.2:
+                        entries.append((t_now - dt_frame / 2, i, (q[i, 0], q[i, 1], surf), -vz))
+                prev_q = q.copy()
     sim.close()
     t_sim = time.perf_counter() - t0
     static_name = "tank" if scene.tank else "ground"
-    events = events_from_records(rec.records, rigid.names, mats, static_name, s.static_material, s.events,
-                                 scene.settings.fps)  # fmt: skip
+    names = rigid.names if rigid is not None else []
+    if rec is not None:
+        events = events_from_records(rec.records, names, mats, static_name, s.static_material, s.events,
+                                     scene.settings.fps)  # fmt: skip
+    else:
+        events = EventList([], scene.settings.fps)
+    water = None
+    if bub is not None:
+        from .bubbles import entry_bubbles
+
+        water = bub.bubbles
+        rng = np.random.default_rng(scene.settings.seed + 1)
+        fluid_name = scene.fluids[0].name
+        for t, i, pos, speed in entries:
+            b = scene.rigid_boxes[i]
+            mass = b.density * 8 * float(np.prod(b.half_extents))
+            water = water.extend(entry_bubbles(t, pos, speed, mass, 2 * min(b.half_extents), rng))
+            events.events.append(SoundEvent(float(t), "splash", b.name, fluid_name, mats[b.name], "water",
+                                            tuple(float(v) for v in pos), (0.0, 0.0, 1.0), float(mass * speed),
+                                            float(speed), 0.0))  # fmt: skip
+        events.events.sort(key=lambda e: (e.time, e.a, e.b, e.kind))
     t1 = time.perf_counter()
     models = box_models(scene.rigid_boxes, mats, s, sim.device)
     masses = {b.name: b.density * 8 * float(np.prod(b.half_extents)) for b in scene.rigid_boxes}
     t2 = time.perf_counter()
     floor = None
-    if s.floor:
+    if s.floor and scene.rigid_boxes and not scene.fluids:
         xy = np.mean([b.position[:2] for b in scene.rigid_boxes], axis=0)
         z = scene.tank.lo[2] if scene.tank else 0.0
         floor = floor_model(static_name, (xy[0], xy[1], z), s, sim.device)
-    stems = render(events, models, masses, s, device=sim.device, floor=floor)
+    stems = render(events, models, masses, s, device=sim.device, floor=floor) if models else {}
+    if water is not None:
+        from .bubbles import render_bubbles
+
+        n = max([len(x) for x in stems.values()] + [int(np.ceil((water.time.max(initial=0.0) + 0.5) * s.rate))])
+        stems = {k: np.pad(v, (0, n - len(v))) for k, v in stems.items()}
+        stems[scene.fluids[0].name] = render_bubbles(water, n, s.rate, s.distance, s.water_to_air, device=sim.device)
+        (Path(out_dir) / "bubbles.json").parent.mkdir(parents=True, exist_ok=True)
+        (Path(out_dir) / "bubbles.json").write_text(json.dumps(water.to_dict()), encoding="utf-8")
     t3 = time.perf_counter()
     out = Path(out_dir)
     files, gain = write_stems(stems, out, s.rate, s.bits)
@@ -296,7 +351,8 @@ def simulate_and_render(scene, seconds: float, out_dir: str | Path, materials: d
     report = {
         "files": files, "gain": gain, "events": len(events), "impacts": len(events.of_kind("impact")),
         "slides": len(events.of_kind("slide")), "rolls": len(events.of_kind("roll")),
-        "dropped_records": rec.dropped, "materials": mats, "device": sim.device,
+        "splashes": len(events.of_kind("splash")), "bubbles": len(water) if water is not None else 0,
+        "dropped_records": rec.dropped if rec is not None else 0, "materials": mats, "device": sim.device,
         "seconds": {"simulate": round(t_sim, 3), "modes": round(t2 - t1, 3), "synthesize": round(t3 - t2, 3)},
         "modes": {n: {"count": m.count, "lowest_hz": float(m.frequencies[0]) if m.count else None}
                   for n, m in {**models, **({floor.name: floor.model} if floor else {})}.items()},
