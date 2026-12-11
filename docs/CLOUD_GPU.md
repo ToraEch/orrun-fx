@@ -61,6 +61,12 @@ Needs Python 3.12+, Git for Windows (for bash) and an NVIDIA driver. The PC has 
 
 Only `obelisk` carries `local-gpu`, so the GPU routing never sees two free 4090s.
 
+**Security (public repo).** A job on these runners runs as Tora's Windows account. Fork pull
+requests never route to them (`gpu-tests` checks the PR's head repo), but a fork PR can edit the
+workflow itself, so the real guard is the repo setting Actions -> General -> "Require approval for
+all external contributors": read a fork PR's changes before approving its run. The SYSTEM watchdog
+script lives in `C:\Program Files\orrun-fx-runners`, which only administrators can change.
+
 Both run as Windows services (`packaging/runners/setup-runner-services.ps1`, started by
 double-clicking `Set up PC runners.cmd` and accepting the admin prompt). They:
 

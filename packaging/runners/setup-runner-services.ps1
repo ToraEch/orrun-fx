@@ -12,6 +12,10 @@
 # Safe to run again: runners that are already services are left alone (only recovery settings,
 # the watchdog task and PATH are refreshed).
 #
+# Security: the repo is public. Self-hosted runners must never run code from fork pull requests;
+# the workflows only send same-repo PRs and pushes to these runners, and Actions is set to ask
+# for approval before outside contributors' runs.
+#
 # Undo: in an admin prompt, run each runner folder's  config.cmd remove --token <removal token>
 # and  schtasks /delete /tn GitHubRunners-watchdog /f
 
@@ -118,7 +122,12 @@ foreach ($r in $runners) {
 
 # 6. Watchdog: catches a runner that exits cleanly (which service recovery ignores).
 Say "Watchdog task"
-$wd = "C:\actions-runner\watchdog.ps1"
+# The watchdog runs as SYSTEM, so it lives where only administrators and SYSTEM can write:
+# a runner job (running as Tora) must not be able to edit what SYSTEM runs.
+$wdDir = Join-Path $env:ProgramFiles "orrun-fx-runners"
+New-Item -ItemType Directory -Force $wdDir | Out-Null
+icacls $wdDir /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(OI)(CI)RX" | Out-Null
+$wd = Join-Path $wdDir "watchdog.ps1"
 @'
 Get-Service "actions.runner.*" | Where-Object { $_.Status -eq "Stopped" -and $_.StartType -ne "Disabled" } |
     ForEach-Object {
@@ -127,7 +136,7 @@ Get-Service "actions.runner.*" | Where-Object { $_.Status -eq "Stopped" -and $_.
     }
 '@ | Set-Content -Encoding UTF8 $wd
 schtasks /create /tn GitHubRunners-watchdog /ru SYSTEM /rl HIGHEST /sc minute /mo 5 /f `
-    /tr "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File $wd" | Out-Null
+    /tr "powershell -NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$wd`"" | Out-Null
 Write-Host "GitHubRunners-watchdog: every 5 minutes as SYSTEM"
 
 # 7. Old logon task is no longer needed once both services run.

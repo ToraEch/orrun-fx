@@ -57,3 +57,11 @@ def test_launcher_elevates_and_runs_the_script_beside_it():
     assert b"\r\n" in raw  # cmd.exe wants CRLF
     text = raw.decode()
     assert "-Verb RunAs" in text and "%~dp0setup-runner-services.ps1" in text
+
+
+def test_watchdog_lives_where_only_admins_can_write():
+    # It runs as SYSTEM: a file a runner job could edit would hand that job the whole PC.
+    text = _text()
+    assert "C:\\actions-runner\\watchdog" not in text
+    assert '$env:ProgramFiles "orrun-fx-runners"' in text
+    assert "/inheritance:r" in text and "S-1-5-32-545:(OI)(CI)RX" in text

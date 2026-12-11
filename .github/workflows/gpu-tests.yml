@@ -51,7 +51,8 @@ env:
 
 jobs:
   start:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'gpu')
+    # Fork PRs never reach the PC's runners (the repo is public); only same-repo PRs with the gpu label.
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'gpu') && github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     outputs:
       target: ${{ steps.pick.outputs.target }}
