@@ -30,3 +30,8 @@ jobs:
         run: |
           splatchar create-stub-character --out-dir out
           splatchar validate --path out/StubArm/stub_arm_v001/stub_arm.usda
+      - name: Anatomy character round trip
+        run: |
+          splatchar create-anatomy-character --out-dir out
+          splatchar validate --path out/AnatomyArm/anatomy_arm_v001/anatomy_arm.usda
+          splatchar moment-arms --path out/AnatomyArm/anatomy_arm_v001/anatomy_arm.usda --joint lowerarm01.L --dof flexion

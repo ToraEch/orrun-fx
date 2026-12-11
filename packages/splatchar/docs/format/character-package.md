@@ -38,12 +38,13 @@ Choices are made for the best splat character first. InsideOut's package layout 
 
 | Prim | Type | Contents |
 | --- | --- | --- |
-| `/<Name>` | `SkelRoot`, kind `component` | `splatchar:format = "splatchar.package/1"`, `splatchar:formatVersion`, `splatchar:version`, `splatchar:source`, `splatchar:restPose = "A-pose"`, `splatchar:bodyModel` (`mhr`, `anny`, `stub`, `custom`), `insideout:measure:*` (height_cm, mass_kg, ...) |
+| `/<Name>` | `SkelRoot`, kind `component` | `splatchar:format = "splatchar.package/1"`, `splatchar:formatVersion`, `splatchar:version`, `splatchar:source`, `splatchar:restPose = "A-pose"`, `splatchar:bodyModel` (`mhr`, `anny`, `stub`, `custom`), `splatchar:bodyPlan` (`human` or `creature`, optional, default `human`), `insideout:measure:*` (height_cm, mass_kg, ...) |
 | `/<Name>/Geo/Body` | `Mesh` | Rest-pose points, any polygon faces, right-handed, no subdivision. `primvars:st` only if UDIM sources are used; splats never need UVs. `primvars:splatchar:fatThickness` (float, vertex, metres) from the anatomy layer |
 | `/<Name>/Geo/Body_Proxy` | `Mesh`, inherits `Body` | `purpose = "proxy"`, `insideout:collider = true`, `insideout:proxyOf = "Body"`. Orrun FX collides cloth with it |
 | `/<Name>/Skel` | `Skeleton` | Joints as slash paths of sanitised names, parents first; world-space `bindTransforms`; parent-relative `restTransforms`; `insideout:jointNames` keeps the original names (`upperarm01.L`) |
 | `/<Name>/Geo/Body` (rig layer) | `SkelBindingAPI` | `skel:skeleton`, identity `geomBindTransform`, `jointIndices` and `jointWeights` with up to 8 influences per point, summing to 1 |
 | `/<Name>/Anatomy/Muscles/<muscle>` | `Scope` | See Muscles below |
+| `/<Name>/Anatomy/Joints/<joint>` | `Scope` | Optional. Degrees of freedom and limits, see Joints below |
 | `/<Name>/Splats/Skin` | `ParticleField` with `ParticleFieldKernelGaussianSurfletAPI` | Skin surfels, see Splats below |
 | `/<Name>/Splats/Fuzz` | `ParticleField3DGaussianSplat` | Full 3D Gaussians for vellus hair, fuzz, lashes; same binding primvars |
 
@@ -56,7 +57,7 @@ Choices are made for the best splat character first. InsideOut's package layout 
 
 ## Muscles
 
-Each muscle is a distance-field volume between an origin and an insertion, each a point fixed in a joint's local frame.
+Each muscle is a distance-field volume along a path from an origin, through optional via points, to an insertion, each a point fixed in a joint's local frame. The field, contraction and validator are described in [docs/anatomy/README.md](../anatomy/README.md).
 
 | Attribute | Type | Meaning |
 | --- | --- | --- |
@@ -67,7 +68,24 @@ Each muscle is a distance-field volume between an origin and an insertion, each 
 | `splatchar:muscle:radii` | float[] | Radius profile sampled evenly from origin to insertion, metres |
 | `splatchar:muscle:restVolume` | float | Cubic metres; kept constant under contraction |
 | `splatchar:muscle:blendRadius` | float | Smooth-union radius with neighbours, metres |
-| `splatchar:muscle:group` | token | `flexor`, `extensor`, ... for the antagonist check |
+| `splatchar:muscle:group` | token | `flexor`, `extensor`, ... (informational; the validator measures actions from geometry) |
+| `splatchar:muscle:tendonFraction` | float | Optional, default 0. Share of the rest length that is tendon, which does not stretch |
+| `splatchar:muscle:viaJoints`, `:viaOffsets` | token[], float3[] | Optional. Via points the path bends through, in order: joint paths and metres in each joint's bind frame |
+
+## Joints
+
+Optional, one `Scope` per joint that moves or that needs bone geometry. Angles are degrees from the rest pose.
+
+| Attribute | Type | Meaning |
+| --- | --- | --- |
+| `splatchar:joint:joint` | token | Joint path in `/<Name>/Skel` |
+| `splatchar:joint:role` | token | `girdle`, `shoulder`, `elbow`, `forearm`, `wrist`, `hip`, `knee`, `ankle`, `spine`, `neck`, `finger`, `toe`, `other`; human limits and proportions are checked by role |
+| `splatchar:joint:dofNames` | token[] | e.g. `flexion`, `abduction`, `internal_rotation`, `pronation`; a positive angle moves the way the name says |
+| `splatchar:joint:dofAxes` | float3[] | Unit rotation axis per dof, in the joint's bind frame, right-hand rule |
+| `splatchar:joint:dofMin`, `:dofMax` | float[] | Limits per dof, degrees from rest |
+| `splatchar:joint:dofRest` | float[] | Anatomical-position angle of the rest pose per dof (A-pose shoulder abduction is 45) |
+| `splatchar:joint:boneRadius` | float | Optional, metres; otherwise estimated from bone length |
+| `splatchar:joint:extraSegments` | float3[] | Optional pairs of points (joint bind frame) for bone that is not a joint-to-child line, such as a scapula blade or sternum |
 
 ## Splats
 

@@ -33,7 +33,7 @@ import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdSkel, UsdVol, Vt
 
 from . import conventions as C
-from .anatomy import Muscle, frustum_volume
+from .anatomy import BODY_PLANS, Dof, JointSpec, Muscle, frustum_volume
 from .skeleton import Skeleton, prim_name
 from .splats import SplatSet, rest_world
 
@@ -61,6 +61,11 @@ class Character:
     body_model: str = "custom"  # mhr, anny, stub or custom
     measurements: dict[str, float] = field(default_factory=dict)  # height_cm, mass_kg, ... (InsideOut's)
     source: str = ""
+    joint_specs: list[JointSpec] = field(default_factory=list)  # degrees of freedom and limits
+    body_plan: str = "human"  # human: checked against population data; creature: structural rules only
+
+    def joint_spec(self, joint: str) -> JointSpec | None:
+        return next((j for j in self.joint_specs if j.joint == joint), None)
 
     @property
     def root(self) -> str:
@@ -202,13 +207,45 @@ def _write_anatomy(ch: Character, path: Path):
         _custom(prim, f"{a}:radii", Sdf.ValueTypeNames.FloatArray, Vt.FloatArray(m.radii.tolist()))
         vol = m.rest_volume
         if vol is None:
-            o = (bind[m.origin_joint] @ np.r_[m.origin_offset, 1.0])[:3]
-            i = (bind[m.insertion_joint] @ np.r_[m.insertion_offset, 1.0])[:3]
-            vol = frustum_volume(m.radii, float(np.linalg.norm(i - o)))
+            chain = [(m.origin_joint, m.origin_offset), *m.via, (m.insertion_joint, m.insertion_offset)]
+            pts = np.array([(bind[j] @ np.r_[off, 1.0])[:3] for j, off in chain])
+            vol = frustum_volume(m.radii, float(np.linalg.norm(np.diff(pts, axis=0), axis=1).sum()))
         _custom(prim, f"{a}:restVolume", F, float(vol))
         _custom(prim, f"{a}:blendRadius", F, float(m.blend_radius))
         if m.group:
             _custom(prim, f"{a}:group", T, m.group)
+        if m.tendon_fraction:
+            _custom(prim, f"{a}:tendonFraction", F, float(m.tendon_fraction))
+        if m.via:
+            _custom(prim, f"{a}:viaJoints", Sdf.ValueTypeNames.TokenArray, Vt.TokenArray([paths[j] for j, _ in m.via]))
+            _custom(
+                prim, f"{a}:viaOffsets", Sdf.ValueTypeNames.Float3Array, Vt.Vec3fArray([Gf.Vec3f(*o) for _, o in m.via])
+            )
+    if ch.joint_specs:
+        UsdGeom.Scope.Define(st, f"/{ch.root}/{C.ANATOMY}/{C.JOINTS}")
+    for js in ch.joint_specs:
+        if js.joint not in paths:
+            raise ValueError(f"joint spec for unknown joint {js.joint!r}")
+        prim = st.DefinePrim(f"/{ch.root}/{C.ANATOMY}/{C.JOINTS}/{prim_name(js.joint)}", "Scope")
+        a = f"{C.NS}:joint"
+        _custom(prim, f"{a}:joint", T, paths[js.joint])
+        _custom(prim, f"{a}:role", T, js.role)
+        _custom(prim, f"{a}:dofNames", Sdf.ValueTypeNames.TokenArray, Vt.TokenArray([d.name for d in js.dofs]))
+        _custom(
+            prim,
+            f"{a}:dofAxes",
+            Sdf.ValueTypeNames.Float3Array,
+            Vt.Vec3fArray([Gf.Vec3f(*d.axis) for d in js.dofs]),
+        )
+        for key, attr in (("min_deg", "dofMin"), ("max_deg", "dofMax"), ("rest_deg", "dofRest")):
+            _custom(
+                prim, f"{a}:{attr}", Sdf.ValueTypeNames.FloatArray, Vt.FloatArray([getattr(d, key) for d in js.dofs])
+            )
+        if js.bone_radius is not None:
+            _custom(prim, f"{a}:boneRadius", F, float(js.bone_radius))
+        if js.extra_segments:
+            flat = [Gf.Vec3f(*p) for seg in js.extra_segments for p in seg]
+            _custom(prim, f"{a}:extraSegments", Sdf.ValueTypeNames.Float3Array, Vt.Vec3fArray(flat))
     if ch.body.fat_thickness is not None:
         st.OverridePrim(f"/{ch.root}/{C.GEO}")
         body = st.OverridePrim(f"/{ch.root}/{C.GEO}/{C.BODY}")
@@ -300,6 +337,9 @@ def _write_root(ch: Character, path: Path, layers: list[str], version: str):
     if ch.body_model not in C.BODY_MODELS:
         raise ValueError(f"unknown body model {ch.body_model!r}")
     prim.CreateAttribute(C.BODY_MODEL, Sdf.ValueTypeNames.Token, custom=True).Set(ch.body_model)
+    if ch.body_plan not in BODY_PLANS:
+        raise ValueError(f"unknown body plan {ch.body_plan!r}")
+    prim.CreateAttribute(C.BODY_PLAN, Sdf.ValueTypeNames.Token, custom=True).Set(ch.body_plan)
     for k, v in sorted(ch.measurements.items()):
         _custom(prim, f"{C.IO}:measure:{prim_name(k)}", Sdf.ValueTypeNames.Float, float(v))
     st.GetRootLayer().Save()
@@ -346,7 +386,7 @@ def publish(
     layers = ["geo", "rig"]
     _write_geo(ch, tmp / "geo.usda")
     _write_rig(ch, tmp / "rig.usda")
-    if ch.muscles or ch.body.fat_thickness is not None:
+    if ch.muscles or ch.joint_specs or ch.body.fat_thickness is not None:
         _write_anatomy(ch, tmp / "anatomy.usda")
         layers.append("anatomy")
     if ch.splats is not None or ch.fuzz is not None:
@@ -417,3 +457,120 @@ def read_splats(stage: Usd.Stage, name: str = C.SKIN_SPLATS) -> tuple[SplatSet, 
         kernel=str(kernel),
     )
     return s, np.asarray(body.GetPointsAttr().Get(), np.float64)
+
+
+def _skeleton_from_stage(stage: Usd.Stage) -> tuple[Skeleton, list[str]]:
+    """(skeleton, joint paths) of a package."""
+    root = stage.GetDefaultPrim()
+    prim = stage.GetPrimAtPath(root.GetPath().AppendPath(C.SKEL))
+    if not prim or not prim.IsA(UsdSkel.Skeleton):
+        raise ValueError("package has no skeleton")
+    skel = UsdSkel.Skeleton(prim)
+    paths = [str(p) for p in skel.GetJointsAttr().Get()]
+    names = list(prim.GetAttribute(f"{C.IO}:jointNames").Get() or paths)
+    index = {p: i for i, p in enumerate(paths)}
+    parents = [index.get(p.rpartition("/")[0], -1) if "/" in p else -1 for p in paths]
+    bind = np.array([np.array(m, np.float64).T for m in skel.GetBindTransformsAttr().Get()])
+    return Skeleton(names, parents, bind), paths
+
+
+def read_character(path: str | Path | Usd.Stage) -> Character:
+    """Everything a package holds, as a Character that ``publish`` can write again."""
+    stage = path if isinstance(path, Usd.Stage) else open_stage(path)
+    root = stage.GetDefaultPrim()
+    rp = root.GetPath()
+    sk, paths = _skeleton_from_stage(stage)
+    path_to_name = dict(zip(paths, sk.joints, strict=True))
+    mesh = UsdGeom.Mesh(stage.GetPrimAtPath(rp.AppendPath(f"{C.GEO}/{C.BODY}")))
+    ji = jw = None
+    binding = UsdSkel.BindingAPI(mesh.GetPrim())
+    ind, wts = binding.GetJointIndicesPrimvar(), binding.GetJointWeightsPrimvar()
+    if ind and ind.Get() is not None:
+        k = ind.GetElementSize()
+        ji = np.asarray(ind.Get(), np.int64).reshape(-1, k)
+        jw = np.asarray(wts.Get(), np.float64).reshape(-1, k)
+    fat = mesh.GetPrim().GetAttribute(C.FAT_THICKNESS).Get()
+    body = Body(
+        points=np.asarray(mesh.GetPointsAttr().Get(), np.float64),
+        face_counts=np.asarray(mesh.GetFaceVertexCountsAttr().Get(), np.int64),
+        face_indices=np.asarray(mesh.GetFaceVertexIndicesAttr().Get(), np.int64),
+        joint_indices=ji,
+        joint_weights=jw,
+        fat_thickness=None if fat is None else np.asarray(fat, np.float64),
+    )
+
+    def g(prim, name, default=None):
+        a = prim.GetAttribute(name)
+        v = a.Get() if a else None
+        return default if v is None else v
+
+    muscles = []
+    mscope = stage.GetPrimAtPath(rp.AppendPath(f"{C.ANATOMY}/{C.MUSCLES}"))
+    for m in mscope.GetChildren() if mscope else []:
+        a = f"{C.NS}:muscle"
+        muscles.append(
+            Muscle(
+                name=g(m, f"{a}:name", m.GetName()),
+                origin_joint=path_to_name[g(m, f"{a}:origin")],
+                insertion_joint=path_to_name[g(m, f"{a}:insertion")],
+                origin_offset=tuple(float(x) for x in g(m, f"{a}:originOffset", (0, 0, 0))),
+                insertion_offset=tuple(float(x) for x in g(m, f"{a}:insertionOffset", (0, 0, 0))),
+                profile=str(g(m, f"{a}:profile", "fusiform")),
+                radii=np.asarray(g(m, f"{a}:radii"), np.float64),
+                rest_volume=float(g(m, f"{a}:restVolume")),
+                blend_radius=float(g(m, f"{a}:blendRadius", 0.01)),
+                group=str(g(m, f"{a}:group", "")),
+                tendon_fraction=float(g(m, f"{a}:tendonFraction", 0.0)),
+                via=[
+                    (path_to_name[str(j)], tuple(float(x) for x in o))
+                    for j, o in zip(g(m, f"{a}:viaJoints", []), g(m, f"{a}:viaOffsets", []), strict=True)
+                ],
+            )
+        )
+    specs = []
+    jscope = stage.GetPrimAtPath(rp.AppendPath(f"{C.ANATOMY}/{C.JOINTS}"))
+    for j in jscope.GetChildren() if jscope else []:
+        a = f"{C.NS}:joint"
+        names = list(g(j, f"{a}:dofNames", []))
+        axes, lo, hi = g(j, f"{a}:dofAxes", []), g(j, f"{a}:dofMin", []), g(j, f"{a}:dofMax", [])
+        rest = g(j, f"{a}:dofRest", [0.0] * len(names))
+        extra = [tuple(float(x) for x in p) for p in g(j, f"{a}:extraSegments", [])]
+        br = g(j, f"{a}:boneRadius")
+        specs.append(
+            JointSpec(
+                joint=path_to_name[g(j, f"{a}:joint")],
+                role=str(g(j, f"{a}:role", "other")),
+                dofs=[
+                    Dof(n, tuple(float(x) for x in ax), float(a0), float(a1), float(r))
+                    for n, ax, a0, a1, r in zip(names, axes, lo, hi, rest, strict=True)
+                ],
+                bone_radius=None if br is None else float(br),
+                extra_segments=list(zip(extra[0::2], extra[1::2], strict=True)),
+            )
+        )
+    splats = fuzz = None
+    for name in (C.SKIN_SPLATS, C.FUZZ_SPLATS):
+        if stage.GetPrimAtPath(rp.AppendPath(f"{C.SPLATS}/{name}")):
+            s, _ = read_splats(stage, name)
+            if name == C.SKIN_SPLATS:
+                splats = s
+            else:
+                fuzz = s
+    measurements = {
+        a.GetName().rpartition(":")[2]: float(a.Get())
+        for a in root.GetAttributes()
+        if a.GetName().startswith(f"{C.IO}:measure:")
+    }
+    return Character(
+        name=str(g(root, f"{C.NS}:name", root.GetName())),
+        body=body,
+        skeleton=sk,
+        muscles=muscles,
+        splats=splats,
+        fuzz=fuzz,
+        body_model=str(g(root, C.BODY_MODEL, "custom")),
+        measurements=measurements,
+        source=str(g(root, f"{C.NS}:source", "")),
+        joint_specs=specs,
+        body_plan=str(g(root, C.BODY_PLAN, "human")),
+    )

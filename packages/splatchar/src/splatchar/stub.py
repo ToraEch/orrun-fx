@@ -57,7 +57,7 @@ def stub_arm(name: str = "StubArm", rings: int = 29, segments: int = 16, splats:
     for r in range(rings - 1):
         for s in range(segments):
             i0, i1 = r * segments + s, r * segments + (s + 1) % segments
-            quads.append([i0, i1, i1 + segments, i0 + segments])
+            quads.append([i0, i0 + segments, i1 + segments, i1])  # counter-clockwise from outside
     quads = np.array(quads)
     # skin weights: upper arm -> forearm across the elbow, forearm -> wrist near the end
     tt = np.repeat(t, segments)
@@ -80,7 +80,7 @@ def stub_arm(name: str = "StubArm", rings: int = 29, segments: int = 16, splats:
             "lowerarm01.L",
             origin_offset=tuple(ARM_DIR * 0.04 + np.array([0, -0.02, 0])),
             insertion_offset=tuple(ARM_DIR * 0.04 + np.array([0, -0.015, 0])),
-            radii=np.array([0.006, 0.022, 0.026, 0.018, 0.005]),
+            radii=np.array([0.005, 0.013, 0.014, 0.011, 0.004]),  # sits inside the skin with room for fat
             group="flexor",
         ),
         Muscle(
@@ -89,7 +89,7 @@ def stub_arm(name: str = "StubArm", rings: int = 29, segments: int = 16, splats:
             "lowerarm01.L",
             origin_offset=tuple(ARM_DIR * 0.02 + np.array([0, 0.02, 0])),
             insertion_offset=tuple(ARM_DIR * -0.01 + np.array([0, 0.02, 0])),
-            radii=np.array([0.008, 0.024, 0.022, 0.012, 0.004]),
+            radii=np.array([0.006, 0.014, 0.013, 0.009, 0.004]),
             group="extensor",
         ),
     ]

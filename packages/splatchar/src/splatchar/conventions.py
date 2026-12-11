@@ -29,6 +29,7 @@ PROXY_SUFFIX = "_Proxy"
 SKEL = "Skel"
 ANATOMY = "Anatomy"
 MUSCLES = "Muscles"
+JOINTS = "Joints"  # degrees of freedom and limits, one Scope per joint
 SPLATS = "Splats"
 SKIN_SPLATS = "Skin"  # 2D Gaussian surfels lying in the skin (ParticleField + surflet kernel)
 FUZZ_SPLATS = "Fuzz"  # full 3D Gaussians for vellus hair, fuzz, eyelashes (ParticleField3DGaussianSplat)
@@ -60,5 +61,6 @@ HEMOGLOBIN = "primvars:splatchar:hemoglobin"  # float
 # A-pose; a model with other units or axes (MHR is centimetres, Y up) is converted on load.
 BODY_MODEL = "splatchar:bodyModel"
 BODY_MODELS = ("mhr", "anny", "stub", "custom")
+BODY_PLAN = "splatchar:bodyPlan"  # human (checked against population data) or creature
 
 FAT_THICKNESS = "primvars:splatchar:fatThickness"  # float per body point, metres

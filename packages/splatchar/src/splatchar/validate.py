@@ -7,27 +7,15 @@ and a sentence. An empty list of errors means the package follows the spec.
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass
-
 import numpy as np
 from pxr import Usd, UsdGeom, UsdSkel, UsdVol
 
 from . import conventions as C
 from .anatomy import PROFILES
+from .issues import Issue
 from .package import read_splats
 from .skeleton import anny_joint_names
 from .splats import rest_world
-
-
-@dataclass
-class Issue:
-    code: str
-    severity: str  # "error" or "warning"
-    path: str
-    message: str
-
-    def to_dict(self) -> dict:
-        return asdict(self)
 
 
 def validate_stage(stage: Usd.Stage) -> list[Issue]:
@@ -126,7 +114,6 @@ def validate_stage(stage: Usd.Stage) -> list[Issue]:
     # anatomy
     jset = set(names)
     muscles = stage.GetPrimAtPath(rp.AppendPath(f"{C.ANATOMY}/{C.MUSCLES}"))
-    groups: dict[tuple[str, str], set[str]] = {}
     if muscles:
         path_to_name = dict(zip(joints, names, strict=False))
         for m in muscles.GetChildren():
@@ -146,12 +133,6 @@ def validate_stage(stage: Usd.Stage) -> list[Issue]:
             vol = m.GetAttribute(f"{a}:restVolume").Get()
             if vol is None or not vol > 0:
                 err("muscle_volume", m.GetPath(), "restVolume must be positive")
-            g = m.GetAttribute(f"{a}:group").Get()
-            if g:
-                groups.setdefault((o, i), set()).add(g)
-        all_groups = set().union(*groups.values()) if groups else set()
-        if "flexor" in all_groups and "extensor" not in all_groups:
-            warn("no_antagonist", muscles.GetPath(), "flexors with no extensor to oppose them")
     elif jset:
         warn("no_muscles", rp, "no muscles; the body will deform by skinning only")
     fat = body_prim.GetAttribute(C.FAT_THICKNESS).Get()
@@ -159,6 +140,18 @@ def validate_stage(stage: Usd.Stage) -> list[Issue]:
         fat = np.asarray(fat)
         if len(fat) != len(points) or (fat < 0).any():
             err("fat_thickness", body_prim.GetPath(), "fat thickness must be one non-negative value per point")
+
+    # anatomy rules (structural for every body, population data for humans)
+    if not any(i.severity == "error" for i in out):
+        from .anatomy_rules import check_character
+        from .package import read_character
+
+        try:
+            ch = read_character(stage)
+        except Exception as e:  # malformed anatomy that the checks above did not catch
+            err("anatomy_unreadable", rp, f"cannot read the anatomy: {e}")
+        else:
+            out.extend(check_character(ch))
 
     # splats
     for name, kernel in ((C.SKIN_SPLATS, C.KERNEL_SURFEL), (C.FUZZ_SPLATS, C.KERNEL_GAUSSIAN)):

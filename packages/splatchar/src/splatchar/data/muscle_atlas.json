@@ -1,0 +1,162 @@
+{
+ "about": "Human muscle atlas for the anatomy validator: attachments and primary actions. Actions are signed degrees of freedom of the joint role the muscle crosses (+flexion flexes, -flexion extends). Only primary actions are listed; the validator requires a muscle's measured moment arm to agree with each one. Attachments and actions are standard anatomical facts (any anatomy text); names follow Terminologia Anatomica 2 as listed by Z-Anatomy (TA2.csv, CC BY-SA 4.0, https://github.com/Z-Anatomy/Models-of-human-anatomy). No Z-Anatomy geometry is included in this file.",
+ "license": "GPL-3.0-or-later (facts compiled by splatchar contributors)",
+ "muscles": {
+  "deltoid_anterior": {
+   "ta2": "Pars clavicularis musculi deltoidei",
+   "origin": "lateral third of the clavicle",
+   "insertion": "deltoid tuberosity of the humerus",
+   "actions": {"shoulder": {"flexion": 1, "internal_rotation": 1}}
+  },
+  "deltoid_middle": {
+   "ta2": "Pars acromialis musculi deltoidei",
+   "origin": "acromion",
+   "insertion": "deltoid tuberosity of the humerus",
+   "actions": {"shoulder": {"abduction": 1}}
+  },
+  "deltoid_posterior": {
+   "ta2": "Pars spinalis musculi deltoidei",
+   "origin": "spine of the scapula",
+   "insertion": "deltoid tuberosity of the humerus",
+   "actions": {"shoulder": {"flexion": -1, "internal_rotation": -1}}
+  },
+  "supraspinatus": {
+   "ta2": "Musculus supraspinatus",
+   "origin": "supraspinous fossa of the scapula",
+   "insertion": "greater tubercle of the humerus, superior facet",
+   "actions": {"shoulder": {"abduction": 1}}
+  },
+  "infraspinatus": {
+   "ta2": "Musculus infraspinatus",
+   "origin": "infraspinous fossa of the scapula",
+   "insertion": "greater tubercle of the humerus, middle facet",
+   "actions": {"shoulder": {"internal_rotation": -1}}
+  },
+  "subscapularis": {
+   "ta2": "Musculus subscapularis",
+   "origin": "subscapular fossa of the scapula",
+   "insertion": "lesser tubercle of the humerus",
+   "actions": {"shoulder": {"internal_rotation": 1}}
+  },
+  "pectoralis_major": {
+   "ta2": "Musculus pectoralis major",
+   "origin": "medial clavicle, sternum, upper costal cartilages",
+   "insertion": "lateral lip of the intertubercular sulcus of the humerus",
+   "actions": {"shoulder": {"abduction": -1, "internal_rotation": 1}}
+  },
+  "latissimus_dorsi": {
+   "ta2": "Musculus latissimus dorsi",
+   "origin": "spinous processes T7-L5, thoracolumbar fascia, iliac crest, lower ribs",
+   "insertion": "floor of the intertubercular sulcus of the humerus",
+   "actions": {"shoulder": {"flexion": -1, "abduction": -1, "internal_rotation": 1}}
+  },
+  "biceps_brachii": {
+   "ta2": "Musculus biceps brachii",
+   "origin": "supraglenoid tubercle (long head) and coracoid process (short head) of the scapula",
+   "insertion": "radial tuberosity and bicipital aponeurosis",
+   "actions": {"elbow": {"flexion": 1, "pronation": -1}, "shoulder": {"flexion": 1}}
+  },
+  "brachialis": {
+   "ta2": "Musculus brachialis",
+   "origin": "distal half of the anterior humerus",
+   "insertion": "coronoid process and tuberosity of the ulna",
+   "actions": {"elbow": {"flexion": 1}}
+  },
+  "triceps_brachii": {
+   "ta2": "Musculus triceps brachii",
+   "origin": "infraglenoid tubercle of the scapula (long head), posterior humerus (lateral and medial heads)",
+   "insertion": "olecranon of the ulna",
+   "actions": {"elbow": {"flexion": -1}, "shoulder": {"flexion": -1}}
+  },
+  "brachioradialis": {
+   "ta2": "Musculus brachioradialis",
+   "origin": "lateral supracondylar ridge of the humerus",
+   "insertion": "styloid process of the radius",
+   "actions": {"elbow": {"flexion": 1}}
+  },
+  "pronator_teres": {
+   "ta2": "Musculus pronator teres",
+   "origin": "medial epicondyle of the humerus, coronoid process of the ulna",
+   "insertion": "middle of the lateral surface of the radius",
+   "actions": {"elbow": {"pronation": 1}}
+  },
+  "supinator": {
+   "ta2": "Musculus supinator",
+   "origin": "lateral epicondyle of the humerus, supinator crest of the ulna",
+   "insertion": "proximal third of the radius",
+   "actions": {"elbow": {"pronation": -1}}
+  },
+  "gluteus_maximus": {
+   "ta2": "Musculus gluteus maximus",
+   "origin": "posterior ilium, sacrum, coccyx",
+   "insertion": "gluteal tuberosity of the femur, iliotibial tract",
+   "actions": {"hip": {"flexion": -1}}
+  },
+  "iliopsoas": {
+   "ta2": "Musculus iliopsoas",
+   "origin": "lumbar vertebrae T12-L5 and iliac fossa",
+   "insertion": "lesser trochanter of the femur",
+   "actions": {"hip": {"flexion": 1}}
+  },
+  "gluteus_medius": {
+   "ta2": "Musculus gluteus medius",
+   "origin": "outer surface of the ilium",
+   "insertion": "greater trochanter of the femur",
+   "actions": {"hip": {"abduction": 1}}
+  },
+  "adductor_magnus": {
+   "ta2": "Musculus adductor magnus",
+   "origin": "inferior pubic ramus, ischial ramus, ischial tuberosity",
+   "insertion": "linea aspera and adductor tubercle of the femur",
+   "actions": {"hip": {"abduction": -1}}
+  },
+  "rectus_femoris": {
+   "ta2": "Musculus rectus femoris",
+   "origin": "anterior inferior iliac spine",
+   "insertion": "tibial tuberosity via the patellar ligament",
+   "actions": {"knee": {"flexion": -1}, "hip": {"flexion": 1}}
+  },
+  "vastus_lateralis": {
+   "ta2": "Musculus vastus lateralis",
+   "origin": "greater trochanter and lateral linea aspera",
+   "insertion": "tibial tuberosity via the patellar ligament",
+   "actions": {"knee": {"flexion": -1}}
+  },
+  "biceps_femoris": {
+   "ta2": "Musculus biceps femoris",
+   "origin": "ischial tuberosity (long head), linea aspera (short head)",
+   "insertion": "head of the fibula",
+   "actions": {"knee": {"flexion": 1}}
+  },
+  "semitendinosus": {
+   "ta2": "Musculus semitendinosus",
+   "origin": "ischial tuberosity",
+   "insertion": "medial surface of the proximal tibia (pes anserinus)",
+   "actions": {"knee": {"flexion": 1}, "hip": {"flexion": -1}}
+  },
+  "gastrocnemius": {
+   "ta2": "Musculus gastrocnemius",
+   "origin": "medial and lateral condyles of the femur",
+   "insertion": "calcaneus via the calcaneal tendon",
+   "actions": {"ankle": {"dorsiflexion": -1}, "knee": {"flexion": 1}}
+  },
+  "soleus": {
+   "ta2": "Musculus soleus",
+   "origin": "posterior fibular head and soleal line of the tibia",
+   "insertion": "calcaneus via the calcaneal tendon",
+   "actions": {"ankle": {"dorsiflexion": -1}}
+  },
+  "tibialis_anterior": {
+   "ta2": "Musculus tibialis anterior",
+   "origin": "lateral condyle and upper lateral tibia",
+   "insertion": "medial cuneiform and first metatarsal",
+   "actions": {"ankle": {"dorsiflexion": 1, "inversion": 1}}
+  },
+  "fibularis_longus": {
+   "ta2": "Musculus fibularis longus",
+   "origin": "head and upper lateral fibula",
+   "insertion": "first metatarsal and medial cuneiform",
+   "actions": {"ankle": {"inversion": -1}}
+  }
+ }
+}
