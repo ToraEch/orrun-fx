@@ -311,6 +311,11 @@ class Frame:
         centre line (front or back, ``sy``) round to the side (``sx``)."""
         return _waist_quarter(*self.waist, o, sx, sy)
 
+    def arm_path(self, side: str) -> np.ndarray | None:
+        """The arm's centre line from the shoulder joint, as rows of (distance along it, x, y, z, reach
+        from it), where the arm is not simply straight along ``arm_dir`` (None: it is)."""
+        return None
+
     def arm_reach(self, side: str, t0: float, t1: float) -> float:
         """How far the arm reaches from its line (joint along arm_dir) between t0 and t1 along it."""
         return self.arm_r * math.sqrt(2.0)  # the box arm's corners
@@ -564,18 +569,29 @@ def _top(o: Outfit, p: Piece, f: Frame, prof: Profile, out: Built) -> None:
             # the sleeve starts as a tube around the arm's line, wide enough for a bent arm too
             r_s = max(f.arm_reach(side, t_side, t_side + length + cap_h) + 0.02, wc / (2 * math.pi * 0.9))
             n = np.array([-d[2], 0.0, d[0]]) if d[0] > 0 else np.array([d[2], 0.0, -d[0]])
-            n = n if n[2] > 0 else -n  # up and out
+            n = (n if n[2] > 0 else -n) / np.linalg.norm(n)  # up and out
             yv = -d
             xv = np.cross(yv, n)
             rot = _frame_matrix(xv, yv, n)
             pos = j + d * (t_side + length + cap_h) + n * r_s
-            panels.append(Panel(f"sleeve_{side}", [tuple(map(float, x)) for x in q], position=tuple(map(float, pos)),
-                                rotation=rot, wrap_radius=r_s, material=mat))  # fmt: skip
+            sleeve = Panel(f"sleeve_{side}", [tuple(map(float, x)) for x in q], position=tuple(map(float, pos)),
+                           rotation=rot, wrap_radius=r_s, material=mat)  # fmt: skip
+            path = f.arm_path(side)
+            if path is not None:
+                # on a real arm the tube follows the arm's own line, round the elbow: the row at pattern
+                # height v goes round the arm (t_side + length + cap_h - v) along it from the shoulder
+                hem = t_side + length + cap_h
+                along = np.unique(np.concatenate([path[:, 0], [max(t_side - 0.04, 0.0), min(hem + 0.04, path[-1, 0])]]))
+                along = along[(along >= t_side - 0.04) & (along <= hem + 0.04)]
+                sleeve.spine = [
+                    (round(float(hem - a), 5), *(round(float(np.interp(a, path[:, 0], path[:, k])), 5) for k in (1, 2, 3))) for a in along
+                ]  # fmt: skip
+            panels.append(sleeve)
             seams.append(Seam(f"sleeve_{side}", 1, f"sleeve_{side}", 4))  # underarm
             # cap halves to the front and back armholes of this side
             arm_front = "arm_p" if side == "l" else "arm_n"
             arm_back = "arm_n" if side == "l" else "arm_p"
-            cap_pts = place(np.array(q, float), pos, rot, r_s)
+            cap_pts = arrange(np.array(q, float), sleeve)
             mid2 = 0.5 * (cap_pts[2] + cap_pts[3])  # edge 2 runs from q2 to q3
             mid3 = 0.5 * (cap_pts[3] + cap_pts[4])
             to_front = mid2[1] < mid3[1]  # (not against the body's axis: an arm may reach forward)
@@ -1030,14 +1046,15 @@ def character_frame(scene: Scene, o: Outfit) -> Frame | None:
         raise OutfitError(f"{o.character!r} moves; dress the character still (its package), then animate it")
     if o.motion != "still":
         raise OutfitError("an outfit on a real character is dressed still; the character's own animation moves it")
-    for p in o.pieces:
-        if p.kind == "top" and p.sleeves in ("elbow", "long"):
-            # a sleeve starts as a straight tube; on a real arm bent at the elbow it catches on the forearm
-            raise OutfitError(f"{p.sleeves} sleeves on a character mesh are not supported yet; use short or none")
     try:
         f, m = mesh_frame(frames[0], tris)
     except ValueError as e:
         raise OutfitError(f"cannot measure {o.character!r}: {e}") from None
+    if f.arm_path("l") is None:
+        for p in o.pieces:
+            if p.kind == "top" and p.sleeves in ("elbow", "long"):
+                # without the arm's own line a sleeve starts as a straight tube, which a bent elbow leaves
+                raise OutfitError(f"{o.character!r}: its arms could not be followed, so {p.sleeves} sleeves cannot be laid; use short or none")
     m.pop("levels")
     o.body = Body(**{**m, "position": tuple(m["position"])})
     return f

@@ -57,6 +57,75 @@ def tape(loop: np.ndarray) -> float:
     return float(ConvexHull(loop).area)  # in 2D, "area" is the perimeter
 
 
+def in_hull(loop: np.ndarray, pts) -> np.ndarray:
+    """Which of the (N, 2) points lie strictly inside the loop's convex hull."""
+    from scipy.spatial import ConvexHull
+
+    h = loop[ConvexHull(loop).vertices]  # counter-clockwise in 2D
+    e = np.roll(h, -1, axis=0) - h
+    q = np.atleast_2d(np.asarray(pts, float))[:, None, :] - h[None]
+    return np.all(e[None, :, 0] * q[:, :, 1] - e[None, :, 1] * q[:, :, 0] > 0, axis=1)
+
+
+def cut(points: np.ndarray, triangles: np.ndarray, origin, normal) -> list[tuple[np.ndarray, np.ndarray]]:
+    """The loops where the plane through ``origin`` across ``normal`` cuts the mesh.
+
+    Each loop comes as its (K, 3) points and the same points in the plane's own (K, 2) coordinates.
+    """
+    n = np.asarray(normal, float)
+    n = n / np.linalg.norm(n)
+    a = np.cross(n, (0.0, 0.0, 1.0))
+    a = a / np.linalg.norm(a) if np.linalg.norm(a) > 1e-6 else np.array([1.0, 0.0, 0.0])
+    b = np.cross(n, a)
+    origin = np.asarray(origin, float)
+    local = (points - origin) @ np.stack([a, b, n]).T
+    return [(origin + lp[:, :1] * a + lp[:, 1:2] * b, lp) for lp in sections(local, triangles, 0.0) if len(lp) >= 3]
+
+
+def trace_limb(points: np.ndarray, triangles: np.ndarray, start, direction, step: float = 0.01, reach: float = 1.2) -> list[tuple]:
+    """Follow a limb from ``start`` (a point near its centre line) along ``direction``, bends included.
+
+    The limb is cut across its own direction every ``step``; the next centre is the middle of the cut's
+    loop, and the direction turns with the centres, so an elbow is followed round. Stops where the limb
+    ends, splits into much thinner parts (fingers) or runs into something much thicker (the torso). Returns (centre, reach from
+    the centre, girth) per cut, the first at ``start``.
+    """
+    from scipy.spatial import ConvexHull
+
+    c = np.asarray(start, float)
+    t = np.asarray(direction, float)
+    t = t / np.linalg.norm(t)
+    rows: list[tuple] = []
+    for k in range(int(reach / step) + 1):
+        o = c + t * step if k else c
+        near = []
+        for lp3, lp2 in cut(points, triangles, o, t):
+            hull = lp2[ConvexHull(lp2).vertices]
+            # the hull's area centre (the loop's points are uneven, so their mean is not the middle)
+            x, y = hull[:, 0], hull[:, 1]
+            cr = x * np.roll(y, -1) - np.roll(x, -1) * y
+            mid2 = np.array([((x + np.roll(x, -1)) * cr).sum(), ((y + np.roll(y, -1)) * cr).sum()]) / (3 * cr.sum())
+            if np.linalg.norm(mid2) < (0.05 if k else 0.12):
+                near.append((lp3, lp2, mid2))
+        if rows:  # fingers are each much thinner than the hand before them
+            near = [x for x in near if tape(x[1]) >= 0.6 * rows[-1][2]]
+        if not near:
+            break  # past the end, or the fingers
+        lp3, lp2, mid2 = min(near, key=lambda x: float(np.linalg.norm(x[2])))  # (parts may overlap at a joint)
+        girth = tape(lp2)
+        if len(rows) >= 3 and girth > 1.6 * float(np.median([r[2] for r in rows])):
+            break  # the cut took in the torso
+        centre = lp3.mean(axis=0) + (mid2 - lp2.mean(axis=0)) @ np.linalg.lstsq(lp2 - lp2.mean(axis=0), lp3 - lp3.mean(axis=0), rcond=None)[0]
+        if k:
+            step_dir = centre - c
+            if np.linalg.norm(step_dir) > 1e-9:
+                t = 0.6 * t + 0.4 * step_dir / np.linalg.norm(step_dir)
+                t = t / np.linalg.norm(t)
+        c = centre
+        rows.append((centre, float(np.linalg.norm(lp2 - mid2, axis=1).max()), girth))
+    return rows
+
+
 def measure(points: np.ndarray, triangles: np.ndarray, step: float = 0.01) -> dict:
     """Height, chest, waist and hip girths [m], A-pose arm angle [deg] and the body's xy centre.
 
@@ -123,16 +192,12 @@ INSET = 0.85  # anchor boxes are this fraction of the largest box that fits insi
 
 def _inscribed(loop: np.ndarray, centre: np.ndarray) -> tuple[float, float]:
     """Half extents of the largest box, centred at ``centre`` with the loop's aspect, inside its hull."""
-    from matplotlib.path import Path as MPath
-    from scipy.spatial import ConvexHull
-
-    hull = MPath(loop[ConvexHull(loop).vertices])
     ax, ay = np.abs(loop - centre).max(axis=0)
     lo, hi = 0.0, 1.0
     for _ in range(30):
         s = 0.5 * (lo + hi)
         corners = centre + np.array([[sx * ax * s, sy * ay * s] for sx in (-1, 1) for sy in (-1, 1)])
-        lo, hi = (s, hi) if hull.contains_points(corners).all() else (lo, s)
+        lo, hi = (s, hi) if in_hull(loop, corners).all() else (lo, s)
     return float(ax * lo), float(ay * lo)
 
 
@@ -166,11 +231,8 @@ def mesh_frame(points: np.ndarray, triangles: np.ndarray, step: float = 0.01):
         return max(loops, key=tape) if loops else None
 
     # crotch: going up from the knees, the first cut whose largest loop surrounds the body axis
-    from matplotlib.path import Path as MPath
-    from scipy.spatial import ConvexHull
-
     def surrounds(lp):
-        return MPath(lp[ConvexHull(lp).vertices]).contains_point(axis)
+        return bool(in_hull(lp, axis)[0])
 
     z_crotch = z0 + 0.47 * H
     for z in zs_grid[(zs_grid > z0 + 0.35 * H) & (zs_grid < lv["hips"])]:
@@ -255,7 +317,6 @@ def mesh_frame(points: np.ndarray, triangles: np.ndarray, step: float = 0.01):
                 arm_all.append(((float(c[0] - cx), float(c[1]), float(z)), float(np.linalg.norm(lp - c, axis=1).max())))
     phi = math.radians(m["arm_angle"])
     arm_r = float(np.median(arm_g) / (2 * math.pi)) if arm_g else 0.026 * H
-    z_joint = z_shoulder - arm_r
     line = None
     if len(arm_pts) >= 3:  # the upper arm's centre line through its cuts (it may reach forward as well as out)
         a = np.array(arm_pts)
@@ -265,6 +326,32 @@ def mesh_frame(points: np.ndarray, triangles: np.ndarray, step: float = 0.01):
         d = d if d[2] < 0 else -d
         if d[2] < -0.2:
             line = (mid, d)
+    # each arm followed from the upper arm up towards the shoulder and down to the hand, across its own
+    # direction (level cuts through a leaning arm read it too thick, and lose it past a bent elbow)
+    traced: dict[str, list] = {}
+    if line is not None:
+        for side, sx in (("l", 1.0), ("r", -1.0)):
+            start = np.array([cx + sx * line[0][0], line[0][1], line[0][2]])
+            dd = line[1] * (sx, 1.0, 1.0)
+            down = trace_limb(points, triangles, start, dd, step)
+            up = trace_limb(points, triangles, start, -dd, step)
+            rows = up[:0:-1] + down
+            if len(rows) >= 8 and step * len(rows) > 0.2 * H:
+                traced[side] = rows
+        if "l" not in traced:
+            traced = {}
+        elif "r" not in traced:  # (an arm that cannot be followed takes the other's, mirrored)
+            traced["r"] = [(np.array([2 * cx - c[0], c[1], c[2]]), r, g) for c, r, g in traced["l"]]
+    if traced:
+        # the line and thickness of the upper arm, now from cuts across it
+        top = np.array([c for c, _, _ in traced["l"][: max(8, int(0.15 / step))]])
+        mid3 = top.mean(axis=0)
+        d = np.linalg.svd(top - mid3)[2][0]
+        d = d if d[2] < 0 else -d
+        line = (mid3 - (cx, 0.0, 0.0), d)
+        girths = [g for _, _, g in traced["l"][: max(8, len(traced["l"]) // 3)]]
+        arm_r = float(np.median(girths)) / 8  # the box arm whose perimeter is the upper arm's girth
+    z_joint = z_shoulder - arm_r
     if line is not None:
         mid, d = line
         j_local = mid + d * (z_joint - mid[2]) / d[2]  # where the line reaches the shoulder joint's height
@@ -275,6 +362,29 @@ def mesh_frame(points: np.ndarray, triangles: np.ndarray, step: float = 0.01):
         y_joint = cy
     out_x = float(np.abs(points[:, 0] - cx).max())
     arm_len = float(max((out_x - reach) / max(math.cos(phi), 0.2), 0.3 * H))
+    # each arm's centre line from its shoulder joint: rows of (distance along it, x, y, z, reach from it)
+    paths: dict[str, np.ndarray] = {}
+    d_unit = np.asarray(d, float) / np.linalg.norm(d)
+    for side, sx in (("l", 1.0), ("r", -1.0)):
+        if side not in traced:
+            continue
+        j = np.array([cx + sx * reach, y_joint, z_joint])
+        dv = d_unit * (sx, 1.0, 1.0)
+        rows = [(c, r, g) for c, r, g in traced[side] if np.dot(c - j, dv) > 0.02]
+        if len(rows) < 8:
+            continue
+        pts = np.array([j] + [c for c, _, _ in rows])
+        along = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+        paths[side] = np.column_stack([along, pts, [rows[0][1]] + [r for _, r, _ in rows]])
+        if side == "l":
+            # the wrist is the thinnest place in the far half (the hand widens after it)
+            g = np.array([g for _, _, g in rows])
+            far = along[1:] > 0.55 * along[-1]
+            if far.any():
+                thin = far & (g <= 1.03 * g[far].min())
+                arm_len = float(along[1:][thin].max())
+    if "l" not in paths:
+        paths = {}
     joints, dirs, parts = {}, {}, []
     for part, zlo, zhi in (("torso", z_chest, z_arm), ("waist", z_hip, z_chest), ("pelvis", z_crotch, z_hip)):
         hx, hy = anchor[part]
@@ -338,7 +448,14 @@ def mesh_frame(points: np.ndarray, triangles: np.ndarray, step: float = 0.01):
             q[0, 0], q[-1, 1] = 0.0, 0.0
             return q + axis - (cx, cy)
 
+        def arm_path(self, side):
+            return paths.get(side)
+
         def arm_reach(self, side, t0, t1):  # the arm's cuts down to the hand: an elbow may bend away from the line
+            if side in paths:  # along the arm's own line: its thickness there
+                p = paths[side]
+                near = (p[:, 0] >= t0 - 0.02) & (p[:, 0] <= t1 + 0.02)
+                return float(p[near, 4].max()) if near.any() else float(p[:, 4].max())
             j, d = self.joints[side], self.arm_dir[side]
             best = Frame.arm_reach(self, side, t0, t1)
             for c, r in arm_all:
@@ -356,7 +473,7 @@ def mesh_frame(points: np.ndarray, triangles: np.ndarray, step: float = 0.01):
             w = 0.0 if leg_z[i] == leg_z[j] else float(np.clip((z - leg_z[j]) / (leg_z[i] - leg_z[j]), 0, 1))
             return tuple(float(v) for v in leg_tab[j] * (1 - w) + leg_tab[i] * w)
 
-        def body_radius(self, z):  # noqa: D401 - same meaning as Frame.body_radius
+        def body_radius(self, z):
             return np.interp(np.asarray(z, float), zs_grid, rad, left=0.0, right=0.0)
 
     # garments are laid on superellipses (power 4) around the mannequin's boxes, 2**0.25 past the box:

@@ -1,17 +1,16 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Dressing an outfit on a real character's mesh (cloth/fit.mesh_frame, outfit.character)."""
 
+import math
 import os
 
 import numpy as np
 import pytest
-from figures import figure
-from matplotlib.path import Path as MPath
-from scipy.spatial import ConvexHull
+from figures import figure, tube
 
-from orrunfx.cloth.fit import mesh_frame, sections
+from orrunfx.cloth.fit import in_hull, mesh_frame, sections, trace_limb
 from orrunfx.cloth.outfit import Outfit, OutfitError, dress
-from orrunfx.cloth.pattern import build_garment
+from orrunfx.cloth.pattern import build_garment, spine_points
 from orrunfx.scene.scene import MeshCollider, Scene
 from orrunfx.solvers import cloth_zozo as Z
 
@@ -40,7 +39,7 @@ def inside_body(x: np.ndarray, body, step=0.01) -> int:
         sel = np.abs(x[:, 2] - z) <= step / 2
         for lp in sections(p, t, float(z)):
             if len(lp) >= 3:
-                n += int(MPath(lp).contains_points(x[sel, :2]).sum())
+                n += int(in_hull(lp, x[sel, :2]).sum())  # (the figure is made of tubes: its cuts are convex)
     return n
 
 
@@ -54,8 +53,7 @@ def test_the_anchors_sit_inside_the_body(body):
     for name, c, he, _ in built:
         for z in (c[2] - he[2], c[2] + he[2]):
             corners = [(c[0] + sx * he[0], c[1] + sy * he[1]) for sx in (-1, 1) for sy in (-1, 1)]
-            hulls = [MPath(lp[ConvexHull(lp).vertices]) for lp in sections(p, t, z) if len(lp) >= 3]
-            assert any(h.contains_points(corners).all() for h in hulls), name
+            assert any(in_hull(lp, corners).all() for lp in sections(p, t, z) if len(lp) >= 3), name
 
 
 def test_the_legs_are_followed_down_to_the_feet(body):
@@ -71,11 +69,12 @@ def test_the_legs_are_followed_down_to_the_feet(body):
     [
         [{"kind": "top", "sleeves": "none", "length": "hip"}],
         [{"kind": "top", "sleeves": "short", "length": "hip"}],
+        [{"kind": "top", "sleeves": "long", "length": "hip"}],
         [{"kind": "skirt", "length": "knee"}],
         [{"kind": "pants", "length": "ankle"}],
         [{"kind": "top", "sleeves": "short"}, {"kind": "pants"}, {"kind": "belt"}],
     ],
-    ids=["sleeveless", "short-sleeves", "skirt", "trousers", "belted"],
+    ids=["sleeveless", "short-sleeves", "long-sleeves", "skirt", "trousers", "belted"],
 )
 def test_garments_start_clear_of_the_body(pieces, body):
     s = on_figure(pieces, body)
@@ -95,9 +94,61 @@ def test_the_waistband_slides_onto_the_body_itself(body):
     assert 2 * np.pi * np.median(r) == pytest.approx(0.74 + 2 * np.pi * 0.012, rel=0.12)
 
 
-def test_long_sleeves_and_moving_characters_are_refused(body):
-    with pytest.raises(OutfitError, match="sleeves on a character mesh"):
-        on_figure([{"kind": "top", "sleeves": "long"}], body)
+def bent_arm(bend_deg=50.0):
+    """An upper arm hanging 40 degrees out and a forearm turned forward at the elbow, as one mesh."""
+    a = np.array([0.0, 0.0, 1.4])
+    d1 = np.array([math.cos(math.radians(50)), 0.0, -math.sin(math.radians(50))])
+    e = a + 0.30 * d1
+    b = math.radians(bend_deg)
+    d2 = math.cos(b) * d1 + math.sin(b) * np.array([0.0, -1.0, 0.0])
+    p1, t1 = tube(a, e + 0.02 * d1, lambda t: (0.045, 0.045))
+    p2, t2 = tube(e - 0.02 * d2, e + 0.27 * d2, lambda t: (0.04 - 0.012 * t, 0.04 - 0.012 * t))
+    return np.concatenate([p1, p2]), np.concatenate([t1, t2 + len(p1)]), a, d1, e, d2
+
+
+def test_a_limb_is_followed_round_its_elbow():
+    p, t, a, d1, e, d2 = bent_arm()
+    rows = trace_limb(p, t, a + 0.1 * d1, d1)
+    c = np.array([r[0] for r in rows])
+    assert len(rows) > 40  # down the upper arm and on along the forearm
+    upper = c[np.linalg.norm(c - a, axis=1) < 0.22]
+    assert np.abs(np.cross(upper - a, d1)).max() < 0.004  # on the upper arm's axis
+    fore = c[(c - e) @ d2 > 0.08]
+    assert len(fore) > 10 and np.linalg.norm(np.cross(fore - e, d2), axis=1).max() < 0.006  # and the forearm's
+    assert rows[5][1] == pytest.approx(0.045, abs=0.004) and rows[5][2] == pytest.approx(2 * math.pi * 0.045, rel=0.03)
+    assert rows[-1][1] < 0.036  # the forearm thins towards the wrist
+
+
+def test_a_panel_goes_round_a_bent_tube_without_crossing_itself():
+    # a tube 5 cm in radius that turns 60 degrees: rows stay 5 cm from the (rounded) line and in order
+    spine = [(0.0, 0.0, 0.0, 0.0), (0.3, 0.0, 0.0, 0.3), (0.6, 0.26, 0.0, 0.45)]
+    u, v = np.meshgrid(np.linspace(-0.14, 0.14, 15), np.linspace(0.0, 0.6, 61))
+    uv = np.column_stack([u.ravel(), v.ravel()])
+    x = spine_points(uv, spine, 0.05, (0.0, 0.0, 0.0)).reshape(61, 15, 3)
+    straight = x[:20]  # well below the bend: a plain cylinder about the z axis
+    assert np.allclose(np.hypot(straight[..., 0], straight[..., 1]), 0.05, atol=1e-3)
+    assert np.allclose(straight[..., 2], v.reshape(61, 15)[:20], atol=2e-3)
+    step = np.linalg.norm(np.diff(x, axis=0), axis=2)  # rows never bunch up or cross inside the bend
+    assert step.min() > 0.2 * 0.01 and step.max() < 2.0 * 0.01
+    across = np.linalg.norm(np.diff(x, axis=1), axis=2)
+    assert np.allclose(across, 0.02, rtol=0.03)  # laid by arc length: no stretch round the tube
+    with pytest.raises(ValueError, match="spine"):
+        spine_points(uv, spine[:1], 0.05, (0, 0, 0))
+
+
+def test_sleeves_follow_the_arm(body):
+    p, t = body
+    f, _ = mesh_frame(p, t)
+    path = f.arm_path("l")
+    assert path is not None and path[0, 0] == 0.0 and np.all(np.diff(path[:, 0]) > 0)
+    assert f.arm_len == pytest.approx(path[-1, 0], abs=0.03)  # a tube has no hand: its end is the wrist
+    assert 8 * f.arm_r == pytest.approx(2 * math.pi * 0.035, rel=0.05)  # the arm's own girth
+    s = on_figure([{"kind": "top", "sleeves": "long"}], body)
+    sleeve = next(pn for pn in s.garments[0].panels if pn.name == "sleeve_l")
+    assert sleeve.spine and Scene.from_dict(s.to_dict()).garments[0].panels[-2].spine  # kept through save and load
+
+
+def test_bad_characters_are_refused():
     with pytest.raises(OutfitError, match="no mesh body"):
         s = Scene()
         dress(s, Outfit.from_dict({"name": "m", "character": "nobody", "pieces": [{"kind": "skirt"}]}))

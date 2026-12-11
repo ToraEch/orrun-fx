@@ -379,15 +379,80 @@ def ring_points(u: np.ndarray, lo: float, width: float, ring) -> np.ndarray:
     return np.stack([ax + np.interp(target, arc, pts[:, 0]), ay + np.interp(target, arc, pts[:, 1])], 1)
 
 
+def _turn(w: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """``w`` turned by the smallest rotation that takes unit vector ``a`` to unit vector ``b``."""
+    k = np.cross(a, b)
+    c = float(np.dot(a, b))
+    if c < -1.0 + 1e-9:
+        return w
+    return w + np.cross(k, w) + np.cross(k, np.cross(k, w)) / (1.0 + c)
+
+
+def spine_points(uv: np.ndarray, spine, radius: float, rotation) -> np.ndarray:
+    """Lay a panel around a bent tube: a sleeve around an arm that bends at the elbow.
+
+    ``spine`` is the tube's centre line as (v, x, y, z) points: the row at pattern height v goes round
+    the tube there, across the line's direction, at ``radius`` and by arc length (u = 0 on the side the
+    panel's local Z faces at the spine's top, carried down the line without twisting). The line is
+    rounded first until it bends no tighter than the tube is wide, so rows do not cross inside a bend,
+    and runs on straight past its ends.
+    """
+    sp = np.asarray(spine, float)
+    sp = sp[np.argsort(sp[:, 0])]
+    if len(sp) < 2 or radius <= 0:
+        raise ValueError("a spine needs two or more points and a wrap radius")
+    step = 0.005
+    lo = min(float(uv[:, 1].min()), sp[0, 0]) - 4 * step
+    hi = max(float(uv[:, 1].max()), sp[-1, 0]) + 4 * step
+    vs = np.arange(lo, hi + step, step)
+    c = np.stack([np.interp(vs, sp[:, 0], sp[:, k]) for k in (1, 2, 3)], 1)
+    below, above = vs < sp[0, 0], vs > sp[-1, 0]
+    c[below] = sp[0, 1:] + (vs[below, None] - sp[0, 0]) * (sp[1, 1:] - sp[0, 1:]) / (sp[1, 0] - sp[0, 0])
+    c[above] = sp[-1, 1:] + (vs[above, None] - sp[-1, 0]) * (sp[-1, 1:] - sp[-2, 1:]) / (sp[-1, 0] - sp[-2, 0])
+
+    def tangents(c):
+        t = np.gradient(c, axis=0)
+        return t / np.linalg.norm(t, axis=1, keepdims=True)
+
+    for _ in range(40):  # round the line until its bends are wider than the tube
+        t = tangents(c)
+        bend = np.linalg.norm(np.diff(t, axis=0), axis=1) / np.linalg.norm(np.diff(c, axis=0), axis=1)
+        if bend.max() * radius < 0.7:
+            break
+        for _ in range(25):
+            c[1:-1] = 0.25 * c[:-2] + 0.5 * c[1:-1] + 0.25 * c[2:]
+    t = tangents(c)
+    m = euler_matrix(rotation)
+    x = np.zeros_like(c)
+    n = np.zeros_like(c)
+    y0 = m[:, 1] / np.linalg.norm(m[:, 1])
+    x[-1], n[-1] = _turn(m[:, 0], y0, t[-1]), _turn(m[:, 2], y0, t[-1])
+    for i in range(len(c) - 2, -1, -1):
+        x[i], n[i] = _turn(x[i + 1], t[i + 1], t[i]), _turn(n[i + 1], t[i + 1], t[i])
+    f = np.clip((uv[:, 1] - vs[0]) / step, 0, len(vs) - 1 - 1e-9)
+    i = f.astype(int)
+    w = (f - i)[:, None]
+    cc = c[i] * (1 - w) + c[i + 1] * w
+    xx = x[i] * (1 - w) + x[i + 1] * w
+    nn = n[i] * (1 - w) + n[i + 1] * w
+    xx /= np.linalg.norm(xx, axis=1, keepdims=True)
+    nn /= np.linalg.norm(nn, axis=1, keepdims=True)
+    a = (uv[:, 0] / radius)[:, None]
+    return cc + radius * (np.sin(a) * xx + np.cos(a) * nn)
+
+
 def arrange(uv: np.ndarray, panel) -> np.ndarray:
     """A panel's start position: ``place`` it, then, with ``rings``, set each point's x and y by
     laying its row around the rings instead (see ``ring_points``).
 
     ``rings`` is a list of (v, ring...) in increasing v: a row between two rings goes along both and
     takes the blend of the two by height, a row below the first or above the last follows that one.
+    With ``spine`` the panel goes round a bent tube instead (see ``spine_points``).
     The height of each point still comes from ``place``. Trousers use this to start each leg rolled
     around its own leg and the top rolled around the hips.
     """
+    if getattr(panel, "spine", None):
+        return spine_points(uv, panel.spine, panel.wrap_radius, panel.rotation)
     pos = place(uv, panel.position, panel.rotation, panel.wrap_radius, getattr(panel, "cone_apex", None))
     rings = getattr(panel, "rings", None)
     if not rings:

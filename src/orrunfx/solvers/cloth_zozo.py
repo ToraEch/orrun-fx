@@ -586,7 +586,7 @@ class ZozoClothSolver:
                 place(gm.rest[offs[i]:offs[i + 1]] * shrink, p.position, p.rotation, 0.0) for i, p in enumerate(g.panels)
             ])  # fmt: skip
         self._rest[g.name] = (cut, flat)
-        if any(getattr(p, "rings", None) for p in g.panels):
+        if any(getattr(p, "rings", None) or getattr(p, "spine", None) for p in g.panels):
             self._laid.add(g.name)
         if len(gm.seam_pairs):
             o.stitch(f"{g.name}__seams")

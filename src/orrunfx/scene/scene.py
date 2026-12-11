@@ -87,6 +87,8 @@ class Panel:
     flared skirt or a cape (``wrap_radius`` is then the radius at v = 0).
     ``rings`` (each: v, centre x, centre y, half width, half depth, angle from, angle to) lays each
     row around the body's parts instead, as for trousers (see ``pattern.arrange``).
+    ``spine`` (each: v, x, y, z) rolls the panel around a bent tube of ``wrap_radius`` whose centre line
+    goes through those points, as for a sleeve on an arm bent at the elbow (``pattern.spine_points``).
     """
 
     name: str
@@ -97,6 +99,7 @@ class Panel:
     material: str = "cotton"
     cone_apex: float | None = None
     rings: list[tuple[float, ...]] | None = None
+    spine: list[tuple[float, float, float, float]] | None = None
 
 
 @dataclass
@@ -358,9 +361,10 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    if d.get("rings") is not None:
-        d["rings"] = [tuple(r) for r in d["rings"]]
-    return Panel(**{k: (v if k in ("outline", "rings") else _tup(v)) for k, v in d.items()})
+    for k in ("rings", "spine"):
+        if d.get(k) is not None:
+            d[k] = [tuple(r) for r in d[k]]
+    return Panel(**{k: (v if k in ("outline", "rings", "spine") else _tup(v)) for k, v in d.items()})
 
 
 def garment_from_dict(d: dict) -> Garment:

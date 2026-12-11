@@ -203,14 +203,20 @@ off the mesh itself:
 - **Anchors** (torso, waist, pelvis, neck) are boxes that fit inside every cut over their span (85 % of
   the largest), so they never touch the cloth. They only carry what hangs from the body (a waistband's
   slide, a cape's pins); the mesh itself is what the cloth rests on.
-- **Arms**: the upper arm's line comes from the arm cuts' centres; a sleeve starts as a tube wide enough
-  for every arm cut along it, and a sleeve cap's front half is found from the cap itself, since a real arm
-  reaches forward.
+- **Arms** are followed, not assumed straight (`fit.trace_limb`): from the upper arm the mesh is cut
+  across the arm's own direction every centimetre, the next centre is the middle of that cut, and the
+  direction turns with the centres, so the trace goes round a bent elbow and stops at the fingers. That
+  gives the arm's centre line, its true thickness (a level cut through a leaning arm reads it too thick),
+  the upper-arm girth the sleeve is cut to, and the wrist (the thinnest place in the far half). A sleeve
+  then starts as a bent tube around that line (`Panel.spine`, `pattern.spine_points`): each row goes
+  round the arm where it will sit, the line is rounded until it bends no tighter than the tube is wide
+  (so rows do not cross inside the elbow), and the frame is carried down the line without twist. A
+  sleeve cap's front half is found from the cap itself, since a real arm reaches forward.
 
-On the InsideOut base body a sleeveless top, a short-sleeved top (with or without a hood), a skirt,
-trousers, a cape, and a top with trousers and a belt all sew shut (seams 2 to 12 mm after 1.5 s on CPU).
-Not yet: elbow and long sleeves (a straight sleeve tube catches on an arm bent at the elbow; refused for
-now) and dressing a moving body (dress it still, then animate). Zero-area triangles in a collision mesh
+On the InsideOut base body a sleeveless top, tops with short, elbow or long sleeves (with or without a
+hood), a skirt, trousers, a cape, and a top with trousers and a belt all sew shut (seams 2 to 12 mm
+after 1.5 s on CPU; long sleeves 8 mm, where a straight sleeve tube left 5 to 9 cm open on the base
+body's bent arms). Not yet: dressing a moving body (dress it still, then animate). Zero-area triangles in a collision mesh
 are dropped, since ZOZO refuses them. Tests: `tests/cloth/test_dress_character.py`, on a figure built of
 tubes (`tests/cloth/figures.py`).
 
