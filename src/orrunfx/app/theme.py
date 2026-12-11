@@ -56,6 +56,14 @@ TOKENS = {
     # timeline (space_action)
     "tl.playhead": "#4772b3",  # .playhead
     "tl.marker": "#ffffff",  # .time_marker_selected
+    # node editor (space_node)
+    "node.back": "#1d1d1d",  # .back over the region colour
+    "node.grid": "#2a2a2a",  # .grid, lifted for the dot grid
+    "node.body": "#303030",  # node backdrop
+    "node.geometry": "#1d725e",  # .nodeclass_geometry: object nodes
+    "node.attribute": "#1d2546",  # .nodeclass_attribute: colliders
+    "node.filter": "#412b51",  # .nodeclass_filter: solvers
+    "node.output": "#3e232a",  # .nodeclass_output
     # type scale (Blender 4 ships Inter)
     "font.ui": "Inter, 'Segoe UI Variable Text', 'Segoe UI', sans-serif",
     "font.mono": "'JetBrains Mono', 'Cascadia Mono', Consolas, 'DejaVu Sans Mono', monospace",

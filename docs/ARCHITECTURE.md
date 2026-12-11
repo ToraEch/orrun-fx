@@ -87,3 +87,14 @@ Final frames are rendered outside the engine: export USD + VDB and render in Ble
 ## Language split
 
 Python for the graph, nodes, coupling and MCP server; Warp kernels for all heavy math; C++ only where a library requires it (OpenVDB, viewport).
+
+
+## Node graph (December 2026)
+
+Phase 1 keeps the scene (`orrunfx/scene/scene.py`) as the single source of truth. `orrunfx/core/graph.py`
+projects it as a node graph: object nodes feed their solver, colliders feed every solver, solvers feed the
+output, and coupling rules are wires between solvers. The node editor edits the scene only through commands
+(`set_coupling`, `remove_coupling`, `create_object`, `delete_object`, `set_node_layout`), so agents see the
+same graph with `describe_graph`. Node positions are view data: undoing them never invalidates a cooked
+simulation. A procedural graph (nodes that generate and modify geometry, with cook dependencies) builds on
+this in phase 2.

@@ -71,6 +71,8 @@ class Scene:
     coupling: list[dict[str, str]] = field(default_factory=list)
     # Timeline markers for shot notes: {"frame": int, "name": str, "note": str}, sorted by frame
     markers: list[dict[str, Any]] = field(default_factory=list)
+    # Node editor layout: node id -> [x, y]. View-only; it never changes the simulation.
+    node_layout: dict[str, list[float]] = field(default_factory=dict)
 
     # -- object access ----------------------------------------------------
     def object_names(self) -> list[str]:
@@ -118,6 +120,7 @@ class Scene:
             fluids=[FluidBlock(**fix(f)) for f in data.get("fluids", [])],
             coupling=list(data.get("coupling", [])),
             markers=[dict(m) for m in data.get("markers", [])],
+            node_layout={k: list(v) for k, v in data.get("node_layout", {}).items()},
         )
 
     def save(self, path: str | Path) -> None:

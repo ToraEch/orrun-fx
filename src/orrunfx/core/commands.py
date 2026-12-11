@@ -82,9 +82,9 @@ class Engine:
 
     def _restore(self, data: dict) -> bool:
         def sim_part(d):
-            return {k: v for k, v in d.items() if k != "markers"}
+            return {k: v for k, v in d.items() if k not in ("markers", "node_layout")}
 
-        changed = sim_part(data) != sim_part(self.scene.to_dict())
+        changed = sim_part(data) != sim_part(self.scene.to_dict())  # view-only edits keep the sim
         self.scene = Scene.from_dict(data)
         if changed:  # marker-only changes keep the cooked simulation
             self._invalidate()
@@ -236,6 +236,33 @@ class Engine:
     def list_markers(self) -> list[dict]:
         return [dict(m) for m in self.scene.markers]
 
+    def remove_coupling(self, source: str, target: str) -> list[dict]:
+        """Remove the coupling rule from source to target."""
+        if not any((r["source"], r["target"]) == (source, target) for r in self.scene.coupling):
+            raise CommandError(f"no coupling from {source} to {target}")
+        self._checkpoint(f"uncouple {source} → {target}")
+        self.scene.coupling = [r for r in self.scene.coupling if (r["source"], r["target"]) != (source, target)]
+        self._invalidate()
+        return list(self.scene.coupling)
+
+    def describe_graph(self) -> dict:
+        """The scene as a node graph: object, collider, solver and output nodes, and the wires between them."""
+        from .graph import scene_graph
+
+        return scene_graph(self.scene)
+
+    def set_node_layout(self, positions: dict) -> dict:
+        """Place nodes in the node editor: {node id: [x, y]}. Layout only; the simulation is kept."""
+        valid = {n["id"] for n in self.describe_graph()["nodes"]}
+        for k, v in positions.items():
+            if k not in valid:
+                raise CommandError(f"no node {k!r}; nodes are {sorted(valid)}")
+            if len(v) != 2 or not all(isinstance(c, (int, float)) for c in v):
+                raise CommandError("a position is [x, y]")
+        self._checkpoint("move nodes")
+        self.scene.node_layout.update({k: [float(v[0]), float(v[1])] for k, v in positions.items()})
+        return dict(self.scene.node_layout)
+
     def describe_scene(self) -> dict:
         d = self.scene.to_dict()
         d["built"] = self.sim is not None
@@ -325,5 +352,6 @@ COMMANDS = [
     "new_scene", "list_presets", "describe_presets", "set_settings", "set_tank", "create_object", "delete_object",
     "get_object", "set_param", "translate_object", "get_param", "set_coupling", "describe_scene", "save_scene",
     "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
+    "remove_coupling", "describe_graph", "set_node_layout",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
 ]  # fmt: skip
