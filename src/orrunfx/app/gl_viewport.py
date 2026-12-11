@@ -25,7 +25,7 @@ from PySide6.QtGui import QColor, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from .theme import TOKENS
-from .viewport import OrbitCamera, quat_to_matrix
+from .viewport import OrbitCamera, ViewportControls, quat_to_matrix
 
 # --------------------------------------------------------------------------- shaders
 _BG_VS = """#version 330 core
@@ -219,7 +219,7 @@ def gl_format() -> QSurfaceFormat:
     return f
 
 
-class GLViewport(QOpenGLWidget):
+class GLViewport(ViewportControls, QOpenGLWidget):
     """Drop-in replacement for Viewport, drawn with OpenGL."""
 
     def __init__(self, parent=None):
@@ -231,7 +231,7 @@ class GLViewport(QOpenGLWidget):
         self.snapshot = None
         self.scene = None
         self.selected: str | None = None
-        self.show_grid = True
+        self._init_controls()
         self.ready = False
         self.error: str | None = None
         self._drag = None
@@ -324,8 +324,10 @@ class GLViewport(QOpenGLWidget):
         GL.glDepthFunc(GL.GL_LESS)
 
         light = np.array([0.35, -0.5, 0.8])
-        self._draw_boxes(vp, eye, light)
-        self._draw_particles(view, proj, light)
+        if self.show_bodies:
+            self._draw_boxes(vp, eye, light)
+        if self.show_particles:
+            self._draw_particles(view, proj, light)
 
         GL.glEnable(GL.GL_BLEND)
         GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
@@ -342,8 +344,10 @@ class GLViewport(QOpenGLWidget):
             GL.glBindVertexArray(self.vao_empty)
             GL.glDrawArrays(GL.GL_TRIANGLE_STRIP, 0, 4)
             GL.glDepthMask(GL.GL_TRUE)
-        self._draw_tank(vp)
-        self._draw_selection(vp)
+        if self.show_tank:
+            self._draw_tank(vp)
+        if self.show_bodies:
+            self._draw_selection(vp)
         GL.glDisable(GL.GL_BLEND)
         GL.glBindVertexArray(0)
 
@@ -454,9 +458,8 @@ class GLViewport(QOpenGLWidget):
         self.update()
 
     def keyPressEvent(self, e):
-        if e.key() == Qt.Key_F and self.scene is not None and self.scene.tank is not None:
-            self.camera.frame(self.scene.tank.lo, self.scene.tank.hi)
-            self.update()
+        if e.key() == Qt.Key_F:
+            self.frame_all()
         else:
             super().keyPressEvent(e)
 

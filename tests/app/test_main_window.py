@@ -130,3 +130,86 @@ def test_screenshot(window, tmp_path):
     img = window.grab()
     assert img.width() > 1000
     assert img.save(str(tmp_path / "ui.png"))
+
+
+def test_workspaces_switch_panels(app, window):
+    assert not window.workspace_buttons["Cloth"].isEnabled()
+    window.set_workspace("Review")
+    assert not window.params_dock.isVisible() and not window.outliner_dock.isVisible()
+    window.set_workspace("FX")
+    assert window.params_dock.isVisible() and not window.log_dock.isVisible()
+    window.set_workspace("Layout")  # back to its saved layout
+    assert window.log_dock.isVisible() and window.outliner_dock.isVisible()
+    window.set_workspace("Cloth")  # not available yet: ignored
+    assert window.workspace == "Layout"
+
+
+def test_view_rails(window):
+    window.set_view("top")
+    assert window.viewport.camera.pitch > 1.4 and window.view_buttons["top"].isChecked()
+    window.set_view("front")
+    assert window.viewport.camera.pitch == 0.0
+    window.display_buttons["particles"].setChecked(False)
+    assert window.viewport.show_particles is False
+    window.set_display("particles", True)
+    assert window.viewport.show_particles and window.display_buttons["particles"].isChecked()
+
+
+def test_preset_strip_loads_presets(app, window):
+    assert window.preset_buttons["fluid_tank_gate"].isChecked()
+    window.preset_buttons["dam_break"].click()
+    wait(app, lambda: not window.busy and window.engine.sim is not None)
+    assert window.engine.scene.object_names() == ["water"]
+    assert window.scene_label.text() == "Dam break"
+
+
+def test_undo_redo_from_the_window(app, window):
+    assert not window.redo_btn.isEnabled()
+    window._edit("heavy", "density", None, 2200.0)
+    wait(app, lambda: not window.busy)
+    assert window.undo_btn.isEnabled() and "heavy.density" in window.undo_btn.toolTip()
+    window.undo()
+    wait(app, lambda: not window.busy)
+    assert window.engine.get_param("heavy", "density") == 3000.0
+    assert window.redo_btn.isEnabled() and "Undid" in window.notice_label.text()
+    window.redo()
+    wait(app, lambda: not window.busy)
+    assert window.engine.get_param("heavy", "density") == 2200.0
+
+
+def test_auto_cook_resimulates_to_the_playhead(app, window):
+    window.step(3)
+    wait(app, lambda: not window.busy)
+    assert window.slider.value() == 3
+    window._edit("light", "density", None, 300.0)
+    wait(app, lambda: not window.busy)
+    assert window.cooking is None and window.engine.sim.frame == 3
+    assert sorted(window.frames) == [0, 1, 2, 3]
+
+
+def test_auto_cook_off_only_rebuilds(app, window):
+    window.autocook_btn.setChecked(False)
+    window.step(2)
+    wait(app, lambda: not window.busy)
+    window._edit("light", "density", None, 350.0)
+    wait(app, lambda: not window.busy)
+    assert window.engine.sim.frame == 0
+
+
+def test_cook_can_be_cancelled(app, window):
+    window.cook_to(40)
+    assert window.cooking is not None and window.cancel_btn.isVisibleTo(window)
+    wait(app, lambda: len(window.frames) >= 2)
+    window.escape()
+    assert window.cooking is None and "cancelled" in window.notice_label.text()
+    wait(app, lambda: not window.busy)
+    assert window.engine.sim.frame < 40
+
+
+def test_palette_runs_window_actions(app, window):
+    window.open_palette()
+    titles = [e.title for e in window.palette_entries()]
+    assert "Select heavy" in titles and "Load preset: Dam break" in titles and "Top view" in titles
+    window.palette.input.setText("top view")
+    window.palette.run_current()
+    assert window.view_buttons["top"].isChecked()

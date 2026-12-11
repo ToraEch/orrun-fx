@@ -49,14 +49,25 @@ class SimWorker(QObject):
     def __init__(self, engine: Engine):
         super().__init__()
         self.engine = engine
+        # Steps sent with a cook id at or below this are abandoned between frames.
+        # Written from the UI thread; a plain int write is atomic in CPython.
+        self.cancelled_through = 0
+
+    def cancel_through(self, cook_id: int) -> None:
+        """Stop every cook with an id up to cook_id after its current frame (thread-safe)."""
+        self.cancelled_through = max(self.cancelled_through, cook_id)
 
     @Slot(str, dict)
     def run_command(self, name: str, args: dict) -> None:
         try:
             if name == "step":
                 # one snapshot per frame, so every frame is cached for scrubbing
+                cook = args.get("cook", 0)
                 result = None
                 for _ in range(args.get("frames", 1)):
+                    if cook and cook <= self.cancelled_through:
+                        result = {"cancelled": True, **self.engine.get_scene_stats()}
+                        break
                     t0 = time.perf_counter()
                     result = self.engine.step(1)
                     self.frameReady.emit(snapshot(self.engine, (time.perf_counter() - t0) * 1000.0))
