@@ -3,8 +3,10 @@ import pytest
 
 from orrunfx.audio.acoustics.geometry import AcousticScene
 
-pxr = pytest.importorskip("pxr")
-from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade  # noqa: E402
+try:  # on Windows, usd-core's DLLs clash with bpy's own USD once bpy is loaded in the same process
+    from pxr import Gf, Sdf, Usd, UsdGeom, UsdShade
+except ImportError as e:  # the plain test matrix (no bpy) runs these
+    pytest.skip(f"usd-core not importable here: {e}", allow_module_level=True)
 
 
 def stage(tmp_path, up="Z", mpu=1.0):
