@@ -210,16 +210,33 @@ def euler_matrix(deg) -> np.ndarray:
     return rz @ ry @ rx
 
 
-def place(uv: np.ndarray, position, rotation, wrap_radius: float = 0.0) -> np.ndarray:
+def place(uv: np.ndarray, position, rotation, wrap_radius: float = 0.0, cone_apex: float | None = None) -> np.ndarray:
     """Pattern (u, v) to world: local X = u, local Y = v, then rotate and translate.
 
     With ``wrap_radius`` > 0 the panel is rolled (without stretching) around
     a cylinder whose axis is parallel to local Y and lies ``wrap_radius``
     behind the panel (local -Z), so front and back panels can be curved
     around a body before sewing.
+
+    With ``cone_apex`` as well, the panel is rolled onto a cone instead: the
+    apex sits on the panel's centre line (u = 0) at v = ``cone_apex``, and
+    ``wrap_radius`` is the cone's radius at v = 0. A flared skirt or a cape is
+    cut as a sector of a circle, and a cone is what such a sector rolls into,
+    so the panel starts in its natural shape without stretching.
     """
     u, v = uv[:, 0], uv[:, 1]
-    if wrap_radius > 0:
+    if wrap_radius > 0 and cone_apex is not None:
+        if cone_apex <= 0:
+            raise ValueError("cone_apex must lie above the panel's v = 0 line")
+        k = wrap_radius / cone_apex  # sine of the cone's half angle
+        if k >= 1.0:
+            raise ValueError("wrap_radius must be smaller than cone_apex (a cone opens less than flat)")
+        rho = np.hypot(u, cone_apex - v)
+        phi = np.arctan2(u, cone_apex - v)
+        psi, r = phi / k, k * rho
+        along = cone_apex - rho * math.sqrt(1.0 - k * k)
+        local = np.stack([r * np.sin(psi), along, r * np.cos(psi) - wrap_radius], 1)
+    elif wrap_radius > 0:
         a = u / wrap_radius
         local = np.stack([wrap_radius * np.sin(a), v, wrap_radius * (np.cos(a) - 1.0)], 1)
     else:
@@ -227,11 +244,24 @@ def place(uv: np.ndarray, position, rotation, wrap_radius: float = 0.0) -> np.nd
     return local @ euler_matrix(rotation).T + np.asarray(position, float)
 
 
+def euler_from_matrix(m) -> tuple[float, float, float]:
+    """XYZ Euler angles in degrees for a rotation matrix (the inverse of ``euler_matrix``)."""
+    m = np.asarray(m, float)
+    ay = math.asin(max(-1.0, min(1.0, -m[2, 0])))
+    if abs(m[2, 0]) < 1.0 - 1e-9:
+        ax = math.atan2(m[2, 1], m[2, 2])
+        az = math.atan2(m[1, 0], m[0, 0])
+    else:  # gimbal lock: put all of the remaining turn on X
+        ax = math.atan2(-m[1, 2], m[1, 1])
+        az = 0.0
+    return (math.degrees(ax), math.degrees(ay), math.degrees(az))
+
+
 # -- garments ---------------------------------------------------------------------------
 def build_garment(panels, seams, h: float) -> GarmentMesh:
     """Mesh and place every panel and pair the seam vertices.
 
-    ``panels``: objects with name, outline, position, rotation, wrap_radius.
+    ``panels``: objects with name, outline, position, rotation, wrap_radius (and optionally cone_apex).
     ``seams``: objects with a, a_edge, b, b_edge, reverse.
     """
     names = [p.name for p in panels]
@@ -267,7 +297,7 @@ def build_garment(panels, seams, h: float) -> GarmentMesh:
     for i, p in enumerate(panels):
         m = mesh_panel(p.outline, h, counts[i])
         rest.append(m.uv)
-        pos.append(place(m.uv, p.position, p.rotation, p.wrap_radius))
+        pos.append(place(m.uv, p.position, p.rotation, p.wrap_radius, getattr(p, "cone_apex", None)))
         tris.append(m.triangles + off)
         tri_panel.append(np.full(len(m.triangles), i, np.int32))
         vpanel.append(np.full(len(m.uv), i, np.int32))

@@ -241,6 +241,7 @@ class ZozoClothSolver:
             n_total += len(v)
 
         sew_time = 0.0
+        self._shrinking: dict[str, tuple[float, float]] = {}
         for g in scene.garments:
             if g.solver == self.name:
                 n_total += self._add_garment(app, zs, g, n_total)
@@ -251,17 +252,26 @@ class ZozoClothSolver:
 
         for a in scene.attachments:
             if a.object in self.objects and self.objects[a.object]["kind"] in ("garment", "strap"):
-                self._attach(zs, a)
+                self._attach(zs, a, sew_time)
 
         self.sew_time = sew_time
+        if self._shrinking and sew_time <= 0:
+            for name, (kx, ky) in self._shrinking.items():
+                self._zobj[name].param.set("shrink-x", kx).set("shrink-y", ky)
         if sew_time > 0:
             # frictionless sewing: friction against the body would lock the panels apart (friction-mode
             # "min" takes the smaller coefficient, so zero on the colliders and garments is enough)
             zs.set_param_anim_times([0.0, sew_time, sew_time + 0.05])
             for name, o in self.objects.items():
+                if o["kind"] == "collider" and len(self._key_times(self.colliders[name])) < 2:
+                    continue  # a still collider is a static mesh with fixed parameters; the garment's zero friction is enough
                 if o["kind"] in ("collider", "garment"):
                     mu = COLLIDER_FRICTION if o["kind"] == "collider" else o["friction"]
                     self._zobj[name].set_param_anim("friction", [0.0, 0.0, mu])
+            for name, ks in self._shrinking.items():
+                # shrink while sewing, in step with the seams, so a belt cinches before gravity comes on
+                for key, k in zip(("shrink-x", "shrink-y"), ks, strict=True):
+                    self._zobj[name].set_param_anim(key, [1.0, k, k])
         fixed = zs.build()
         ses = app.session.create(fixed)
         g = list(scene.settings.gravity)
@@ -283,22 +293,40 @@ class ZozoClothSolver:
         self._frame = 0
         raw = np.asarray(fixed.vertex(True), np.float64)
         self._locate(raw)
-        self._x = raw[self._perm]
+        self._x = self._full(raw)
+
+    def _full(self, raw: np.ndarray) -> np.ndarray:
+        """Our vertex order from ZOZO's output plus the still colliders, which ZOZO keeps out of it."""
+        return np.concatenate([raw, self._static])[self._perm]
 
     def _locate(self, raw: np.ndarray) -> None:
-        """Map ZOZO's output vertex order to ours: it may reorder objects and the vertices inside them."""
+        """Map ZOZO's output vertex order to ours: it may reorder objects and the vertices inside them.
+
+        A collider that never moves is built as a static mesh and is not in the output at all;
+        its vertices are appended after the output, at their fixed positions.
+        """
         from scipy.spatial import cKDTree
 
-        mine = np.concatenate([np.asarray(self._zobj[name].vertex(True), float) for name, _ in self.order])
-        if len(mine) != len(raw):
-            raise RuntimeError(f"ZOZO holds {len(raw)} vertices, {len(mine)} were added")
+        parts, static = [], []
+        for name, _ in self.order:
+            x = np.asarray(self._zobj[name].vertex(True), float)
+            parts.append(x)
+            is_static = self.objects[name]["kind"] == "collider" and len(self._key_times(self.colliders[name])) < 2
+            static.append(np.full(len(x), is_static))
+        mine = np.concatenate(parts)
+        static = np.concatenate(static)
+        self._static = mine[static]
+        if int((~static).sum()) != len(raw):
+            raise RuntimeError(f"ZOZO holds {len(raw)} vertices, {int((~static).sum())} were added")
+        perm = np.empty(len(mine), np.int64)
+        perm[static] = len(raw) + np.arange(int(static.sum()))
+        dyn = np.nonzero(~static)[0]
         tree = cKDTree(raw)
         k = min(8, len(raw))
-        _, cand = tree.query(mine, k=k)
-        cand = cand.reshape(len(mine), k)
+        _, cand = tree.query(mine[dyn], k=k)
+        cand = cand.reshape(len(dyn), k)
         used = np.zeros(len(raw), bool)
-        perm = np.empty(len(mine), np.int64)
-        for i, row in enumerate(cand):
+        for i, row in zip(dyn, cand, strict=True):
             free = [c for c in row if not used[c] and np.allclose(raw[c], mine[i], atol=1e-6)]
             if not free:
                 raise RuntimeError(f"vertex {i} not found in ZOZO's output")
@@ -335,12 +363,24 @@ class ZozoClothSolver:
         n = max(int(math.ceil((t1 - t0) * KEY_RATE)), 1)
         return np.linspace(t0, t1, n + 1)
 
-    def _script(self, pin, box: AnimatedBox, local: np.ndarray) -> None:
-        """Script pinned vertices (given in the box's local frame) to ride along with an animated box."""
+    def _script(self, pin, box: AnimatedBox, local: np.ndarray, end: np.ndarray | None = None, over: float = 0.0,
+                shift: np.ndarray | None = None) -> None:  # fmt: skip
+        """Script pinned vertices (given in the box's local frame) to ride along with an animated box.
+
+        With ``end``, the local positions move from ``local`` to ``end`` over the first ``over`` seconds.
+        ``shift`` (object centre minus the pinned point's start) turns a one-point target into the
+        displacement ZOZO expects for a single pinned point.
+        """
         times = self._key_times(box)
+        if end is not None:
+            times = np.union1d(times, np.linspace(0.0, over, max(2, int(math.ceil(over * KEY_RATE))) + 1))
         for ta, tb in zip(times[:-1], times[1:], strict=True):
             m = self._pose_matrix(box, tb)
-            pin.move_to(local @ m[:3, :3].T + m[:3, 3], float(ta), float(tb))
+            here = local if end is None else local + (end - local) * min(tb / over, 1.0)
+            target = here @ m[:3, :3].T + m[:3, 3]
+            if len(target) == 1 and shift is not None:
+                target = target + shift  # ZOZO reads a one-point target as a move of the object's centre
+            pin.move_to(target, float(ta), float(tb))
 
     def _sheet_params(self, o, m: mats.SheetMaterial, h: float) -> None:
         o.param.set("density", m.areal_density)
@@ -360,7 +400,15 @@ class ZozoClothSolver:
         for i, p in enumerate(g.panels):
             lo, hi = offs[i], offs[i + 1]
             flat[lo:hi] = place(gm.rest[lo:hi], p.position, p.rotation, 0.0)
-        app.asset.add.tri(g.name, gm.positions, gm.triangles)
+        shrink = np.array([g.shrink_weft, g.shrink_warp], float)
+        if not np.all((shrink >= 0.3) & (shrink <= 1.5)):
+            raise ValueError(f"garment {g.name!r}: shrink {shrink.tolist()} is outside 0.3 to 1.5")
+        shrinks = bool(np.any(shrink != 1.0))
+        if shrinks:
+            # ZOZO reads shrink in the UV frame, so the panel's pattern coordinates go along as UVs
+            app.asset.add.tri(g.name, np.hstack([gm.positions, gm.rest]), gm.triangles)
+        else:
+            app.asset.add.tri(g.name, gm.positions, gm.triangles)
         if len(gm.seam_pairs):
             n = len(gm.seam_pairs)
             ind = np.column_stack([gm.seam_pairs[:, 0], gm.seam_pairs[:, 1], gm.seam_pairs[:, 1], gm.seam_pairs[:, 1]])
@@ -370,6 +418,13 @@ class ZozoClothSolver:
         # one material per garment for now: the first panel's (per-panel materials need spatial params)
         self._sheet_params(o, mats.sheet(g.panels[0].material), g.resolution)
         o.set_bend_rest_vert(flat)  # panels rest flat, as cut
+        if shrinks:
+            o.param.set("shrink-x", 1.0).set("shrink-y", 1.0)
+            self._shrinking[g.name] = (float(shrink[0]), float(shrink[1]))
+            # stretch is measured against the shrunk rest shape the garment ends up with
+            flat = np.concatenate([
+                place(gm.rest[offs[i]:offs[i + 1]] * shrink, p.position, p.rotation, 0.0) for i, p in enumerate(g.panels)
+            ])  # fmt: skip
         if len(gm.seam_pairs):
             o.stitch(f"{g.name}__seams")
         edges = {g.panels[i].name: gm.panel_edges[i] for i in range(len(g.panels))}
@@ -416,7 +471,7 @@ class ZozoClothSolver:
 
         return ClothSolver.select(self, obj, where, length)
 
-    def _attach(self, zs, a: Attachment) -> None:
+    def _attach(self, zs, a: Attachment, sew_time: float = 0.0) -> None:
         o = self.objects[a.object]
         ids = self.select(a.object, a.where, a.length)
         local_ids = [i - o["start"] for i in ids]
@@ -434,7 +489,17 @@ class ZozoClothSolver:
             pin = zo.pin(local_ids)
             if a.stiffness is not None:
                 pin.pull(float(a.stiffness))
-            self._script(pin, box, local)
+            shift = np.asarray(zo.position, float) - x[0] if len(local_ids) == 1 else None
+            if a.gather != 1.0:
+                if not 0.3 <= a.gather <= 1.0:
+                    raise ValueError(f"attachment gather {a.gather} is outside 0.3 to 1.0")
+                if sew_time <= 0:
+                    raise ValueError("a gathered attachment needs a garment with a sewing time to gather in")
+                end = local * np.array([a.gather, a.gather, 1.0])
+                self._script(pin, box, local, end, sew_time, shift)
+                local = end
+            else:
+                self._script(pin, box, local, shift=shift)
             self.attachment_records.append(("collider", ids, (a.target, local), a.object, local_ids))
         elif a.target in self.objects and self.objects[a.target]["kind"] == "hardware":
             fe = _frontend()
@@ -464,7 +529,7 @@ class ZozoClothSolver:
             got = self.session.get.vertex(target)
             if got is None:
                 raise RuntimeError(f"ZOZO wrote no frame {target}: " + " | ".join(self.session.get.log.stderr()[-5:]))
-            self._x = np.asarray(got[0], np.float64)[self._perm]
+            self._x = self._full(np.asarray(got[0], np.float64))
             self._frame = target
 
     def close(self) -> None:
