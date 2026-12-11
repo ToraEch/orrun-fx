@@ -21,6 +21,7 @@ def _guard(fn):
         from ..core.commands import CommandError
         from .acoustics.geometry import SceneError
         from .acoustics.steam import SteamAudioError
+        from .assembly.project import AssemblyError
         from .foley.dataset import DatasetError
         from .foley.render import RenderError
         from .foley.spotting import SpottingError
@@ -32,7 +33,7 @@ def _guard(fn):
         try:
             return fn(self, *a, **kw)
         except (SceneError, SteamAudioError, SpottingError, RenderError, DatasetError, ConvertError, FxError,
-                LineError, TTSError, KeyError, FileNotFoundError) as e:
+                LineError, TTSError, AssemblyError, ValueError, KeyError, FileNotFoundError) as e:
             raise CommandError(str(e).strip("'\"")) from None
 
     return wrapper
@@ -294,6 +295,100 @@ class AudioCommands:
 
         return {"script": str(Path(a2f_import.__file__).resolve()), "names": list(a2f_import.ARKIT)}
 
+    # -- film sound assembly ------------------------------------------------------------------------------------------
+    @_guard
+    def assembly_elements(self, assembly: str) -> dict:
+        """Gather an assembly's elements (dialogue lines, foley cues, sim sounds, music cues) with their bus, start,
+        gain and what a change can match; renders lines/events inputs that are out of date."""
+        from .assembly.changes import apply_edit
+        from .assembly.project import Assembly, gather
+
+        a = Assembly.load(assembly)
+        els = gather(a)
+        for ed in a.edits:
+            apply_edit(a, els, ed)
+        return {"count": len(els), "edits": len(a.edits), "elements": [
+            {k: v for k, v in e.as_dict().items() if k in ("id", "name", "bus", "start", "gain_db", "mute", "track")}
+            for e in els]}
+
+    @_guard
+    def assembly_render(self, assembly: str, out_dir: str | None = None) -> dict:
+        """Mix the assembly: room reverb, music ducked under dialogue, dialogue at its loudness target, a true-peak
+        limit. Writes D/M/E stems, the mix, report.json and <name>.otio for DaVinci Resolve (File > Import >
+        Timeline)."""
+        from .assembly.mix import render, write
+        from .assembly.project import Assembly
+
+        a = Assembly.load(assembly)
+        out = Path(out_dir) if out_dir else a.path.parent / f"{a.path.stem}_mix"
+        res = write(render(a), a, out)
+        res["out_dir"] = str(out)
+        return res
+
+    @_guard
+    def assembly_change(self, assembly: str, change: str, render: bool = True, out_dir: str | None = None) -> dict:
+        """A mix change in plain language ("make the crash louder", "duck the music more", "less reverb on the
+        dialogue", "mute the footsteps at 41 s"). Saved as an edit in the assembly file, then re-rendered."""
+        from .assembly.changes import apply_edit, parse
+        from .assembly.project import Assembly, gather
+
+        a = Assembly.load(assembly)
+        els = gather(a)
+        for ed in a.edits:
+            apply_edit(a, els, ed)
+        ed = parse(change, els)
+        done = apply_edit(a, els, ed)
+        a = Assembly.load(assembly)
+        a.edits.append(ed)
+        a.save()
+        out = {"edit": ed, "applied": done}
+        if render:
+            out["render"] = self.assembly_render(assembly, out_dir)
+        return out
+
+    @_guard
+    def assembly_edit(self, assembly: str, target: dict, set: dict | None = None, add: dict | None = None,
+                      render: bool = False, out_dir: str | None = None) -> dict:
+        """A structured mix edit. target: {"ids": [...]} | {"bus": "D"|"M"|"E"} | {"match": ["crash"]} |
+        {"near": seconds} (combinable) | {"all": true} | {"mix": "duck.depth_db"|"dialogue_lufs"|"integrated_lufs"|
+        "true_peak_db"}. set/add: {"gain_db": 3}, {"mute": true}, {"wet": 0.1}, {"fade_in": 2}; for mix targets
+        {"value": x}."""
+        from .assembly.changes import apply_edit
+        from .assembly.project import Assembly, gather
+
+        if not (set or add):
+            raise ValueError("give set or add")
+        ed = {"text": "", "target": dict(target)}
+        if set:
+            ed["set"] = dict(set)
+        if add:
+            ed["add"] = dict(add)
+        a = Assembly.load(assembly)
+        els = gather(a)
+        for prev in a.edits:
+            apply_edit(a, els, prev)
+        done = apply_edit(a, els, ed)
+        a = Assembly.load(assembly)
+        a.edits.append(ed)
+        a.save()
+        out = {"edit": ed, "applied": done}
+        if render:
+            out["render"] = self.assembly_render(assembly, out_dir)
+        return out
+
+    @_guard
+    def assembly_undo(self, assembly: str, count: int = 1) -> dict:
+        """Drop the last ``count`` mix edits from the assembly file (re-render to hear it)."""
+        from .assembly.project import Assembly
+
+        a = Assembly.load(assembly)
+        if count < 1:
+            raise ValueError("count must be at least 1")
+        dropped = a.edits[-count:]
+        a.edits = a.edits[:-count]
+        a.save()
+        return {"dropped": dropped, "left": len(a.edits)}
+
 
 ACOUSTICS_COMMANDS = (
     "acoustics_status", "acoustics_fetch_steam_audio", "acoustics_load", "acoustics_export_blend", "acoustics_box",
@@ -302,3 +397,4 @@ ACOUSTICS_COMMANDS = (
 )  # fmt: skip
 FOLEY_COMMANDS = ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan")
 VOICE_COMMANDS = ("voice_fx", "voice_profiles", "voice_lines", "voice_design_reference", "voice_a2f_importer")
+ASSEMBLY_COMMANDS = ("assembly_elements", "assembly_render", "assembly_change", "assembly_edit", "assembly_undo")

@@ -124,3 +124,25 @@ a2f_import.apply(bpy.data.objects["Head"], a2f_import.load("line_042_a2f.json"),
 ```
 
 Licences: MeanVC, Qwen3-TTS: Apache 2.0. Praat/parselmouth, pedalboard: GPL-3. WORLD: modified BSD. Audio2Face-3D: MIT SDK, NVIDIA Open Model licence (commercial use allowed).
+
+# Film sound assembly: a first mix for DaVinci Resolve
+
+Not a DAW: it puts every sound of a scene on its frame, mixes a first pass by rule, and hands Resolve (free) the dialogue, music and effects stems on one timeline. Changes in plain language are saved in the assembly file, so a re-run always gives the same mix.
+
+```
+orrunfx-audio assembly-render sc12.json                       # -> sc12_mix/: stems, mix, report.json, sc12.otio
+orrunfx-audio assembly-change sc12.json "make the crash louder"   # saved as an edit, then re-rendered
+orrunfx-audio assembly-change sc12.json "duck the music more"
+orrunfx-audio assembly-undo sc12.json
+orrunfx-audio assembly-elements sc12.json                     # everything it gathered, with ids and times
+```
+
+MCP group `assembly`: `assembly_elements`, `assembly_render`, `assembly_change`, `assembly_edit` (structured), `assembly_undo`.
+
+**The assembly file** lists inputs, each on a bus (D dialogue, M music, E effects): `otio` (a timeline from foley or the voice kit, or any OTIO with audio clips), `lines` + `voices` (a line sheet: the voice kit runs it), `events` (sim sound events: foley runs them), `file` (a WAV at `start`, for example a physical sound engine stem), `music` (a WAV, or a CSV cue sheet: `file,start,name,fade_in,fade_out,gain_db`). Rendered inputs are cached in `<name>_work/` and redone only when their files change. `rooms` gives a bus a baked IR from `acoustics_bake` and a wet amount; an input can carry its own `room`.
+
+**The first mix**, in order: each element at its gain and fades; room sends convolved once per IR (normalised to unit energy, so reverb is about as loud as the dry sound); each bus gained to its loudness target (dialogue -27 LUFS, music bed -30, effects -28; `null` keeps a bus as it comes), one gain per bus so its own dynamics stay; music ducked under the dialogue (-10 dB, 80 ms look-ahead attack, 0.6 s release, 0.25 s hold over gaps between words); an optional whole-mix target (`integrated_lufs`, for example -24 for streaming); then one linked look-ahead limiter at -2 dBTP measured on 4x oversampled peaks, applied to every stem so D + M + E sums exactly to the mix. `report.json` has every bus's loudness, the true peak, how long the music was ducked, and warnings where music comes within 3 dB of the dialogue (or effects go over it) in any 3 s stretch.
+
+**Plain-language changes**: louder / quieter (3 dB, "a bit" 2, "a lot" 6, or "N dB"), mute / unmute, more or less reverb, fade in / out over N seconds, duck the music more or less, the whole mix up or down. Targets: dialogue / music / effects, a character, or any word in a sound's name, track or prompt ("crash" also finds impacts and smashes), narrowed by a time ("the sound at 0:14"). If nothing matches it says so with close names and saves nothing. An agent can send exact edits with `assembly_edit` (`{"ids": [...]}`, `{"bus": "E"}`, `{"match": ["glass"], "near": 41}`, `{"mix": "duck.depth_db"}`).
+
+**Into Resolve**: File > Import > Timeline > `<name>.otio`. The three stem tracks play the first mix; below them, disabled tracks hold every element on its own for hand changes, and every element is a marker. Ardour (free) or any other DAW can take the three stems directly: they all start at 0.

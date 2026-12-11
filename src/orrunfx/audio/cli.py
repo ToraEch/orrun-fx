@@ -16,6 +16,10 @@
     orrunfx-audio voice-lines lines.csv voices/ out/ [--fps 24]
     orrunfx-audio voice-design "a line of text" "a description of the voice" ref.wav
     orrunfx-audio voice-a2f
+    orrunfx-audio assembly-render sc12.json [--out sc12_mix/]
+    orrunfx-audio assembly-change sc12.json "make the crash louder"
+    orrunfx-audio assembly-elements sc12.json
+    orrunfx-audio assembly-undo sc12.json [--count 1]
 """
 
 from __future__ import annotations
@@ -99,6 +103,19 @@ def main(argv: list[str] | None = None) -> int:
     vd.add_argument("out")
     vd.add_argument("--language", default="English")
     sub.add_parser("voice-a2f", help="where the Blender Audio2Face importer is")
+    ar = sub.add_parser("assembly-render", help="first mix: D/M/E stems, mix and a Resolve timeline")
+    ar.add_argument("assembly")
+    ar.add_argument("--out")
+    ac = sub.add_parser("assembly-change", help="a mix change in plain language, then re-render")
+    ac.add_argument("assembly")
+    ac.add_argument("change")
+    ac.add_argument("--no-render", action="store_true")
+    ac.add_argument("--out")
+    ae = sub.add_parser("assembly-elements", help="list what the assembly gathers")
+    ae.add_argument("assembly")
+    au = sub.add_parser("assembly-undo", help="drop the last mix change(s)")
+    au.add_argument("assembly")
+    au.add_argument("--count", type=int, default=1)
     a = p.parse_args(argv)
 
     from .acoustics.geometry import SceneError
@@ -124,7 +141,7 @@ def _run(a):
         return pipeline.export_blend(a.blend, a.out, a.frame)
     if a.cmd == "materials":
         return materials.library()
-    if a.cmd.startswith(("foley", "voice")):
+    if a.cmd.startswith(("foley", "voice", "assembly")):
         from ..core.commands import CommandError, Engine
 
         e = Engine()
@@ -145,6 +162,14 @@ def _run(a):
                 return e.voice_design_reference(a.text, a.instruct, a.out, a.language)
             if a.cmd == "voice-a2f":
                 return e.voice_a2f_importer()
+            if a.cmd == "assembly-render":
+                return e.assembly_render(a.assembly, a.out)
+            if a.cmd == "assembly-change":
+                return e.assembly_change(a.assembly, a.change, not a.no_render, a.out)
+            if a.cmd == "assembly-elements":
+                return e.assembly_elements(a.assembly)
+            if a.cmd == "assembly-undo":
+                return e.assembly_undo(a.assembly, a.count)
             return e.foley_train_plan(a.data_dir, a.save_dir, a.steps, a.rank)
         except CommandError as err:
             raise ValueError(str(err)) from None

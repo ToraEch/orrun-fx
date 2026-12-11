@@ -64,7 +64,7 @@ def write_otio(path: str | Path, placed: list[dict], sample_rate: int, fps: floa
             write_wav(wav, x.astype(np.float32), sample_rate)
             lane = next((ln for ln in lanes if ln[1] <= f0), None)
             if lane is None:
-                label = f"foley {track}" + (f" {len(lanes) + 1}" if lanes else "")
+                label = f"{name} {track}" + (f" {len(lanes) + 1}" if lanes else "")
                 lane = [otio.schema.Track(name=label, kind=otio.schema.TrackKind.Audio), 0]
                 lanes.append(lane)
             if f0 > lane[1]:
