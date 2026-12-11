@@ -33,6 +33,9 @@ class Settings:
     gravity: Vec3 = (0.0, 0.0, -9.81)  # Z up, metres
     seed: int = 0
     device: str | None = None  # None = best available ("cuda:0" on RTX, else "cpu")
+    # cloth solver: "zozo" (ZOZO contact solver, the hero backend), "vbd" (Newton VBD, fast, two-way with
+    # rigid bodies) or "auto" (ZOZO when it is installed and the scene suits it, else VBD)
+    cloth_backend: str = "auto"
 
 
 @dataclass

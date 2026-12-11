@@ -38,3 +38,39 @@ jobs:
         with:
           name: coverage
           path: coverage.xml
+
+  zozo:
+    # The ZOZO contact solver is a core cloth backend: build its CPU backend from a pinned commit and run
+    # the ZOZO tests (stiff leather against the elastica, a buckle on a strap, the cloth gate).
+    name: ZOZO cloth backend (CPU)
+    runs-on: ubuntu-latest
+    env:
+      ZOZO_COMMIT: 950c2ff28af056ed07ce277ff2f9f6e071d9de15
+      ORRUNFX_ZOZO_ROOT: ${{ github.workspace }}/zozo
+      CARGO_TARGET_DIR: ${{ github.workspace }}/zozo/target/cpu
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Fetch ZOZO
+        run: |
+          git init -q zozo
+          git -C zozo fetch -q --depth 1 https://github.com/st-tech/ppf-contact-solver.git "$ZOZO_COMMIT"
+          git -C zozo checkout -q FETCH_HEAD
+      - name: Cache ZOZO build
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            zozo/target
+          key: zozo-cpu-${{ env.ZOZO_COMMIT }}
+      - name: Build ZOZO (CPU backend)
+        run: cd zozo && cargo build --release --features cpu
+      - name: Install
+        run: python -m pip install -e ".[dev,zozo]"
+      - name: ZOZO tests
+        run: python -m pytest -q -m zozo tests/solvers/test_cloth_zozo.py
