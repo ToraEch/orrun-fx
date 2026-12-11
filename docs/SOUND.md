@@ -92,10 +92,48 @@ damping law, and its pitch rises slightly as it nears the surface. All bubbles a
 GPU, one thread per bubble, into a `water` stem, scaled by the water-to-air transfer
 (`SoundSettings.water_to_air`, 0.03). `bubbles.json` lists every bubble for foley.
 
+## Sheet metal (phase 4)
+
+Thin metal is meshed as a surface, not a solid. `shell.py` solves its modes with flat shell
+triangles (Discrete Kirchhoff bending plus constant-strain stretching, six unknowns per vertex), so a
+4 mm hull plate metres across costs a few thousand unknowns. Checked against theory: simply
+supported, clamped and free plates within 1 % of the exact and Leissa values, a thin ring within
+1 %, and the solid solver on a 6 mm plate within 1.5 %.
+
+- **Supports.** `edges="clamped"` (welded in a frame), `"pinned"` or `"free"`; extra pinned or
+  clamped vertices model stiffeners. Curved panels (`radius`) ring higher, as they should.
+- **Many modes.** A big thin panel has thousands of audible modes. With `spread=True` the lowest
+  half of the mode budget is exact and the rest are sampled in bands up to the mesh's limit, each
+  standing for its neighbours with the energy they would carry.
+- **Radiation.** The surface is cut into patches that pump air; patches moving in opposite
+  directions less than a wavelength apart cancel, so panels radiate poorly below coincidence. A
+  loose sheet also radiates from its back and is quieter still at low pitch.
+- **Blows.** A sheet gives way under a striker and stops it in about `mass / (8 sqrt(D rho t))`
+  seconds: heavy things thump, light things ping, and the panel never takes in more energy than the
+  striker had.
+
+`crumple.py` makes the sound of metal being crushed from any mesh animation. Each interior edge is
+a plastic hinge (moment `yield stress * t^2 / 4` per metre). The work done folding it past its
+elastic range is split into snaps whose energies follow a power law, as measured for crumpling
+sheets. Each snap rings the sheet's modes with exactly its energy and is also heard directly as a
+click, a copy of the push itself (the radiation of a point-driven plate), whose length is the time
+a bending wave takes to cross the patch that snapped. The sheet rings less the further it folds.
+
+`metal.py` is the front door: `Panel`, `Strike`, `strike_panel`, `crumple_sheet`, and the metal
+listening gate (`python -m orrunfx.audio.modal.metal --out DIR`). Agents use `panel_modes`,
+`strike_panel` and `crumple_sound`.
+
+Limits and guesses, to settle in the tuning phase:
+
+- The share of folding work that becomes sound (1 %) and the snap energy spread are guesses.
+- Crumple modes are those of the flat sheet; a crushed sheet's real modes shift as it folds.
+- Hull panels are not yet struck by scene objects: a panel is rendered on its own from a list of
+  strikes. Wiring panels and crumple into scenes comes with the sound nodes and the Blender bridge.
+- A panel in a wall is treated as radiating into open air, about 3 dB quieter than a true baffle.
+
 ## Next phases
 
-4. Metal shells and polish
-(nodes, OTIO handoff to DaVinci Resolve free, Steam Audio reverb). 5. Tuning by ear.
+4 (rest). Sound nodes, OTIO handoff to DaVinci Resolve free, Steam Audio reverb. 5. Tuning by ear.
 6. Blender bridge add-on.
 
 ## Tuning against real recordings
