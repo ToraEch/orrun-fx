@@ -213,3 +213,54 @@ def test_palette_runs_window_actions(app, window):
     window.palette.input.setText("top view")
     window.palette.run_current()
     assert window.view_buttons["top"].isChecked()
+
+
+def test_playback_through_cache_and_loop(app, window):
+    window.step(4)
+    wait(app, lambda: not window.busy and window.last_cooked >= 4)
+    window.set_play_range(1, 3)
+    assert (window.in_spin.value(), window.out_spin.value()) == (1, 3)
+    window.slider.setValue(0)
+    window.toggle_play()  # starts at the range start, plays cached frames, loops
+    seen = set()
+    wait(app, lambda: seen.add(window.slider.value()) or seen >= {1, 2, 3})
+    window.stop()
+    assert window.last_cooked == 4  # nothing extra was cooked
+    assert 0 not in seen and 4 not in seen
+
+
+def test_play_without_loop_stops_at_end(app, window):
+    window.loop_btn.setChecked(False)
+    window.set_play_range(0, 2)
+    window.toggle_play()
+    wait(app, lambda: not window.play_timer.isActive())
+    assert window.slider.value() == 2
+
+
+def test_typing_past_the_end_extends_the_timeline(window):
+    window.set_play_range(0, 300)
+    assert window.slider.maximum() == 300 and window.end_frame == 300
+
+
+def test_prev_frame_and_realtime(app, window):
+    window.step(2)
+    wait(app, lambda: not window.busy and window.last_cooked >= 2)
+    window.prev_frame()
+    assert window.slider.value() == 1
+    window.realtime_btn.setChecked(True)
+    assert window.play_timer.interval() == round(1000 / 24)
+
+
+def test_markers_from_the_window(app, window):
+    window.slider.setValue(0)
+    window.add_marker("start")
+    wait(app, lambda: not window.busy)
+    assert window.slider.markers and window.slider.markers[0]["name"] == "start"
+    assert any(e.title.startswith("Go to marker start") for e in window.palette_entries())
+    window.undo()
+    wait(app, lambda: not window.busy)
+    assert window.slider.markers == [] and window.engine.sim is not None
+
+
+def test_cache_lanes_follow_the_solvers(window):
+    assert [name for name, _ in window.slider.lanes] == ["rigid", "fluid"]

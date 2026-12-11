@@ -9,8 +9,8 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QEvent, QRectF, Qt, QThread, QTimer, Signal
-from PySide6.QtGui import QAction, QColor, QCursor, QKeySequence, QPainter
+from PySide6.QtCore import QEvent, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import QAction, QColor, QCursor, QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup,
     QDockWidget,
@@ -22,8 +22,9 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
+    QInputDialog,
     QProgressBar,
-    QSlider,
+    QSpinBox,
     QToolButton,
     QTreeWidget,
     QTreeWidgetItem,
@@ -35,6 +36,7 @@ from ..core import params as P
 from ..core.commands import PRESETS, Engine
 from .palette import CommandPalette, Entry
 from .theme import TOKENS, stylesheet
+from .timeline import TimelineWidget
 from .viewport import Viewport
 
 
@@ -105,31 +107,6 @@ def badge(text: str, colour: str) -> QLabel:
     c = QColor(colour)
     b.setStyleSheet(f"background: rgba({c.red()},{c.green()},{c.blue()},40); color: {colour};")
     return b
-
-
-class CacheSlider(QSlider):
-    """Timeline slider that paints the cached frame range under the handle."""
-
-    def __init__(self):
-        super().__init__(Qt.Horizontal)
-        self.cached_to = 0
-        self.setStyleSheet(
-            f"QSlider::groove:horizontal {{ height: 6px; background: {TOKENS['bg.input']}; border-radius: 3px; }}"
-            f"QSlider::handle:horizontal {{ width: 3px; margin: -7px 0; background: {TOKENS['accent']}; border-radius: 1px; }}"
-        )
-
-    def paintEvent(self, e):
-        if self.maximum() > 0 and self.cached_to > 0:
-            p = QPainter(self)
-            frac = min(1.0, self.cached_to / self.maximum())
-            r = QRectF(0, self.height() / 2 - 3, (self.width() - 3) * frac + 1.5, 6)
-            c = QColor(TOKENS["state.cached"])
-            c.setAlpha(110)
-            p.setPen(Qt.NoPen)
-            p.setBrush(c)
-            p.drawRoundedRect(r, 3, 3)
-            p.end()
-        super().paintEvent(e)
 
 
 class MainWindow(QMainWindow):
@@ -387,40 +364,70 @@ class MainWindow(QMainWindow):
     def _build_timeline(self):
         self.timeline = QFrame()
         self.timeline.setObjectName("timeline")
-        t = QHBoxLayout(self.timeline)
-        t.setContentsMargins(12, 8, 14, 8)
+        outer = QVBoxLayout(self.timeline)
+        outer.setContentsMargins(12, 8, 14, 8)
+        outer.setSpacing(6)
+
+        # row 1: start | ruler with cache lanes, markers and playhead | end
+        r1 = QHBoxLayout()
+        r1.setSpacing(8)
+        self.in_spin = self._frame_spin("Playback start frame", 0)
+        self.out_spin = self._frame_spin("Playback end frame (type past the end to extend the timeline)", self.end_frame)
+        self.slider = TimelineWidget()
+        self.slider.setRange(0, self.end_frame)
+        self.slider.set_play_range(0, self.end_frame)
+        self.slider.valueChanged.connect(self._scrub)
+        self.slider.rangeChanged.connect(self._on_range_dragged)
+        self.slider.markerActivated.connect(self.edit_marker)
+        self.in_spin.editingFinished.connect(self._on_range_typed)
+        self.out_spin.editingFinished.connect(self._on_range_typed)
+        r1.addWidget(self.in_spin)
+        r1.addWidget(self.slider, 1)
+        r1.addWidget(self.out_spin)
+        outer.addLayout(r1)
+
+        # row 2: transport, time readout, playback options, cooking
+        t = QHBoxLayout()
         t.setSpacing(6)
+        outer.addLayout(t)
 
         def button(text, tip, slot, name="ghost"):
             b = QToolButton()
             b.setText(text)
             b.setToolTip(tip)
+            b.setAccessibleName(tip)
             b.setObjectName(name)
             b.clicked.connect(slot)
             t.addWidget(b)
             return b
 
         button("⏮", "Reset to frame 0  (Home)", self.reset)
+        button("◀", "Previous frame  (,)", self.prev_frame)
         self.play_btn = button("▶  Play", "Play / pause  (Space)", self.toggle_play, "primary")
         self.play_btn.setMinimumWidth(92)
-        button("⏭", "Step one frame  (.)", lambda: self.step(1))
+        button("▶|", "Next frame, cooking it if needed  (.)", lambda: self.step(1))
         t.addSpacing(10)
         self.frame_label = QLabel("F 000")
         self.frame_label.setObjectName("frame")
         self.frame_label.setMinimumWidth(70)
         t.addWidget(self.frame_label)
-        self.slider = CacheSlider()
-        self.slider.setRange(0, self.end_frame)
-        self.slider.valueChanged.connect(self._scrub)
-        t.addWidget(self.slider, 1)
         self.time_label = QLabel("0.00 s")
         self.time_label.setObjectName("mono")
         self.time_label.setMinimumWidth(64)
-        self.time_label.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         t.addWidget(self.time_label)
-        end = QLabel(f"/ {self.end_frame}  ·  24 fps")
-        end.setObjectName("faint")
-        t.addWidget(end)
+        self.rate_label = QLabel("24 fps")
+        self.rate_label.setObjectName("faint")
+        self.rate_label.setMinimumWidth(110)
+        self.rate_label.setToolTip("Scene frame rate, and the actual playback rate while playing")
+        t.addWidget(self.rate_label)
+        t.addStretch(1)
+        self.loop_btn = self._toggle(t, "Loop", "Loop playback between start and end  (L)", True)
+        self.realtime_btn = self._toggle(
+            t, "Real-time", "On: play at the scene frame rate.\nOff: show every frame as fast as it cooks.", False
+        )
+        self.realtime_btn.toggled.connect(self._update_play_interval)
+        self._ghost(t, "＋ Marker", "Add a marker at the current frame  (M). Double-click a marker to name it",
+                    self.add_marker)
         t.addSpacing(10)
         # cook progress: visible only while a cook runs
         self.cook_bar = QProgressBar()
@@ -437,16 +444,31 @@ class MainWindow(QMainWindow):
         for w in (self.cook_label, self.cook_bar, self.cancel_btn):
             w.setVisible(False)
             t.addWidget(w)
-        self.autocook_btn = QToolButton()
-        self.autocook_btn.setObjectName("toggle")
-        self.autocook_btn.setText("Auto-cook")
-        self.autocook_btn.setCheckable(True)
-        self.autocook_btn.setChecked(True)
-        self.autocook_btn.setToolTip(
+        self.autocook_btn = self._toggle(
+            t, "Auto-cook",
             "On: after an edit, re-simulate up to the frame you were looking at.\n"
-            "Off: edits only rebuild frame 0; press Play to cook."
+            "Off: edits only rebuild frame 0; press Play to cook.", True,
         )
-        t.addWidget(self.autocook_btn)
+
+    def _toggle(self, layout, text, tip, on) -> QToolButton:
+        b = QToolButton()
+        b.setObjectName("toggle")
+        b.setText(text)
+        b.setCheckable(True)
+        b.setChecked(on)
+        b.setToolTip(tip)
+        layout.addWidget(b)
+        return b
+
+    def _frame_spin(self, tip, value) -> QSpinBox:
+        s = QSpinBox()
+        s.setRange(0, 100000)
+        s.setValue(value)
+        s.setButtonSymbols(QSpinBox.NoButtons)
+        s.setAlignment(Qt.AlignCenter)
+        s.setFixedWidth(56)
+        s.setToolTip(tip)
+        return s
 
     def _build_status(self):
         sb = self.statusBar()
@@ -470,6 +492,9 @@ class MainWindow(QMainWindow):
         keys = (
             (QKeySequence(Qt.Key_Space), self.toggle_play),
             (QKeySequence("."), lambda: self.step(1)),
+            (QKeySequence(","), self.prev_frame),
+            (QKeySequence("M"), self.add_marker),
+            (QKeySequence("L"), self.loop_btn.toggle),
             (QKeySequence("Home"), self.reset),
             (QKeySequence("Ctrl+K"), self.open_palette),
             (QKeySequence.Undo, self.undo),
@@ -501,6 +526,7 @@ class MainWindow(QMainWindow):
             self.preset_buttons[preset].setChecked(True)
         self.frames.clear()
         self.slider.cached_to = 0
+        self.slider.has_cache = False
         self.send("new_scene", preset=preset, **options)
         self.send("build")
 
@@ -539,6 +565,8 @@ class MainWindow(QMainWindow):
             return
         self.cook_id += 1
         self.cooking = {"id": self.cook_id, "target": frame, "start": 0}
+        self.slider.cooking_to = frame
+        self.slider.update()
         self.cook_bar.setRange(0, frame)
         self.cook_bar.setValue(0)
         self.cook_label.setText(f"Cooking 0 / {frame}")
@@ -555,6 +583,8 @@ class MainWindow(QMainWindow):
 
     def _end_cook(self, message: str | None = None) -> None:
         self.cooking = None
+        self.slider.cooking_to = None
+        self.slider.update()
         for w in (self.cook_label, self.cook_bar, self.cancel_btn):
             w.setVisible(False)
         if message:
@@ -572,6 +602,7 @@ class MainWindow(QMainWindow):
         """The scene was edited: rebuild, then re-cook up to target if auto-cook is on."""
         self.frames.clear()
         self.slider.cached_to = 0
+        self.slider.has_cache = False
         self.slider.update()
         self.send("build")
         if self.auto_cook and target > 0:
@@ -622,7 +653,14 @@ class MainWindow(QMainWindow):
             Entry(f"Cook to frame {self.end_frame}", "Action", lambda: self.cook_to(self.end_frame)),
             Entry("Cancel cook", "Action", self.cancel_cook, "Esc", enabled=self.cooking is not None),
             Entry("Frame everything", "View", self.frame_all, "F"),
+            Entry("Previous frame", "Action", self.prev_frame, ","),
+            Entry("Add marker at this frame", "Timeline", self.add_marker, "M"),
+            Entry(f"Turn loop {'off' if self.loop_btn.isChecked() else 'on'}", "Timeline", self.loop_btn.toggle, "L"),
+            Entry(f"{'Every-frame' if self.realtime_btn.isChecked() else 'Real-time'} playback", "Timeline",
+                  self.realtime_btn.toggle),
         ]
+        e += [Entry(f"Go to marker {m['name'] or m['frame']} (frame {m['frame']})", "Timeline",
+                    lambda f=m["frame"]: self.go_to(f), hint=m.get("note", "")) for m in self.engine.scene.markers]
         e += [Entry(f"{label} view", "View", lambda k=key: self.set_view(k)) for key, _, label in VIEWS]
         for key, _, label in DISPLAY:
             on = self.display_buttons[key].isChecked()
@@ -635,33 +673,120 @@ class MainWindow(QMainWindow):
         e += [Entry(f"Select {n}", "Object", lambda n=n: self.select(n)) for n in self.engine.scene.object_names()]
         return e
 
+    @property
+    def last_cooked(self) -> int:
+        return max(self.frames) if self.frames else 0
+
     def step(self, frames: int = 1) -> None:
-        if self.engine.sim is not None and self.engine.sim.frame >= self.end_frame:
+        """Move the playhead forward, cooking any frames that are not cached yet."""
+        target = min(self.slider.value() + frames, self.end_frame)
+        if target <= self.slider.value():
             self.stop()
             return
-        self.send("step", frames=frames)
+        if target in self.frames:
+            self.slider.setValue(target)
+        elif not self.busy or frames > 1:
+            self.send("step", frames=target - self.last_cooked)
+
+    def prev_frame(self) -> None:
+        self.stop()
+        self.slider.setValue(self.slider.value() - 1)
+
+    def _update_play_interval(self) -> None:
+        fps = self.engine.scene.settings.fps or 24.0
+        self.play_timer.setInterval(round(1000 / fps) if self.realtime_btn.isChecked() else 0)
 
     def reset(self) -> None:
         self.stop()
         self.cancel_cook()
         self.frames.clear()
         self.slider.cached_to = 0
+        self.slider.has_cache = False
         self.send("reset")
 
     def toggle_play(self) -> None:
         if self.play_timer.isActive():
             self.stop()
-        else:
-            self.play_timer.start()
-            self.play_btn.setText("❚❚  Pause")
+            return
+        cur = self.slider.value()
+        if not (self.slider.range_in <= cur < self.slider.range_out):
+            self.slider.setValue(min(self.slider.range_in, self.last_cooked))
+        self._update_play_interval()
+        self._play_times: list[float] = []
+        self.play_timer.start()
+        self.play_btn.setText("❚❚  Pause")
 
     def stop(self) -> None:
         self.play_timer.stop()
         self.play_btn.setText("▶  Play")
+        self._show_rate()
 
     def _tick(self):
-        if not self.busy:
-            self.step(1)
+        cur = self.slider.value()
+        nxt = cur + 1
+        if nxt > self.slider.range_out:
+            if self.loop_btn.isChecked():
+                self.slider.setValue(min(self.slider.range_in, self.last_cooked))
+            else:
+                self.stop()
+            return
+        if nxt in self.frames:
+            self.slider.setValue(nxt)
+            self._count_played_frame()
+        elif not self.busy and cur == self.last_cooked:
+            self.send("step", frames=1)
+
+    def _count_played_frame(self) -> None:
+        now = time.perf_counter()
+        self._play_times = [t for t in getattr(self, "_play_times", []) if now - t < 1.0] + [now]
+        self._show_rate()
+
+    def _show_rate(self) -> None:
+        fps = self.engine.scene.settings.fps
+        times = getattr(self, "_play_times", [])
+        if self.play_timer.isActive() and len(times) > 2:
+            actual = (len(times) - 1) / max(times[-1] - times[0], 1e-6)
+            self.rate_label.setText(f"{fps:g} fps  ·  playing {actual:.1f}")
+        else:
+            self.rate_label.setText(f"{fps:g} fps")
+
+    # -- playback range and markers ---------------------------------------------------------
+    def set_play_range(self, start: int, end: int) -> None:
+        if end > self.end_frame:
+            self.end_frame = end
+            self.slider.setRange(0, end)
+        self.slider.set_play_range(start, end)
+        self._on_range_dragged(self.slider.range_in, self.slider.range_out)
+
+    def _on_range_typed(self) -> None:
+        self.set_play_range(self.in_spin.value(), self.out_spin.value())
+
+    def _on_range_dragged(self, a: int, b: int) -> None:
+        for s, v in ((self.in_spin, a), (self.out_spin, b)):
+            s.blockSignals(True)
+            s.setValue(v)
+            s.blockSignals(False)
+
+    def add_marker(self, name: str | None = None, note: str = "") -> None:
+        frame = self.slider.value()
+        n = len(self.engine.scene.markers) + 1
+        self.send("add_marker", frame=frame, name=name or f"M{n}", note=note)
+
+    def edit_marker(self, frame: int) -> None:
+        """Double-click on the ruler: name (or rename) the marker at a frame."""
+        existing = next((m for m in self.engine.scene.markers if m["frame"] == frame), None)
+        name, ok = QInputDialog.getText(self, "Marker", f"Name for frame {frame}:",
+                                        text=existing["name"] if existing else "")
+        if ok:
+            self.send("add_marker", frame=frame, name=name, note=existing["note"] if existing else "")
+
+    def go_to(self, frame: int) -> None:
+        self.stop()
+        self.slider.setValue(frame)
+
+    def _refresh_markers(self) -> None:
+        self.slider.markers = self.engine.list_markers()
+        self.slider.update()
 
     # -- worker results -----------------------------------------------------------------------
     def _on_done(self, name: str, result) -> None:
@@ -670,10 +795,13 @@ class MainWindow(QMainWindow):
                     "set_coupling", "set_settings", "undo", "redo"):
             self._refresh_scene()
             self._update_undo_buttons()
+        if name in ("new_scene", "load_scene", "add_marker", "remove_marker", "undo", "redo"):
+            self._refresh_markers()
+            self._update_undo_buttons()
         if name in ("undo", "redo"):
             label = result.get("undone") or result.get("redone")
-            target = self.slider.value()
-            self._scene_changed(target)
+            if result.get("resimulate", True):
+                self._scene_changed(self.slider.value())
             self.notice(f"{'Undid' if name == 'undo' else 'Redid'} {label}")
         if name == "step" and self.cooking is not None and not (result or {}).get("cancelled"):
             self._end_cook()
@@ -689,6 +817,9 @@ class MainWindow(QMainWindow):
     def _on_frame(self, snap: Snapshot) -> None:
         self.frames[snap.frame] = snap
         self.slider.cached_to = max(self.frames)
+        self.slider.has_cache = True
+        if self.play_timer.isActive() and snap.frame > 0:
+            self._count_played_frame()
         self.slider.blockSignals(True)
         self.slider.setValue(snap.frame)
         self.slider.blockSignals(False)
@@ -761,6 +892,9 @@ class MainWindow(QMainWindow):
             t.setForeground(0, QColor(TOKENS["text.dim"]))
             g.addChild(t)
             g.setExpanded(True)
+        self.slider.lanes = [(s, f"solver.{s}") for s, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids)) if objs]
+        self.slider.fps = scene.settings.fps
+        self.slider.update()
         self.coupling_list.clear()
         modes = {"lagged": "lagged", "one_way": "one-way", "strong": "strong"}
         for r in scene.coupling:

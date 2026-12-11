@@ -69,6 +69,8 @@ class Scene:
     fluids: list[FluidBlock] = field(default_factory=list)
     # Coupling rules: {"source": solver, "target": solver, "mode": "one_way" | "lagged" | "strong"}
     coupling: list[dict[str, str]] = field(default_factory=list)
+    # Timeline markers for shot notes: {"frame": int, "name": str, "note": str}, sorted by frame
+    markers: list[dict[str, Any]] = field(default_factory=list)
 
     # -- object access ----------------------------------------------------
     def object_names(self) -> list[str]:
@@ -115,6 +117,7 @@ class Scene:
             rigid_boxes=[RigidBox(**fix(b)) for b in data.get("rigid_boxes", [])],
             fluids=[FluidBlock(**fix(f)) for f in data.get("fluids", [])],
             coupling=list(data.get("coupling", [])),
+            markers=[dict(m) for m in data.get("markers", [])],
         )
 
     def save(self, path: str | Path) -> None:

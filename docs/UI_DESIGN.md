@@ -99,7 +99,7 @@ Studied from public documentation, December 2026. Images are linked, not copied,
 | Cook controls | **Auto-cook toggle** in the timeline; cook progress with Cancel (Esc), keeping the frames already cooked | **Done** (milestone 2) |
 | Flags and badges | Node flags (output, bypass, freeze) and state badges (cooking, cached, error) in our token colours | With the node editor |
 | Tab menu | **Ctrl+K** opens one fuzzy search over actions, views, workspaces, presets and objects. Tab in the network joins with the node editor | **Done** (milestone 2) |
-| Rich timeline (Tora's note: the current one is plain) | Frame ruler with ticks and labels; editable start/end and playback range; per-solver cache bars (cached, stale, cooking); keyframe ticks for the selection; named markers and shot notes; loop, real-time / every-frame playback and fps display; hover a frame for a thumbnail | Milestone 3 (next) |
+| Rich timeline (Tora's note: the current one is plain) | Frame ruler with ticks and labels; editable start/end and playback range; per-solver cache bars (cached, stale, cooking); keyframe ticks for the selection; named markers and shot notes; loop, real-time / every-frame playback and fps display; hover a frame for a thumbnail | **Done** except keyframes (no animated parameters yet) and hover thumbnails |
 
 ## Heuristic review
 

@@ -138,3 +138,38 @@ def test_undo_history_is_capped(engine, monkeypatch):
 def test_new_commands_are_exposed():
     for c in ("undo", "redo", "get_history", "describe_params", "describe_presets"):
         assert c in COMMANDS
+
+
+# -- markers ---------------------------------------------------------------------------
+def test_markers_add_rename_remove_and_undo(engine):
+    engine.add_marker(24, "impact", "pod hits the ground")
+    engine.add_marker(12, "launch")
+    assert [m["frame"] for m in engine.list_markers()] == [12, 24]
+    engine.add_marker(24, "impact!")  # same frame renames
+    assert engine.list_markers()[1]["name"] == "impact!"
+    engine.remove_marker(12)
+    assert [m["frame"] for m in engine.list_markers()] == [24]
+    with pytest.raises(CommandError):
+        engine.remove_marker(99)
+    with pytest.raises(CommandError):
+        engine.add_marker(-1)
+    r = engine.undo()
+    assert r["resimulate"] is False and len(engine.list_markers()) == 2
+
+
+def test_marker_undo_keeps_the_cooked_sim(engine):
+    class Sim:
+        scene = None
+
+    engine.add_marker(5, "x")
+    engine.sim = sim = Sim()
+    engine.undo()
+    assert engine.sim is sim and engine.sim.scene is engine.scene
+
+
+def test_markers_survive_save_and_load(engine, tmp_path):
+    engine.add_marker(7, "beat", "note")
+    engine.save_scene(str(tmp_path / "s.json"))
+    e2 = Engine()
+    e2.load_scene(str(tmp_path / "s.json"))
+    assert e2.list_markers() == [{"frame": 7, "name": "beat", "note": "note"}]
