@@ -5,7 +5,7 @@ name: look-test
 
 on:
   push:
-    paths: ["examples/liquid_look/**", ".github/workflows/look-test.yml"]
+    paths: ["examples/liquid_look/**"]
   workflow_dispatch:
     inputs:
       spacing:
