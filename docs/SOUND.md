@@ -48,19 +48,49 @@ MCP tools (group `sound`): `render_sound(seconds, out_dir, materials, listener, 
 `object_modes(name, material)`, `list_sound_materials()`. In Python:
 `orrunfx.audio.modal.render.simulate_and_render(scene, seconds, out_dir, materials)`.
 
-### Limits of phase 1
+## Phase 2: clicks, floor, friction, tuning tools (built)
 
-- Only rigid boxes ring; the ground and tank walls are silent (they are the "infinitely heavy" side).
-- Slides and rolls are recorded as events but make no sound yet (phase 2: friction and rolling excitation).
-- A body touching two things in one substep splits its momentum change by contact normal; good for hits from
-  one side, approximate when a box is pinched.
-- Radiation is a far-field estimate, not precomputed acoustic transfer; level is right to within a few dB, not
-  per direction. A patent-free acoustic transfer method is a later phase (KleinPAT is patented: do not copy it).
-- Small chunky objects ring very high: a 6 cm glass cube's first mode is above hearing. That is physics.
-- Mode cache is `.npz` files by content hash; moving it into USD next to the asset comes with the Blender bridge.
+First listen to phase 1: "tinny", "like a xylophone", every material "like little pieces of metal". A struck free
+bar *is* a xylophone bar; what a real drop adds was missing. Phase 2 adds it:
+
+| Part | Module | What it does |
+| --- | --- | --- |
+| Loss factor | `materials.py` | `eta`, internal friction that is the same at every pitch: `xi = alpha/(2w) + beta*w/2 + eta/2`. Wood, plastic and concrete knock; metal and glass ring. Handbook orders of magnitude until fitted to recordings. |
+| Contact damping | `synth.contact_decay` | An object rings freely in flight and loses energy at `contact_damping` (80 1/s) while it touches anything, from the per-object contact intervals in the event list. A bar that comes to rest goes quiet. |
+| Click | `synth.click` | Acceleration noise (Chadwick, Zheng and James 2012): the pulse radiated by the whole body being knocked, as a compact sphere, with a Hann force pulse over the Hertz contact time. Scaled by `x^2/(1+x^2)`, `x = lowest mode x contact time`, so stiff chunky bodies click and bendy ones do not count the energy twice. |
+| Floor | `render.floor_model` | A 2 m patch of floor (concrete slab 0.25 m, wood boards 22 mm, ...) with its own modes, damped at `floor_damping`, hit at the contact point. Its own stem, named `ground` or `tank`. |
+| Friction | `synth.friction_force`, `Drive` | Slides and rolls carry a track of (time, speed, normal force). The contact reads a fractal surface profile at the distance travelled, so pitch rises with speed; the force drives the modes through the same resonators (exact impulse-invariant input). Rolling uses a patch-smoothed profile and a lower roughness. |
+| Room | `room.py` | `room="booth" / "room" / "workshop" / "hangar"` writes `mix_room.wav`: the dry mix through a synthetic impulse response. A preview only; real set acoustics come from `audio/acoustics` (Steam Audio). |
+| Measuring | `reference.py` | `partials` reads pitches and decay rates out of a recording; `fit_damping` turns them into a material's (alpha, beta, eta) by non-negative least squares; `describe` gives brightness and length. Tested by recovering known tones and by measuring our own render of a wooden bar and getting wood's damping back. |
+| Gate | `gate.py` | Eight clips, one object each, laid end to end in `sequence.wav` with `sequence.csv`: steel bar, aluminium sheet, wood plank, glass pane, ceramic tile, plastic crate, a wood block on a wood floor, a steel plate dragged across concrete. |
+
+Checked: contact damping removes exactly `rate x time` of level and nothing in flight; one sample of force equals
+an impulse; a steady force at resonance reaches `1/(2 xi w^2)`; the click integrates to zero and scales with the
+impulse; a dragged plate's normal force is its weight and it sounds only while it slides; wood rings less than a
+third as long as steel.
+
+### Limits
+
+- Only rigid boxes ring (arbitrary meshes are meshed by `tetmesh.voxelize` but not wired to the solver yet).
+- Levels of click, floor and ring against each other come from first-principles estimates, not measurements;
+  the reference-recording fit and the final ear-tuning phase set them.
+- A body touching two things in one substep splits its momentum change by contact normal.
+- Radiation is a far-field estimate, not precomputed acoustic transfer (KleinPAT is patented: do not copy it).
+- No fracture bursts yet: Orrun FX has no fracture solver to drive them. They land with destruction.
+- Mode cache is `.npz` files by content hash; moving it into USD comes with the Blender bridge.
 
 ## Next phases
 
-2. Slide, roll and fracture excitation; debris clicks. 3. Liquids (bubbles). 4. Metal shells and polish
+3. Liquids (bubbles). 4. Metal shells and polish
 (nodes, OTIO handoff to DaVinci Resolve free, Steam Audio reverb). 5. Tuning against recordings.
 6. Blender bridge add-on.
+
+## Tuning against real recordings
+
+`orrunfx.audio.modal.objectfolder` streams the Stanford ObjectFolder Real impact archives (100 real
+objects, struck at many points, 48 kHz microphone recordings), measures each recording's partials
+(pitch, decay, level) and fits Rayleigh damping plus a loss factor per material. The
+`sound-reference` workflow runs it on GitHub runners for PRs labelled `sound-reference` or by hand,
+and prints per material the fitted `alpha`, `beta`, `eta` and `library_decay_ratio` (above 1 means
+our library's sounds die away faster than the real objects). The recordings never leave the runner:
+only the numbers do. The dataset's licence is not stated, so it is used for private tuning only.

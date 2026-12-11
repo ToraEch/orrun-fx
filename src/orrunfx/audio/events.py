@@ -56,6 +56,8 @@ class SoundEvent:
     normal_local_a: tuple[float, float, float] = (0.0, 0.0, 1.0)
     local_b: tuple[float, float, float] | None = None
     normal_local_b: tuple[float, float, float] | None = None
+    # slides and rolls: how the contact went, as (time s, speed m/s along the surface, normal force N) rows
+    track: tuple[tuple[float, float, float], ...] | None = None
 
     @property
     def end(self) -> float:
@@ -70,11 +72,14 @@ class SoundEvent:
         unknown = set(d) - names
         if unknown:
             raise ValueError(f"unknown sound event fields: {sorted(unknown)}")
-        d = {k: (tuple(v) if isinstance(v, list) else v) for k, v in d.items()}
-        e = cls(**d)
+        e = cls(**{k: _tuplify(v) for k, v in d.items()})
         if e.kind not in KINDS:
             raise ValueError(f"unknown sound event kind {e.kind!r}; choose from {KINDS}")
         return e
+
+
+def _tuplify(v):
+    return tuple(_tuplify(x) for x in v) if isinstance(v, list | tuple) else v
 
 
 @dataclass
@@ -83,6 +88,8 @@ class EventList:
     fps: float = 24.0
     sample_rate: int = 48_000
     version: int = 1
+    # per object: the (start, end) times in seconds during which it touched anything
+    contacts: dict[str, list[tuple[float, float]]] = field(default_factory=dict)
 
     def __len__(self) -> int:
         return len(self.events)
@@ -95,7 +102,7 @@ class EventList:
 
     def to_json(self, path: str | Path | None = None) -> str:
         text = json.dumps({"version": self.version, "fps": self.fps, "sample_rate": self.sample_rate,
-                           "events": [e.to_dict() for e in self.events]}, indent=1)  # fmt: skip
+                           "contacts": self.contacts, "events": [e.to_dict() for e in self.events]}, indent=1)  # fmt: skip
         if path is not None:
             Path(path).write_text(text, encoding="utf-8")
         return text
@@ -107,7 +114,8 @@ class EventList:
         if data.get("version", 1) != 1:
             raise ValueError(f"unsupported sound event list version {data.get('version')}")
         return cls([SoundEvent.from_dict(e) for e in data.get("events", [])], data.get("fps", 24.0),
-                   data.get("sample_rate", 48_000))  # fmt: skip
+                   data.get("sample_rate", 48_000),
+                   contacts={k: [tuple(i) for i in v] for k, v in data.get("contacts", {}).items()})  # fmt: skip
 
     def to_csv(self, path: str | Path) -> None:
         cols = ["time", "end", "kind", "a", "b", "material_a", "material_b", "x", "y", "z", "impulse",
@@ -383,6 +391,7 @@ class EventSettings:
     roll_ratio: float = 0.2  # slip below this fraction of the contact's speed counts as rolling
     gap_time: float = 0.01  # s; a slide or roll survives contact breaks this short
     min_duration: float = 0.02  # s; shorter slides and rolls are dropped
+    track_rate: float = 240.0  # Hz; how finely a slide's or roll's speed and force are kept
 
 
 def _substeps(rec: Records) -> dict:
@@ -483,11 +492,14 @@ def events_from_records(rec: Records, names: list[str], materials: dict[str, str
             if run is not None and run["kind"] == kind and s - run["last"] <= gap_steps:
                 run["last"] = s
                 run["speeds"].append(slip if kind == "slide" else move)
+                run["steps"].append(s)
+                run["js"].append(jn[i])
                 run["j"] += jn[i]
                 continue
             if run is not None:
                 _close_run(run, events, dt, cfg, body, other, t, name, mat)
-            run = {"kind": kind, "first": s, "last": s, "i": i, "j": jn[i], "speeds": [slip if kind == "slide" else move]}
+            run = {"kind": kind, "first": s, "last": s, "i": i, "j": jn[i], "speeds": [slip if kind == "slide" else move],
+                   "steps": [s], "js": [jn[i]]}
         del prev
         if hit is not None:
             events.append(_event("impact", hit["s"] * dt, body, other, t, hit["i"], hit["j"], 0.0, name, mat))
@@ -495,7 +507,22 @@ def events_from_records(rec: Records, names: list[str], materials: dict[str, str
             _close_run(run, events, dt, cfg, body, other, t, name, mat)
     events = [e for e in events if e.kind != "impact" or e.impulse >= cfg.min_impulse]
     events.sort(key=lambda e: (e.time, e.a, e.b, e.kind))
-    return EventList(events, fps)
+    return EventList(events, fps, contacts=contact_intervals(rec, names, cfg.gap_time))
+
+
+def contact_intervals(rec: Records, names: list[str], gap_time: float = 0.01) -> dict[str, list[tuple[float, float]]]:
+    """For each body, the (start, end) times it was touching anything; breaks shorter than ``gap_time`` are bridged."""
+    out: dict[str, list[tuple[float, float]]] = {}
+    if len(rec) == 0 or rec.dt <= 0:
+        return out
+    gap = max(1, int(round(gap_time / rec.dt)))
+    for b in np.unique(rec.body):
+        steps = np.unique(rec.step[rec.body == b])
+        cuts = np.nonzero(np.diff(steps) > gap)[0]
+        starts = np.concatenate([[steps[0]], steps[cuts + 1]])
+        ends = np.concatenate([steps[cuts], [steps[-1]]])
+        out[names[int(b)]] = [(float(s0 * rec.dt), float((s1 + 1) * rec.dt)) for s0, s1 in zip(starts, ends)]
+    return out
 
 
 def _close_run(run, events, dt, cfg, body, other, t, name, mat):
@@ -504,6 +531,16 @@ def _close_run(run, events, dt, cfg, body, other, t, name, mat):
         return
     e = _event(run["kind"], run["first"] * dt, body, other, t, run["i"], run["j"], dur, name, mat)
     e.tangential_speed = float(np.mean(run["speeds"]))
+    # the track: speed and normal force averaged over bins of 1/track_rate
+    steps, speeds, js = np.array(run["steps"]), np.array(run["speeds"]), np.array(run["js"])
+    per = max(1, int(round(1.0 / (cfg.track_rate * dt))))
+    bins = (steps - run["first"]) // per
+    track = []
+    for b in np.unique(bins):
+        m = bins == b
+        t_mid = (run["first"] + (b + 0.5) * per) * dt
+        track.append((float(min(t_mid, e.end)), float(speeds[m].mean()), float(js[m].sum() / (per * dt))))
+    e.track = tuple(track)
     events.append(e)
 
 
