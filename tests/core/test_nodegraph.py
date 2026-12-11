@@ -399,3 +399,20 @@ def test_procedural_scene_simulates(engine):
     stats = engine.step(2)
     assert stats["built"] and stats["frame"] == 2
     assert engine.scene.object_names() == ["crate", "crate.001", "crate.002"]
+
+
+def test_create_object_rewires_a_solver_cut_off_from_the_output(engine):
+    engine.disconnect("fluid_solver", "state", "output", "solvers")
+    assert engine.scene.fluids == []
+    engine.create_object("fluid_block", "puddle", lo=[0.0, 0.0, 0.0], hi=[0.2, 0.2, 0.1])
+    assert [f.name for f in engine.scene.fluids] == ["water", "puddle"]
+
+
+def test_create_object_never_half_succeeds(engine):
+    engine.delete_node("output")
+    engine.create_node("output", "out2")
+    before = engine.scene.to_dict()
+    engine.create_object("rigid_box", "crate", position=[0.5, 0.3, 0.8], half_extents=[0.05, 0.05, 0.05])
+    assert "crate" in engine.scene.object_names()  # the solver was wired to the Output that exists
+    engine.undo()
+    assert engine.scene.to_dict() == before
