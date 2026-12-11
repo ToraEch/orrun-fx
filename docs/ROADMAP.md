@@ -73,7 +73,7 @@ Space shots (nebulae, planets, star fields) are mostly volumes and lights, so th
 Sims make their own sound: modal synthesis (finite elements in Warp) driven by contacts recorded every substep, rendered on the GPU into 48 kHz stems per object. Free and open dependencies only. Details: [SOUND.md](SOUND.md) and the [design doc](https://claude.ai/artifact/8qxtN4HwM9yh4A5bav3ADc).
 
 1. **Rigid impacts (built):** acoustic material library, tet meshes, quadratic-element modes (bar and plate pitches within 1.5% of theory), sub-sample impulse events shared with the foley tools, GPU modal synthesis, stems and REAPER/CSV markers, MCP group `sound`, sound gate (five materials). **Gate:** pitches within 2% of textbook values, hits within one or two samples of contact time, and Tora approves the gate stems by ear.
-2. **Slide, roll and fracture:** scrape and roll excitation from the recorded slides and rolls, fracture bursts, debris clicks.
+2. **Clicks, floor, friction, tuning tools (built):** loss factors so wood knocks and metal rings, contact damping, the contact click (acceleration noise), a floor that thuds, slide and roll sound, a preview room, tools that fit a material's damping from real recordings, and a one-at-a-time gate. Fracture bursts wait for the destruction solver.
 3. **Liquids:** bubble tracking in the fluid solver, coupled-bubble sound (FluidSound, MIT).
 4. **Metal shells and polish:** shell modes for hull panels, metal crumple, sound nodes, OTIO timeline handoff to DaVinci Resolve (free edition; Ardour as fallback), Steam Audio reverb.
 5. **Tuning:** material presets tuned against recordings.
