@@ -30,6 +30,8 @@ from .coupler import Coupler
 
 log = logging.getLogger(__name__)
 
+MIN_SYNC_FPS = 24.0  # coupling handovers never happen less often than at 24 fps
+
 
 class Scheduler:
     def __init__(
@@ -71,16 +73,20 @@ class Scheduler:
         return 1.0 / self.fps
 
     def frame_splits(self) -> int:
-        """How many times each frame's substeps are repeated so no solver steps past its stable limit.
+        """How many times each frame's sync steps are repeated: 1 at 24 fps and above, more for longer frames.
 
-        1 at normal frame rates; more when the frame is long (low fps) or a solver needs
-        small steps (fine fluid spacing)."""
-        k = 1
-        for s in self.solvers.values():
-            max_dt = getattr(s, "max_dt", None)
-            if max_dt:
-                k = max(k, math.ceil(self.frame_dt / s.substeps / max_dt - 1e-9))
-        return k
+        Lagged coupling hands forces over once per sync step, so the handover rate must not drop below
+        what 24 fps gives (at 1 fps a whole second of lag makes coupled bodies blow up)."""
+        return max(1, math.ceil(self.frame_dt * MIN_SYNC_FPS - 1e-9))
+
+    def solver_steps(self, s, sync_dt: float) -> int:
+        """Substeps of solver ``s`` in one sync step: its own count, or more where its ``max_dt``
+        needs shorter steps (fine fluid spacing, tiny rigid boxes). Only that solver pays for it."""
+        n = s.substeps // self.sync_steps
+        max_dt = getattr(s, "max_dt", None)
+        if max_dt:
+            n = max(n, math.ceil(sync_dt / max_dt - 1e-9))
+        return n
 
     def step_frame(self) -> None:
         if not self.graphs or self.frame == 0:
@@ -126,7 +132,7 @@ class Scheduler:
                 s.advance_to(self.time)
             self.coupler.push_colliders()
             for s in self.stepped:
-                n = s.substeps // self.sync_steps
+                n = self.solver_steps(s, sync_dt)
                 dt = sync_dt / n
                 for _ in range(n):
                     s.step(dt)

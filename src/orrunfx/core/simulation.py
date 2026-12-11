@@ -48,6 +48,9 @@ def resolve_cloth_backend(scene: Scene, requested: str | None = None) -> str:
     return "zozo" if available()[0] and not two_way else "vbd"
 
 
+TINY_BOX = 0.01  # half extent [m] below which rigid boxes keep the full substep count
+
+
 class Simulation:
     def __init__(
         self,
@@ -71,7 +74,12 @@ class Simulation:
         if scene.rigid_boxes:
             # XPBD rigid bodies stay stable at half the fluid's substeps (gate results within 1 cm, see
             # docs/PERFORMANCE.md) and the rigid solver is most of a frame's kernel launches.
-            solvers["rigid"] = NewtonRigidSolver(substeps=rigid_substeps or substeps)
+            rs = rigid_substeps or substeps
+            if min(min(b.half_extents) for b in scene.rigid_boxes) < TINY_BOX:
+                # boxes under ~2 cm need the fluid's full step and handover rate, or lagged contact
+                # forces can spin them up (found by the extreme-settings test)
+                rs = max(rs, substeps)
+            solvers["rigid"] = NewtonRigidSolver(substeps=rs)
         if scene.fluids:
             solvers["fluid"] = SPHFluidSolver(substeps=substeps)
         if scene.garments or scene.straps or scene.hardware:

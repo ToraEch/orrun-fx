@@ -98,7 +98,8 @@ class NewtonRigidSolver:
         self._wrench = wp.zeros(n, dtype=wp.spatial_vector, device=device)
         self._gravity = wp.vec3(*scene.settings.gravity)
         # substep limit for fps far below 24 (contacts need small steps); see Scheduler
-        self.max_dt = 1.0 / (24.0 * 24.0)  # the default 24 substeps at 24 fps; lower frame rates split frames
+        # the longest stable step: the default 24 substeps at 24 fps (lower frame rates take more steps)
+        self.max_dt = 1.0 / (24.0 * 24.0)
         self._init_vel = [o.velocity for o in boxes]
         self.reset()
 
