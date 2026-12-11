@@ -440,3 +440,30 @@ def test_many_elements_quickly(tmp_path):
 def test_element_dict_round_trip():
     e = Element("x", "n", "D", "f.wav", 1.0)
     assert Element(**e.as_dict()) == e
+
+
+def test_sound_engine_report_input(tmp_path):
+    """Stems from the physical sound engine: report.json 'files', all from 0, its own mixes skipped."""
+    d = tmp_path / "sh030_sound"
+    d.mkdir()
+    for n in ("box_0", "box_1", "floor", "water", "mix", "mix_room"):
+        burst(d / f"{n}.wav", 1.0, amp=0.05)
+    files = ["box_0.wav", "box_1.wav", "floor.wav", "water.wav", "mix.wav", "mix_room.wav"]
+    (d / "report.json").write_text(json.dumps({"files": files, "gain": 1.0, "seconds": 1.0,
+                                               "settings": {"rate": 48000}, "device": "cpu"}))
+    (tmp_path / "a.json").write_text(json.dumps({"inputs": [{"sound": "sh030_sound/report.json", "bus": "E",
+                                                              "start": 2.0}]}))
+    els = gather(load(tmp_path / "a.json"))
+    assert [e.name for e in els] == ["box_0", "box_1", "floor", "water"] and all(e.start == 2.0 for e in els)
+    ed = changes.parse("make the water quieter", els)
+    assert [e.name for e in changes.select(ed["target"], els)] == ["water"]
+    (tmp_path / "a.json").write_text(json.dumps({"inputs": [{"sound": "sh030_sound/report.json", "bus": "E",
+                                                              "stems": ["mix_room"]}]}))
+    assert [e.name for e in gather(load(tmp_path / "a.json"))] == ["mix_room"]
+    (tmp_path / "a.json").write_text(json.dumps({"inputs": [{"sound": "sh030_sound/report.json", "bus": "E",
+                                                              "stems": ["nope"]}]}))
+    with pytest.raises(AssemblyError, match="not all in"):
+        gather(load(tmp_path / "a.json"))
+    (d / "report.json").write_text("{}")
+    with pytest.raises(AssemblyError, match="files"):
+        gather(load(tmp_path / "a.json"))

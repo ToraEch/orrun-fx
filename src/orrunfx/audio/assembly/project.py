@@ -10,6 +10,7 @@
         {"events": "sh020_events.json", "generator": "library", "library": "foley_lib/", "bus": "E"},
         {"file": "sim/crash_modal.wav", "start": 41.5, "bus": "E", "name": "sim crash"},
         {"music": "cues.csv"},
+        {"sound": "sh030_sound/report.json", "bus": "E", "start": 0},     # physical sound engine stems
         {"file": "music/theme.wav", "start": 12.0, "bus": "M", "fade_in": 2, "fade_out": 4}
       ],
       "rooms": {"D": {"ir": "irs/actor__Camera.stereo.wav", "wet": 0.2}},
@@ -36,7 +37,7 @@ BUS_NAMES = {"D": "dialogue", "M": "music", "E": "effects"}
 DEFAULT_MIX = {"dialogue_lufs": -27.0, "music_lufs": -30.0, "effects_lufs": -28.0, "integrated_lufs": None,
                "true_peak_db": -2.0,
                "duck": {"depth_db": -10.0, "threshold_db": -45.0, "attack": 0.08, "release": 0.6, "hold": 0.25}}
-INPUT_KEYS = {"otio", "lines", "voices", "events", "generator", "library", "lora", "file", "music", "start", "bus",
+INPUT_KEYS = {"sound", "stems", "otio", "lines", "voices", "events", "generator", "library", "lora", "file", "music", "start", "bus",
               "name", "gain_db", "fade_in", "fade_out", "room", "wet", "fps"}
 
 
@@ -115,9 +116,9 @@ class Assembly:
             bad = set(inp) - INPUT_KEYS
             if bad:
                 raise AssemblyError(f"input {i}: unknown keys {sorted(bad)}")
-            kinds = [k for k in ("otio", "lines", "events", "file", "music") if k in inp]
+            kinds = [k for k in ("otio", "lines", "events", "file", "music", "sound") if k in inp]
             if len(kinds) != 1:
-                raise AssemblyError(f"input {i}: needs exactly one of otio, lines, events, file, music")
+                raise AssemblyError(f"input {i}: needs exactly one of otio, lines, events, file, music, sound")
             bus = inp.get("bus", "M" if kinds[0] == "music" else None)
             if bus not in BUSES:
                 raise AssemblyError(f"input {i}: bus must be D (dialogue), M (music) or E (effects)")
@@ -224,6 +225,36 @@ def _from_otio(path: Path, inp: dict, prefix: str) -> list[Element]:
     return out
 
 
+MIX_FILES = {"mix.wav", "mix_room.wav"}
+
+
+def _sound_report(path: Path, inp: dict, prefix: str) -> list[Element]:
+    """Stems from the physical sound engine (``render_sound`` / ``simulate_and_render``): a report.json whose
+    ``files`` are WAVs beside it, all starting at scene time 0. Its own mixes are skipped (the stems are mixed
+    here); ``stems`` picks some by name."""
+    try:
+        rep = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as e:
+        raise AssemblyError(f"cannot read sound report {path}: {e}") from None
+    files = rep.get("files")
+    if not isinstance(files, list) or not files:
+        raise AssemblyError(f"{path.name}: no 'files' list of stems")
+    want = set(inp.get("stems") or [])
+    names = [f for f in files if (Path(f).name in want or Path(f).stem in want) or (not want and Path(f).name not in MIX_FILES)]
+    if want and len(names) != len(want):
+        raise AssemblyError(f"{path.name}: stems {sorted(want)} not all in {files}")
+    if not names:  # only mixes were written: take the dry one
+        names = [f for f in files if Path(f).name == "mix.wav"] or files[:1]
+    out = []
+    for f in names:
+        stem = Path(f).stem
+        out.append(Element(f"{prefix}{stem}", inp.get("name", stem) if len(names) == 1 else stem, inp["bus"],
+                           str(path.parent / f), float(inp.get("start", 0)), float(inp.get("gain_db", 0)),
+                           room=inp.get("room"), wet=float(inp.get("wet", 0)), track="sound engine",
+                           words=f"{stem} {stem.replace('_', ' ')} physical sim sound", source=path.name))
+    return out
+
+
 def _music_sheet(a: Assembly, path: Path, inp: dict) -> list[Element]:
     rows = list(csv.DictReader(path.read_text(encoding="utf-8").splitlines()))
     out = []
@@ -249,6 +280,8 @@ def gather(a: Assembly) -> list[Element]:
         if "otio" in inp or "lines" in inp or "events" in inp:
             path = a.resolve(inp["otio"]) if "otio" in inp else _render_input(a, i, inp)
             els += _from_otio(path, inp, f"{i:02d}_")
+        elif "sound" in inp:
+            els += _sound_report(a.resolve(inp["sound"]), inp, f"{i:02d}_")
         elif "music" in inp:
             p = a.resolve(inp["music"])
             if p.suffix.lower() == ".csv":
