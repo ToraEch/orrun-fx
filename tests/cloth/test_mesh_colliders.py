@@ -125,6 +125,7 @@ def test_import_character_adds_a_body_and_reports_its_measurements():
     assert r["name"] == "TestBody" and r["version"] == "test_body_v001" and r["frames"] == 1
     assert r["measurements"]["height_cm"] == 170.0 and r["points"] == 90
     assert e.get_object("TestBody")["kind"] == "mesh_collider"
+    assert r["body"]["chest"] == pytest.approx(2 * (0.32 + 0.20), rel=1e-3)  # a box torso: the tape reads its perimeter
     r = e.import_character(str(SHOT), name="leaning", position=[1, 0, 0])
     assert r["frames"] == 25 and r["seconds"] == pytest.approx(1.0)
     assert r["bounds"][0][0] == pytest.approx(1 - 0.16, abs=1e-6)

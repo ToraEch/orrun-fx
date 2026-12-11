@@ -177,8 +177,12 @@ Z up, metres, a `SkelRoot` with a UsdSkel skeleton, and a collision proxy at `/<
   shot that sublayers or references the package and binds a `SkelAnimation`.
 - The proxy is fan-triangulated and posed with UsdSkel at every time code of the shot (`start` is the time
   code at t = 0); the ZOZO backend then drives the body through those poses, so cloth on it rides along.
-- The result also gives the character's measurements (`insideout:measure:*`: height, mass, BMI, age) for
-  sizing patterns, its version, and its bounds.
+- The result also gives the package's measurements (`insideout:measure:*`: height, mass, BMI, age), its
+  version and bounds, and `body`: girths taken from the mesh the way a tape would (`cloth/fit.py`: the
+  body is cut with planes, the girth is the torso loop's convex-hull perimeter; hips the widest between
+  46 and 56 % of the height, waist the narrowest between 58 and 68 %, chest the widest up to the armpits,
+  plus the A-pose arm angle). Pass it as an outfit spec's `body` and the patterns are drafted to that
+  character. The base body measures 86 / 69 / 90 cm, arms 46 degrees down, in 0.6 s.
 
 Checked in `tests/cloth/test_mesh_colliders.py` with a small package written by InsideOut's own publisher
 (`tests/data/insideout`): a scarf hangs on the still body and rides along when the shot walks it and leans

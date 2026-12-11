@@ -422,7 +422,10 @@ class Engine(SoundCommands):
         newest version in its versions.json is used), a package's root .usda, or a shot .usda that animates
         it (the body is then skinned with UsdSkel at every time code; start is the time code at t = 0).
         prim names the mesh if it is not the one marked insideout:collider. Returns the body's name,
-        version, measurements (height_cm, mass_kg... for sizing patterns), points, frames and bounds.
+        version, the package's measurements (height_cm, mass_kg...), body: girths taken from the mesh
+        ({height, chest, waist, hips, arm_angle, position}; pass it as an outfit spec's body so patterns
+        are drafted to this character), levels (heights of hips, waist, chest, armpits), points, frames
+        and bounds.
         Needs usd-core. Moving bodies need the zozo cloth backend."""
         from ..scene.usd_character import USDError, newest_package, read_body
 
@@ -441,7 +444,16 @@ class Engine(SoundCommands):
             params["position"] = position
         self.create_object("mesh_collider", name, **params)
         x = body.frames + (position or [0.0, 0.0, 0.0])
+        levels = None
+        try:  # a tape measure on the first frame: the outfit spec's body, so patterns fit this character
+            from ..cloth.fit import measure
+
+            fitted = measure(x[0], body.triangles)
+            levels = fitted.pop("levels")
+        except ValueError as e:
+            fitted = {"error": str(e)}
         return {
+            "body": fitted, "levels": levels,
             "name": name, "character": body.name, "version": body.version, "prim": body.prim,
             "measurements": body.measurements, "points": int(x.shape[1]), "triangles": int(len(body.triangles)),
             "frames": int(x.shape[0]), "seconds": float(body.times[-1]), "skinned": body.skinned,
