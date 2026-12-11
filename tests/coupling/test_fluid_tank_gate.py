@@ -28,7 +28,7 @@ def test_gate_check(gate_run, idx):
 
 def test_cache_written(gate_run):
     *_, usd = gate_run
-    text = usd.read_text()
+    text = usd.read_text(encoding="utf-8")
     assert text.startswith("#usda 1.0") and 'def Points "water"' in text
 
 

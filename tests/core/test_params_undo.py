@@ -173,3 +173,13 @@ def test_markers_survive_save_and_load(engine, tmp_path):
     e2 = Engine()
     e2.load_scene(str(tmp_path / "s.json"))
     assert e2.list_markers() == [{"frame": 7, "name": "beat", "note": "note"}]
+
+
+def test_unicode_marker_names_round_trip(engine, tmp_path):
+    # Windows defaults to a legacy code page; scenes must always be UTF-8
+    engine.add_marker(3, "Kestrel’s spell ✦", "Orrun · storm")
+    engine.save_scene(str(tmp_path / "u.json"))
+    assert "✦" in (tmp_path / "u.json").read_text(encoding="utf-8")
+    e2 = Engine()
+    e2.load_scene(str(tmp_path / "u.json"))
+    assert e2.list_markers()[0]["name"] == "Kestrel’s spell ✦"

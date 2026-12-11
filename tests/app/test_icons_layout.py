@@ -44,7 +44,7 @@ def window(app):
 
 
 def test_icon_set_is_credited():
-    readme = (icons.ICON_DIR / "README.md").read_text()
+    readme = (icons.ICON_DIR / "README.md").read_text(encoding="utf-8")
     assert "GPL-2.0-or-later" in readme and "Blender Authors" in readme and "065ab41f" in readme
     assert "trademark" in readme
 
@@ -52,7 +52,7 @@ def test_icon_set_is_credited():
 def test_every_icon_named_in_the_app_exists():
     used = set()
     for f in ("main_window.py", "widgets.py"):
-        src = (APP / f).read_text()
+        src = (APP / f).read_text(encoding="utf-8")
         used |= set(re.findall(r'icon(?:_button)?\(\s*"([a-z_]+)"', src))
         used |= set(re.findall(r'\("[a-z]+", "([a-z_]+)", "[A-Z]', src))  # VIEWS / DISPLAY tables
         used |= set(re.findall(r'(?:Area|AreaHeader|_dock)\([^)]*"([a-z_0-9]+)"', src))
