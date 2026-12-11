@@ -139,7 +139,7 @@ Each UI milestone ends with a written review against Nielsen's ten usability heu
 | Error prevention | Start/end fields are clamped; impossible ranges are corrected | Keep |
 | Recognition over recall | Menus (File, Edit, Presets, Window, Help) list every command with its shortcut | Keep |
 | Flexibility and efficiency | Workspaces, palette, menus and shortcuts reach the same actions | Remappable hotkeys still to do |
-| Aesthetic and minimalist design | The viewport has no tool shelf yet because there are no tools (move, pin, cut) | Add Blender's left toolbar with the first tools |
+| Aesthetic and minimalist design | Tool shelf added with Select (W), Move (G), Add box (Shift+A) and Delete (X); pin and cut join with cloth and destruction | Done for current solvers |
 | Help users recover from errors | Refused edits leave the scene untouched | Inline field errors next |
 | Help and documentation | Tooltips on every control and menu item | Docs links from nodes later |
 

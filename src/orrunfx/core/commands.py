@@ -187,6 +187,21 @@ class Engine:
         self._invalidate()
         return self.get_object(name)
 
+    def translate_object(self, name: str, offset: list[float]) -> dict:
+        """Move an object's start (rigid box position, or both fluid corners) by offset (x, y, z), in one undo step."""
+        obj = self._find(name)
+        if len(offset) != 3 or not all(isinstance(v, (int, float)) for v in offset):
+            raise CommandError("offset needs 3 numbers (x, y, z)")
+        kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
+        moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True))
+                 for k in (("position",) if kind == "rigid_box" else ("lo", "hi"))}
+        _validate_box(kind, moved)
+        self._checkpoint(f"move {name}")
+        for k, v in moved.items():
+            setattr(obj, k, v)
+        self._invalidate()
+        return self.get_object(name)
+
     def get_param(self, name: str, param: str) -> Any:
         return self.get_object(name)[param]
 
@@ -308,7 +323,7 @@ def _listify(v):
 # Commands exposed to front ends and agents, in display order.
 COMMANDS = [
     "new_scene", "list_presets", "describe_presets", "set_settings", "set_tank", "create_object", "delete_object",
-    "get_object", "set_param", "get_param", "set_coupling", "describe_scene", "save_scene",
+    "get_object", "set_param", "translate_object", "get_param", "set_coupling", "describe_scene", "save_scene",
     "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
 ]  # fmt: skip
