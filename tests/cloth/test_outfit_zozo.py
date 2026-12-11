@@ -82,10 +82,12 @@ def test_outfit_gate_passes_on_zozo():
 
 
 @pytest.mark.slow
-def test_trousers_sew_closed_and_stay_up():
-    # each leg starts in its own tube and the crotch under the body; the rest shape is the flat pattern
+@pytest.mark.parametrize("material", ["cotton", "canvas"])
+def test_trousers_sew_closed_and_stay_up(material):
+    # each leg starts in its own tube and the crotch under the body; the rest shape is the flat pattern.
+    # Canvas needs the stronger stitches stiff cloth gets, or its crotch seams spring open
     s = _zozo_scene()
-    dress(s, Outfit.from_dict({"resolution": 0.05, "pieces": [{"kind": "pants", "length": "knee"}]}))
+    dress(s, Outfit.from_dict({"resolution": 0.05, "pieces": [{"kind": "pants", "length": "knee", "material": material}]}))
     sim = Simulation(s)
     try:
         c = sim.solvers["cloth"]

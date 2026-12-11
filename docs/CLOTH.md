@@ -153,9 +153,9 @@ Last CPU runs (resolution 0.04 m):
 8. **Outfits:** tops (with a stand collar or a hood), skirts, trousers, capes and belts with box-shaped items; one of
    each per outfit; no jackets with open fronts, cuffs, pockets or pleats yet; no hood on a cape yet. Seams where
    sleeve cap, shoulder and armhole meet close to about 1 cm in the A-pose, and where the hood or collar meets the
-   shoulder seam to about 2.5 cm at 3 to 4 cm resolution (fabric elsewhere closes to a few mm). Trousers in cotton
-   close to under 1 to 2 cm; stiff fabrics leave the crotch seams open more (denim about 2 cm, canvas about 3.5 cm),
-   until stitches can be made stronger for stiff cloth. The belt's leather takes its load at the buckle ties (local
+   shoulder seam to about 2.5 cm at 3 to 4 cm resolution (fabric elsewhere closes to a few mm). Trousers close to
+   about 1 cm in cotton, denim and canvas (ZOZO's stitches get stronger with the fabric's stiffness, see
+   `cloth_zozo.stitch_stiffness`: with the default stitch, canvas crotch seams stayed 3.5 cm open). The belt's leather takes its load at the buckle ties (local
    stretch up to about 10 %) until straps slide through buckles; images go through an agent that writes the spec
    (no local image-to-pattern model yet).
 9. **ZOZO limits for now:** one material per garment (the first panel's), colliders must be keyframed (no two-way

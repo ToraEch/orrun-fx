@@ -145,6 +145,20 @@ def _best_fit(rest: np.ndarray, cur: np.ndarray) -> tuple[np.ndarray, np.ndarray
     return r, c
 
 
+STITCH_REF = 5.0e3 / 0.15  # cotton's stretch stiffness per areal density, as ZOZO's young-mod
+
+
+def stitch_stiffness(m: mats.SheetMaterial) -> float:
+    """ZOZO stitch stiffness for a fabric: 1 (ZOZO's default) up to cotton, stronger for stiffer cloth.
+
+    The default stitch holds cotton's seams shut but lets stiff cloth spring them open where a seam
+    turns a corner (trouser crotch seams in canvas stayed 3.5 cm open; with 10, 9 mm). Rising with the
+    fabric's stiffness keeps soft fabrics as they were.
+    """
+    ratio = (m.stretch / m.areal_density) / STITCH_REF
+    return float(min(max(1.0 + 6.0 * (ratio - 1.0), 1.0), 10.0))
+
+
 class ZozoClothSolver:
     """Same objects and data-out API as ``ClothSolver``, solved by ZOZO."""
 
@@ -430,6 +444,7 @@ class ZozoClothSolver:
         o = zs.add(g.name)
         # one material per garment for now: the first panel's (per-panel materials need spatial params)
         self._sheet_params(o, mats.sheet(g.panels[0].material), g.resolution)
+        o.param.set("stitch-stiffness", stitch_stiffness(mats.sheet(g.panels[0].material)))
         o.set_bend_rest_vert(flat)  # panels rest flat, as cut
         cut = flat
         if shrinks:
