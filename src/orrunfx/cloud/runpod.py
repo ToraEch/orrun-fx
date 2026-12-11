@@ -16,7 +16,14 @@ Usage::
         --token REG_TOKEN [--gpu "NVIDIA GeForce RTX 4090"] [--minutes 60]
     python -m orrunfx.cloud.runpod wait-runner --repo OWNER/NAME --label L
     python -m orrunfx.cloud.runpod terminate POD_ID
-    python -m orrunfx.cloud.runpod pick --repo OWNER/NAME [--local-label local-gpu]
+    python -m orrunfx.cloud.runpod pick --repo OWNER/NAME [--local-label local-gpu] [--kind short|long]
+    python -m orrunfx.cloud.runpod pick-gpu [--est-minutes N] [--approved]
+
+Routing (Tora's rules, docs/CLOUD_GPU.md): the local 4090 is free, so long jobs
+(nightly, soak, renders, big sims) wait for it whenever it is online. Short jobs
+(PR and push checks) use it only when it is idle with nothing queued; otherwise
+each starts its own 4090 pod at once, with no cap on how many run together.
+Faster cards only for jobs that would take over an hour on a 4090.
 
 Environment: ``RUNPOD_API_KEY`` (scope pods:write), and for ``wait-runner``
 ``GH_RUNNER_PAT`` (fine-grained token, repository Administration: read/write).
@@ -38,6 +45,10 @@ from typing import Any, Callable
 API_URL = "https://api.runpod.io/v2"
 GITHUB_API = "https://api.github.com"
 DEFAULT_GPU = "NVIDIA GeForce RTX 4090"
+FAST_GPU = "NVIDIA GeForce RTX 5090"  # render-safe and cheapest of the faster cards; H100/B200 only by hand, never for renders
+FAST_GPU_SPEEDUP = 1.6  # rough RTX 5090 vs 4090 speed on our kernels, used only for the routing estimate
+FAST_GPU_AFTER_MINUTES = 60.0  # a faster card only for jobs longer than this on a 4090
+ASK_ABOVE_MINUTES = 30.0  # ask Tora before a faster-card job longer than this
 DEFAULT_IMAGE = "nvidia/cuda:12.8.1-runtime-ubuntu24.04"
 # Built by .github/workflows/gpu-image.yml; used whenever it can be pulled without a login.
 PREBUILT_IMAGE = "ghcr.io/toraech/orrun-fx-gpu-runner:latest"
@@ -205,11 +216,84 @@ def local_runner_free(
     return False
 
 
-def pick_target(*, local_free: bool, cloud_ready: bool, gpus_needed: int = 1) -> str:
-    """Local 4090 first; RunPod only when it is busy/offline or more GPUs are needed."""
-    if gpus_needed <= 1 and local_free:
-        return "local"
+def local_runner_online(
+    repo: str, label: str, pat: str, transport: Transport = _urllib_transport
+) -> bool:
+    """True if a runner carrying ``label`` is online, busy or not."""
+    return any(label in {lb.get("name") for lb in r.get("labels", [])} and r.get("status") == "online"
+               for r in _github_runners(repo, pat, transport))
+
+
+def local_queue(repo: str, label: str, pat: str, transport: Transport = _urllib_transport) -> int:
+    """How many jobs are queued waiting for a runner with ``label``."""
+    headers = {
+        "Authorization": f"Bearer {pat}",
+        "Accept": "application/vnd.github+json",
+        "X-GitHub-Api-Version": "2022-11-28",
+    }
+    count = 0
+    for status in ("queued", "in_progress"):  # a run in progress can still hold a queued job
+        code, raw = transport("GET", f"{GITHUB_API}/repos/{repo}/actions/runs?status={status}&per_page=100",
+                              headers, None)
+        if code != 200:
+            raise RunPodError(f"GitHub runs API -> HTTP {code}")
+        for run in json.loads(raw).get("workflow_runs", []):
+            code, raw_jobs = transport("GET", f"{GITHUB_API}/repos/{repo}/actions/runs/{run['id']}/jobs?per_page=100",
+                                       headers, None)
+            if code != 200:
+                raise RunPodError(f"GitHub jobs API -> HTTP {code}")
+            count += sum(1 for j in json.loads(raw_jobs).get("jobs", [])
+                         if j.get("status") == "queued" and label in j.get("labels", []))
+    return count
+
+
+KINDS = ("short", "long")
+
+
+def pick_target(
+    *,
+    local_free: bool,
+    cloud_ready: bool,
+    gpus_needed: int = 1,
+    kind: str = "short",
+    local_online: bool | None = None,
+    local_queued: int = 0,
+) -> str:
+    """Where a GPU job runs: "local", "cloud" or "none".
+
+    Long jobs wait for the free local 4090 whenever it is online. Short jobs take it only when it is
+    idle with nothing queued, and otherwise start their own pod at once instead of waiting.
+    """
+    if kind not in KINDS:
+        raise ValueError(f"kind must be one of {KINDS}, not {kind!r}")
+    online = local_free if local_online is None else (local_online or local_free)
+    if gpus_needed <= 1:
+        if kind == "long" and online:
+            return "local"
+        if local_free and local_queued == 0:
+            return "local"
     return "cloud" if cloud_ready else "none"
+
+
+@dataclass(frozen=True)
+class GpuChoice:
+    gpu: str
+    est_minutes: float  # on the chosen card
+    needs_approval: bool  # a faster card for longer than ASK_ABOVE_MINUTES, not yet approved
+
+
+def pick_gpu(est_4090_minutes: float = 0.0, approved: bool = False) -> GpuChoice:
+    """The pod card for a job: a 4090 unless it would run over an hour on one.
+
+    A faster-card job longer than ASK_ABOVE_MINUTES needs Tora's go-ahead first; without it the job
+    stays on a 4090 (slower, never more expensive than planned).
+    """
+    if est_4090_minutes <= FAST_GPU_AFTER_MINUTES:
+        return GpuChoice(DEFAULT_GPU, est_4090_minutes, False)
+    fast = est_4090_minutes / FAST_GPU_SPEEDUP
+    if fast > ASK_ABOVE_MINUTES and not approved:
+        return GpuChoice(DEFAULT_GPU, est_4090_minutes, True)
+    return GpuChoice(FAST_GPU, fast, False)
 
 
 def wait_for(predicate: Callable[[], bool], timeout_s: float, interval_s: float = 10.0,
@@ -250,6 +334,11 @@ def main(argv: list[str] | None = None) -> int:
     k.add_argument("--repo", required=True)
     k.add_argument("--local-label", default="local-gpu")
     k.add_argument("--gpus", type=int, default=1)
+    k.add_argument("--kind", default="short", choices=KINDS,
+                   help="short: PR/push checks, overflow to pods; long: nightly, soak, renders, big sims, wait for local")
+    g = sub.add_parser("pick-gpu", help="print the pod GPU type for a job of the given 4090 length")
+    g.add_argument("--est-minutes", type=float, default=0.0, help="estimated run time on a 4090")
+    g.add_argument("--approved", action="store_true", help="Tora approved a long faster-card run")
     m = sub.add_parser("pick-image", help="print the pod image to use (prebuilt if pullable)")
     m.add_argument("--image", default=PREBUILT_IMAGE)
     t = sub.add_parser("terminate", help="terminate a pod (no error if already gone)")
@@ -265,8 +354,25 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "pick":
         pat = os.environ.get("GH_RUNNER_PAT", "")
         free = bool(pat) and local_runner_free(a.repo, a.local_label, pat)
+        online = free or (bool(pat) and a.kind == "long" and local_runner_online(a.repo, a.local_label, pat))
+        queued = 0
+        if pat and free and a.kind == "short":
+            # listing queued jobs needs Actions read: the workflow's own token has it, the runner PAT may not
+            try:
+                queued = local_queue(a.repo, a.local_label, os.environ.get("GH_ACTIONS_TOKEN") or pat)
+            except (RunPodError, OSError) as exc:
+                print(f"::warning::could not read the job queue ({exc}); assuming it is empty", file=sys.stderr)
         cloud_ready = bool(pat) and bool(os.environ.get("RUNPOD_API_KEY"))
-        print(pick_target(local_free=free, cloud_ready=cloud_ready, gpus_needed=a.gpus))
+        print(pick_target(local_free=free, cloud_ready=cloud_ready, gpus_needed=a.gpus, kind=a.kind,
+                          local_online=online, local_queued=queued))
+        return 0
+
+    if a.cmd == "pick-gpu":
+        choice = pick_gpu(a.est_minutes, a.approved)
+        if choice.needs_approval:
+            print(f"::warning::about {a.est_minutes / FAST_GPU_SPEEDUP:.0f} min on a faster card needs Tora's "
+                  "go-ahead (rerun with approved): staying on a 4090", file=sys.stderr)
+        print(choice.gpu)
         return 0
 
     if a.cmd == "pick-image":

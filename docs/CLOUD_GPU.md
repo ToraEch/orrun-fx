@@ -62,6 +62,25 @@ from GitHub -> Settings -> Actions -> Runners -> New self-hosted runner
 - pull requests with the `gpu` label
 - by hand: Actions -> gpu-tests -> Run workflow (GPU type and deadline are inputs)
 
+## Which GPU a job gets
+
+Tora's rules (December 2026): the local 4090 costs nothing, so it goes to the big jobs, and nothing
+waits for it that a pod could do now.
+
+| Job | Kind | Where it runs |
+| --- | --- | --- |
+| Push and PR checks (`gpu-tests`, default) | short | the local 4090 if it is idle with no job queued for it; otherwise its own 4090 pod at once |
+| Nightly, soak, big sims (`gpu-tests` with kind=long) | long | the local 4090, waiting for it if busy; a pod only if it is offline |
+| Renders (`look-test`) | long | the local 4090, waiting for it if busy; a pod only if it is offline or force_cloud is set |
+
+- No cap on pods running at once: each short run starts its own. Push runs no longer queue behind
+  each other either (each has its own concurrency group); a new PR push still cancels that PR's older run.
+- Pod card: an RTX 4090. A faster card (`FAST_GPU`, an RTX 5090; H100 or B200 only by hand and never for renders) only for a job estimated at over an hour on
+  a 4090 (`est_minutes` input, `runpod.py pick-gpu`). If it would still run over 30 minutes on the
+  faster card, ask Tora first and go ahead if there is no reply within 10 minutes (`approved` input);
+  without approval the job stays on a 4090.
+- Routing code: `pick_target` and `pick_gpu` in `src/orrunfx/cloud/runpod.py`.
+
 ## Safety rails
 
 - The runner is **ephemeral**: it takes exactly one job, then the pod terminates
