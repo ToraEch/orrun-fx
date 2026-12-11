@@ -53,6 +53,15 @@ orrun-fx installs and runs like any Windows program: an installer, a Start menu 
 - **Updates:** versioned releases on GitHub with an in-app "new version available" check.
 - **From phase 1:** every merged PR builds an installer in CI, so the app is always installable and packaging problems surface early, not at the end.
 
+## Agent track (runs alongside every phase)
+
+Any AI model can drive orrun-fx through MCP, which is model-neutral: Claude, local models such as a Hermes agent (for example Qwen 4 35B-A3B with a 128k context), or anything else that speaks MCP.
+
+- **Verified clients:** each release is tested end to end with Claude and with a local Hermes agent: build the gate scene, run it, and read the results through MCP alone.
+- **Small-model friendly tools:** tools come in groups (scene, run, cache, and later nodes, presets, render) that a client can load one at a time. Short descriptions and compact results keep the tool list and replies small enough for a local model's context window.
+- **Shipped agent skill:** a guide that ships with the app and is readable by any agent. It covers what each node and tool does, step-by-step recipes (fluid tank, cryo pod crash, spell presets) and best practices (units, substeps, coupling choices). The same text is served as an MCP resource and installed as a Claude skill.
+- **Agent panel in the UI:** shows every call any agent makes, with one-click undo (see UI_DESIGN.md).
+
 ## UI track (runs alongside every phase)
 
 The standalone Qt 6 app grows with the engine, and each gate is run from the app, not only from scripts.
