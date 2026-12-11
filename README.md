@@ -88,3 +88,4 @@ This program is free software: you can redistribute it and/or modify it under th
 NVIDIA CUDA redistributables are not part of this repository and follow NVIDIA's own terms.
 
 Testing, including the UI stress tests: [docs/TESTING.md](docs/TESTING.md).
+Windows installer, built and tested on every PR: [docs/WINDOWS_APP.md](docs/WINDOWS_APP.md).
