@@ -328,6 +328,26 @@ def _row_extent(outline, v: float) -> tuple[float, float]:
 GAP_AT_SEAM = 0.003  # metres a ring-laid row stops short of each end
 
 
+def _ring_path(ring, depth: float) -> np.ndarray:
+    """The path a row is laid along: the ring (with half depth ``depth``) and its leads, about its centre."""
+    a, t0, t1 = float(ring[2]), float(ring[4]), float(ring[5])
+    lead0, lead1 = (float(ring[6]), float(ring[7])) if len(ring) > 6 else (0.0, 0.0)
+    th = np.radians(np.linspace(t0, t1, 361))
+    c, s = np.cos(th), np.sin(th)
+    cx, sy = np.sign(c) * np.abs(c) ** 0.5, np.sign(s) * np.abs(s) ** 0.5
+    pts = np.stack([a * cx, depth * sy], 1)
+    if lead0 > 0:
+        pts = np.vstack([pts[0] * (1 - lead0 * np.linspace(1, 0, 20)[:-1, None]), pts])
+    if lead1 > 0:
+        pts = np.vstack([pts, pts[-1] * (1 - lead1 * np.linspace(0, 1, 20)[1:, None])])
+    return pts
+
+
+def ring_length(ring) -> float:
+    """How long a row the ring takes without being made deeper (see ``ring_points``)."""
+    return float(np.linalg.norm(np.diff(_ring_path(ring, float(ring[3])), axis=0), axis=1).sum())
+
+
 def ring_points(u: np.ndarray, lo: float, width: float, ring) -> np.ndarray:
     """Lay one row of a panel, from ``lo`` to ``lo + width`` in u, along a ring by arc length.
 
@@ -340,19 +360,10 @@ def ring_points(u: np.ndarray, lo: float, width: float, ring) -> np.ndarray:
     little rather than cut into the body); the points at angles 0 and 180 stay put, so a front and a
     back panel of different widths still meet at the sides, where the seams are.
     """
-    ax, ay, a, b, t0, t1 = map(float, ring[:6])
-    lead0, lead1 = (float(ring[6]), float(ring[7])) if len(ring) > 6 else (0.0, 0.0)
-    th = np.radians(np.linspace(t0, t1, 361))
-    c, s = np.cos(th), np.sin(th)
-    cx, sy = np.sign(c) * np.abs(c) ** 0.5, np.sign(s) * np.abs(s) ** 0.5
+    ax, ay, a, b = map(float, ring[:4])
 
     def path(depth: float) -> np.ndarray:
-        pts = np.stack([a * cx, depth * sy], 1)
-        if lead0 > 0:
-            pts = np.vstack([pts[0] * (1 - lead0 * np.linspace(1, 0, 20)[:-1, None]), pts])
-        if lead1 > 0:
-            pts = np.vstack([pts, pts[-1] * (1 - lead1 * np.linspace(0, 1, 20)[1:, None])])
-        return pts
+        return _ring_path(ring, depth)
 
     def arc_of(pts: np.ndarray) -> np.ndarray:
         return np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])

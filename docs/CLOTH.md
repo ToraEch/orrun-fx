@@ -187,6 +187,33 @@ Z up, metres, a `SkelRoot` with a UsdSkel skeleton, and a collision proxy at `/<
   plus the A-pose arm angle). Pass it as an outfit spec's `body` and the patterns are drafted to that
   character. The base body measures 86 / 69 / 90 cm, arms 46 degrees down, in 0.6 s.
 
+### Dressing an outfit on a character
+
+Give an outfit spec `character: <body name>` (a still mesh collider in the scene) and `dress` drafts and
+places it on that body instead of on the box mannequin. A box mannequin cannot simply be swapped in: on
+the base body its boxes stand up to 13 cm out of the skin. So `fit.mesh_frame` reads the mannequin frame
+off the mesh itself:
+
+- **Levels** from horizontal cuts: the crotch is the first cut whose largest loop surrounds the body's
+  axis, the shoulders where the cut narrows to the neck above the armpits, knee and ankle by proportion.
+- **Layout sizes** are the body's own reach at each level (shrunk by 2^-1/4, because garments are laid on
+  power-4 superellipses around the boxes). The legs are followed cut by cut (`Frame.leg_at`), since a real
+  stance leans them out towards the feet, and a waistband slides onto the waist's own outline
+  (`Frame.waist_quarter`, the cut's convex hull) rather than onto a box.
+- **Anchors** (torso, waist, pelvis, neck) are boxes that fit inside every cut over their span (85 % of
+  the largest), so they never touch the cloth. They only carry what hangs from the body (a waistband's
+  slide, a cape's pins); the mesh itself is what the cloth rests on.
+- **Arms**: the upper arm's line comes from the arm cuts' centres; a sleeve starts as a tube wide enough
+  for every arm cut along it, and a sleeve cap's front half is found from the cap itself, since a real arm
+  reaches forward.
+
+On the InsideOut base body a sleeveless top, a short-sleeved top (with or without a hood), a skirt,
+trousers, a cape, and a top with trousers and a belt all sew shut (seams 2 to 12 mm after 1.5 s on CPU).
+Not yet: elbow and long sleeves (a straight sleeve tube catches on an arm bent at the elbow; refused for
+now) and dressing a moving body (dress it still, then animate). Zero-area triangles in a collision mesh
+are dropped, since ZOZO refuses them. Tests: `tests/cloth/test_dress_character.py`, on a figure built of
+tubes (`tests/cloth/figures.py`).
+
 Checked in `tests/cloth/test_mesh_colliders.py` with a small package written by InsideOut's own publisher
 (`tests/data/insideout`): a scarf hangs on the still body and rides along when the shot walks it and leans
 its spine. The real base body (13,718 points, 104 joints) reads in 0.3 s and builds in ZOZO cleanly.

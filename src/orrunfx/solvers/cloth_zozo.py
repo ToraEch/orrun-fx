@@ -174,6 +174,13 @@ def body_frames(m: MeshCollider) -> tuple[np.ndarray, np.ndarray, np.ndarray, fl
         raise ValueError(f"mesh collider {m.name!r}: a triangle names a point it does not have")
     if not 0.0 <= m.friction <= 2.0:
         raise ValueError(f"mesh collider {m.name!r}: friction {m.friction} is outside 0 to 2")
+    # scanned and sculpted bodies carry slivers: ZOZO refuses a zero-area collider triangle, and it stops nothing
+    e1 = frames[:, tris[:, 1]] - frames[:, tris[:, 0]]
+    e2 = frames[:, tris[:, 2]] - frames[:, tris[:, 0]]
+    area = np.linalg.norm(np.cross(e1, e2), axis=-1).min(axis=0) / 2
+    tris = tris[area > 1e-10]
+    if not len(tris):
+        raise ValueError(f"mesh collider {m.name!r} has no triangle with any area")
     return times, frames + np.asarray(m.position, float), tris, float(m.friction)
 
 
