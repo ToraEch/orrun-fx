@@ -54,6 +54,16 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 
 **Gate:** the full Orrun crash shot: impact, fire, smoke, storm and lightning, rendered in Cycles.
 
+## Space and cosmic VFX track (December 2026)
+
+Space shots (nebulae, planets, star fields) are mostly volumes and lights, so they build on the phase 3 volume stack and render in Cycles. Details and sources are in the research brief.
+
+- **Phase 2 (engine):** floating origin with double-precision positions, so planet-scale distances don't jitter; logarithmic depth in the viewport.
+- **Phase 3:** nebula generator (domain-warped noise into NanoVDB, emission channels for H-alpha / OIII / SII with natural or Hubble palette, dust absorption, stars inside as lights, optional pass through the smoke solver for shock fronts); planet atmosphere node (volume shell with physically based scattering, Bruneton / Hillaire LUTs in the viewport, Mie-based colours for alien air); star field node (catalogue or procedural, blackbody colours).
+- **Phase 5:** planet surfaces and gas giants (2D fluid on a sphere), cloud layers, rings (disk plus instanced rocks, shadows both ways), galaxy generator (density-wave spirals with star, gas and dust channels), comets, auroras, solar flares, asteroid fields, black-hole lensing pass for comp, compact Gaussian-primitive nebulae for fast previews. Space presets join the preset library.
+
+**Space gate (phase 5):** a flyby past a ringed planet with a lit atmosphere into a glowing nebula, rendered in Cycles with no visible jitter or banding.
+
 ## Studio features (approved December 2026)
 
 Spread across the phases so each lands when the parts it needs exist.
