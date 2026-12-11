@@ -95,6 +95,52 @@ modules = ["orrunfx.solvers.cloth_zozo"]
 pins = { "orrunfx.solvers.cloth_zozo:RELEASES" = "https://api.github.com/repos/st-tech/ppf-contact-solver/releases" }
 
 # ---------------------------------------------------------------------------------------------------
+[[component]]
+id = "comfyui"
+name = "ComfyUI (portable, NVIDIA)"
+purpose = "Runs the image models InsideOut paints textures with. Start it with run_nvidia_gpu.bat."
+group = "InsideOut AI painting"
+product = "insideout"
+required = false
+version = "latest"
+licence = "GPL-3.0"
+licence_url = "https://github.com/Comfy-Org/ComfyUI/blob/master/LICENSE"
+homepage = "https://github.com/Comfy-Org/ComfyUI"
+redistribute = true
+# about 2 GB with its own Python and PyTorch, so setup fetches it
+bundle = false
+platforms = ["windows"]
+source = "github-release"
+repo = "Comfy-Org/ComfyUI"
+tag = "latest"
+asset = "orrunfx.components.pickers:comfyui_windows"
+approx_size = 2_000_000_000
+extract = { strip = "ComfyUI_windows_portable/", keep = ["*"] }
+# an update keeps what the user (and setup) put inside it
+preserve = ["ComfyUI/models", "ComfyUI/custom_nodes", "ComfyUI/input", "ComfyUI/output", "ComfyUI/user"]
+dest = "{components}/comfyui"
+
+[[component]]
+id = "comfyui-ipadapter-plus"
+name = "IPAdapter Plus nodes for ComfyUI"
+purpose = "The ComfyUI nodes that load IP-Adapter, used by InsideOut's painting flow."
+group = "InsideOut AI painting"
+product = "insideout"
+required = false
+version = "a0f451a"
+licence = "GPL-3.0"
+licence_url = "https://github.com/cubiq/ComfyUI_IPAdapter_plus/blob/main/LICENSE"
+homepage = "https://github.com/cubiq/ComfyUI_IPAdapter_plus"
+redistribute = true
+bundle = false
+source = "github-commit"
+repo = "cubiq/ComfyUI_IPAdapter_plus"
+commit = "a0f451a5113cf9becb0847b92884cb10cbdec0ef"
+approx_size = 2_000_000
+extract = { strip = "ComfyUI_IPAdapter_plus-a0f451a5113cf9becb0847b92884cb10cbdec0ef/", keep = ["*"] }
+dest = "{comfyui}/custom_nodes/ComfyUI_IPAdapter_plus"
+
+# ---------------------------------------------------------------------------------------------------
 # InsideOut AI texture painting (nb_gen "sdxl_union_ipadapter" flow, the commercial-safe one).
 # They go into the ComfyUI folder the user picks; InsideOut talks to that ComfyUI on 127.0.0.1.
 

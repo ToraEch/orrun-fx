@@ -20,6 +20,8 @@ else reads that list:
 | --- | --- | --- | --- | --- | --- |
 | `steam-audio` | Steam Audio 4.8.1 (Valve): set acoustics | Orrun FX sound | Apache-2.0 | inside the installer (this platform's library only, about 53 MB) | 181 MB download |
 | `zozo` | ZOZO contact solver (st-tech): the hero cloth solver | Orrun FX cloth | Apache-2.0 | setup downloads it (newest release for this PC) | large; it carries its own Python and CUDA runtime |
+| `comfyui` | ComfyUI portable for NVIDIA (newest release), with its own Python and PyTorch | InsideOut AI texture painting | GPL-3.0 | optional download (Windows); models then go into it, and updates keep your models | about 2 GB |
+| `comfyui-ipadapter-plus` | IPAdapter Plus nodes for ComfyUI (pinned commit) | InsideOut AI texture painting | GPL-3.0 | optional download into ComfyUI's custom_nodes | small |
 | `realvisxl-v5` | RealVisXL V5.0 SDXL image model | InsideOut AI texture painting | CreativeML Open RAIL++-M (you tick "I accept") | optional download into your ComfyUI folder | 6.9 GB |
 | `controlnet-union-sdxl` | xinsir ControlNet Union SDXL ProMax | InsideOut AI texture painting | Apache-2.0 | optional download into ComfyUI | 2.5 GB |
 | `ip-adapter-plus-sdxl` | IP-Adapter Plus SDXL (ViT-H) | InsideOut AI texture painting | Apache-2.0 | optional download into ComfyUI | 0.8 GB |
@@ -29,9 +31,12 @@ Already inside the app or the add-on, so not in the list: Python, NVIDIA Warp, N
 scipy (frozen into `orrunfx.exe`), and InsideOut's Anny body data (Apache-2.0 code, CC0 data; it is baked
 into the InsideOut extension zip).
 
-Not yet in the list, because no code uses them yet: ComfyUI itself, and the audio models from the film
-audio plan (Qwen3-TTS, MeanVC, Audio2Face-3D, Stable Audio). Each gets an entry in the same change that
-starts using it.
+Not yet in the list, because no code uses them yet: the audio models from the film audio plan (Qwen3-TTS,
+MeanVC, Audio2Face-3D, Stable Audio). Each gets an entry in the same change that starts using it.
+
+ComfyUI is started by hand for now (`run_nvidia_gpu.bat` in the components folder's `comfyui`); InsideOut
+talks to it on 127.0.0.1:8188. When setup installed ComfyUI and no other folder was picked, the painting
+models go straight into it.
 
 ## Where things go
 
@@ -49,7 +54,8 @@ deletes the files setup put there; your own ComfyUI models are never touched.
 ## How downloads stay safe and resumable
 
 - Each file has a pinned size and sha256 in the list. A file that does not match is deleted, never used.
-  GitHub releases (ZOZO) are checked against the sha256 GitHub publishes for the asset.
+  GitHub releases (ZOZO, ComfyUI) are checked against the sha256 GitHub publishes for the asset. Source
+  from a GitHub repo (ComfyUI nodes) is pinned to a full commit id instead.
 - Files arrive as `name.part` and are renamed only when complete. Stopping (the Stop button, closing the
   window, a dropped connection) keeps the `.part`; the next try asks the server for the rest.
 - Network errors are retried four times with a growing wait. A missing file (404) fails at once with a

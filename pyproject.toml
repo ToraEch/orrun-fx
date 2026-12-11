@@ -21,6 +21,7 @@ dependencies = [
   "opentimelineio>=0.17",
   "pedalboard>=0.9",
   "praat-parselmouth>=0.4.4",
+  "py7zr>=0.22",  # unpacks ComfyUI's portable build (components window)
 ]
 
 [project.optional-dependencies]
