@@ -177,6 +177,9 @@ Z up, metres, a `SkelRoot` with a UsdSkel skeleton, and a collision proxy at `/<
   shot that sublayers or references the package and binds a `SkelAnimation`.
 - The proxy is fan-triangulated and posed with UsdSkel at every time code of the shot (`start` is the time
   code at t = 0); the ZOZO backend then drives the body through those poses, so cloth on it rides along.
+- A body is also an attachment target: `attach(object, where, target=<body>)` holds the points where they
+  are on the body, following their three nearest body points as it is skinned (a strap riveted to the
+  chest leans with it). On VBD the body is still, so this is a pin.
 - The result also gives the package's measurements (`insideout:measure:*`: height, mass, BMI, age), its
   version and bounds, and `body`: girths taken from the mesh the way a tape would (`cloth/fit.py`: the
   body is cut with planes, the girth is the torso loop's convex-hull perimeter; hips the widest between

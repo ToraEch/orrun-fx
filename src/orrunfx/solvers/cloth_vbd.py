@@ -452,7 +452,8 @@ class ClothSolver:
 
     def _attach(self, b, a: Attachment) -> None:
         ids = self.select(a.object, a.where, a.length)
-        if a.target == "world":
+        still_body = any(m.name == a.target and m.solver == self.name for m in self.scene.mesh_colliders)
+        if a.target == "world" or still_body:  # VBD's mesh bodies never move (a moving one needs zozo)
             if a.stiffness is None:
                 for i in ids:
                     b.particle_mass[i] = 0.0

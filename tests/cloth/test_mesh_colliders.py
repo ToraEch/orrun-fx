@@ -16,7 +16,7 @@ import pytest
 
 from orrunfx.core.commands import CommandError, Engine
 from orrunfx.core.simulation import Simulation
-from orrunfx.scene.scene import MeshCollider, Scene, Strap
+from orrunfx.scene.scene import Attachment, MeshCollider, Scene, Strap
 from orrunfx.solvers import cloth_zozo as Z
 
 DATA = Path(__file__).parents[1] / "data" / "insideout"
@@ -226,3 +226,48 @@ def test_a_scarf_rides_along_with_an_animated_character():
     # the body walked 10 cm and leaned its chest 10 cm further: the scarf on its shoulders went with it
     assert p[:, 0].mean() > 0.1
     assert p[:, 2].max() > 1.45
+
+
+def tag_on(source: Path, backend: str = "zozo") -> Scene:
+    """A leather tag riveted to the side of the body's chest (2 cm patch), hanging down beside it."""
+    s = Scene()
+    s.settings.cloth_backend = backend
+    s.mesh_colliders.append(MeshCollider("body", source=str(source)))
+    s.straps.append(Strap("tag", (0.166, 0, 1.45), (0.166, 0, 1.25), width=0.03, material="leather",
+                          resolution=0.01, across=(0, 1, 0)))  # fmt: skip
+    s.attachments.append(Attachment("tag", "start", "body", length=0.02))
+    return s
+
+
+def test_vbd_pins_to_a_still_body():
+    usd()
+    pytest.importorskip("newton")
+    sim = Simulation(tag_on(PACKAGE, "vbd"))
+    try:
+        c = sim.solvers["cloth"]
+        for _ in range(6):
+            sim.step(1)
+        top = c.positions("tag")[:, 2].max()
+        assert top == pytest.approx(1.45, abs=0.002)  # held at the rivet, not fallen
+    finally:
+        sim.close()
+
+
+@needs_zozo
+@pytest.mark.zozo
+def test_an_attachment_rides_a_skinned_body():
+    usd()
+    sim = Simulation(tag_on(SHOT))
+    try:
+        c = sim.solvers["cloth"]
+        start = [i - c.objects["tag"]["start"] for i in c.select("tag", "start")]
+        for _ in range(30):
+            sim.step(1)
+            assert c.attachment_error() < 1e-3
+        p = c.positions("tag")[start].mean(axis=0)
+        # the rivet point (0.16, 0, 1.45) leans 20 degrees about the spine joint (0, 0, 1.2) and walks 10 cm
+        a = np.radians(20)
+        want = (0.1 + 0.166 * np.cos(a) + 0.25 * np.sin(a), 0.0, 1.2 + 0.25 * np.cos(a) - 0.166 * np.sin(a))
+        assert np.allclose(p, want, atol=0.01)
+    finally:
+        sim.close()

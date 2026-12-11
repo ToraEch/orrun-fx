@@ -631,6 +631,22 @@ class ZozoClothSolver:
             if a.stiffness is not None:
                 pin.pull(float(a.stiffness))
             self.attachment_records.append(("world", ids, x.copy(), a.object, local_ids))
+        elif a.target in self.bodies:
+            # ride the body: each held point follows its nearest body points (skinned per frame), at its offset
+            from scipy.spatial import cKDTree
+
+            times, frames, _, _ = self.bodies[a.target]
+            dist, ind = cKDTree(frames[0]).query(x, k=3)
+            w = 1.0 / np.maximum(dist, 1e-6)
+            w /= w.sum(axis=1, keepdims=True)
+            offset = x - np.einsum("nk,nkd->nd", w, frames[0][ind])
+            pin = zo.pin(local_ids)
+            if a.stiffness is not None:
+                pin.pull(float(a.stiffness))
+            shift = np.asarray(zo.position, float) - x[0] if len(local_ids) == 1 else 0.0
+            for ta, tb, f in zip(times[:-1], times[1:], frames[1:], strict=True):
+                pin.move_to(np.einsum("nk,nkd->nd", w, f[ind]) + offset + shift, float(ta), float(tb))
+            self.attachment_records.append(("body", ids, (a.target, ind, w, offset), a.object, local_ids))
         elif a.target in self.colliders:
             box = self.colliders[a.target]
             m = self._pose_matrix(box, 0.0)
@@ -666,7 +682,7 @@ class ZozoClothSolver:
             self.attachment_records.append(("hardware", ids, (a.target, ind, w), a.object, local_ids))
         else:
             raise ValueError(
-                f"attachment target {a.target!r} is not 'world', hardware of this solver, or a collider coupled into it"
+                f"attachment target {a.target!r} is not 'world', hardware or a mesh body of this solver, or a collider coupled into it"
             )
 
     # -- stepping --------------------------------------------------------------------------------
@@ -780,6 +796,16 @@ class ZozoClothSolver:
                 name, local = data
                 m = self._pose_matrix(self.colliders[name], t)
                 goal = local @ m[:3, :3].T + m[:3, 3]
+            elif kind == "body":
+                name, ind, w, offset = data
+                times, frames, _, _ = self.bodies[name]
+                k = int(np.clip(np.searchsorted(times, t + 1e-9) - 1, 0, len(times) - 1))
+                if k + 1 < len(times):  # between two poses, as the pin moves
+                    s = (t - times[k]) / (times[k + 1] - times[k])
+                    pose = frames[k] * (1 - s) + frames[k + 1] * s
+                else:
+                    pose = frames[k]
+                goal = np.einsum("nk,nkd->nd", w, pose[ind]) + offset
             else:
                 name, ind, w = data
                 hv = self.positions(name)
