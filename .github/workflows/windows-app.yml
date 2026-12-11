@@ -23,7 +23,8 @@ jobs:
           python-version: "3.13"
           cache: pip
       - name: Install
-        run: python -m pip install . pyinstaller
+        # .[zozo]: the Python packages the ZOZO cloth solver imports, frozen in so a downloaded ZOZO loads
+        run: python -m pip install ".[zozo]" pyinstaller
       - name: Icon and version
         id: v
         shell: bash
@@ -33,6 +34,8 @@ jobs:
           echo "version=$base.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
       - name: Build orrunfx.exe
         run: pyinstaller --noconfirm --distpath dist --workpath build packaging/orrunfx.spec
+      - name: Bundle the components the installer ships (docs/COMPONENTS.md)
+        run: python -m orrunfx.components.cli bundle --out dist/orrunfx/components
       - name: Self-test the built app (started like a double-click, with no console)
         shell: pwsh
         run: |
@@ -64,8 +67,28 @@ jobs:
           $r = Get-Content "$env:RUNNER_TEMP\selftest-installed.json" | ConvertFrom-Json
           $r | ConvertTo-Json -Depth 5
           if (-not $r.ok) { throw "installed app failed its self-test" }
+          if ($r.checks.components.result."steam-audio".where -ne "bundled") { throw "Steam Audio was not shipped" }
+      - name: Download ZOZO through the installed app, then check the app loads it
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $dir = "$env:RUNNER_TEMP\orrun-fx"
+          Start-Process -Wait -FilePath "$dir\orrunfx.exe" -ArgumentList "--install-components","zozo","--report","$env:RUNNER_TEMP\zozo.json"
+          Get-Content "$env:RUNNER_TEMP\zozo.json"
+          $z = Get-Content "$env:RUNNER_TEMP\zozo.json" | ConvertFrom-Json
+          if (-not $z.ok) { throw "the components downloader could not install ZOZO" }
+          Start-Process -Wait -FilePath "$dir\orrunfx.exe" -ArgumentList "--self-test","$env:RUNNER_TEMP\selftest-zozo.json"
+          $r = Get-Content "$env:RUNNER_TEMP\selftest-zozo.json" | ConvertFrom-Json
+          $r.checks.components | ConvertTo-Json -Depth 5
+          if (-not $r.ok) { throw "the installed app does not load the ZOZO it downloaded" }
+      - name: Uninstall and check nothing is left
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\orrun-fx"
           Start-Process -Wait -FilePath "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES"
           if (Test-Path "$dir\orrunfx.exe") { throw "uninstall left orrunfx.exe behind" }
+          if (Test-Path "$env:LOCALAPPDATA\orrun-fx\components\zozo") { throw "uninstall left the downloaded components behind" }
       - name: Upload the installer
         uses: actions/upload-artifact@v4
         with:

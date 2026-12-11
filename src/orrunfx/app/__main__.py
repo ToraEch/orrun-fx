@@ -7,6 +7,11 @@ The packaged Windows app (orrunfx.exe) runs this too. Options:
   --self-test PATH    build and step the gate scene, open and close the window, write a JSON
                       report to PATH and exit; CI runs this on the installed app
   --version           print the version and exit
+  --components        open the setup window (downloads with a progress bar per tool) on its own;
+                      with --then-start the app opens too, setup window on top (the installer's last page)
+  --install-components IDS
+                      download components without a window ("required", "all" or ids joined by
+                      commas) and write a JSON report to --report; CI and silent installs use it
 """
 
 from __future__ import annotations
@@ -30,6 +35,10 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("scene", nargs="?", help="scene file to open")
     p.add_argument("--self-test", metavar="PATH", help="run a quick check, write a JSON report and exit")
     p.add_argument("--version", action="store_true", help="print the version and exit")
+    p.add_argument("--components", action="store_true", help="open the components setup window")
+    p.add_argument("--then-start", action="store_true", help="with --components: open the app too, setup on top")
+    p.add_argument("--install-components", metavar="IDS", help='"required", "all" or ids joined by commas')
+    p.add_argument("--report", metavar="PATH", help="where --install-components writes its JSON report")
     return p.parse_args(argv)
 
 
@@ -92,6 +101,28 @@ def self_test(report_path: str) -> int:
         stats = e.step(2)
         return {"frame": stats["frame"], "device": str(e.sim.device)}
 
+    def components():
+        """The manifest loads, the installer shipped every bundled component, and installed ones load."""
+        from ..components import load, status
+
+        m = load()
+        out = {c.id: vars(status(c)) for c in m.for_platform()}
+        if getattr(sys, "frozen", False):
+            missing = [c.id for c in m.for_platform() if c.bundle and out[c.id]["where"] != "bundled"]
+            if missing:
+                raise RuntimeError(f"the installer should have shipped {missing}")
+        if out.get("zozo", {}).get("installed"):
+            from ..solvers import cloth_zozo
+
+            ok, why = cloth_zozo.available()
+            if not ok:
+                raise RuntimeError(why)
+            out["zozo"]["loads"] = why
+        if out.get("steam-audio", {}).get("installed"):
+            out["steam-audio"]["env"] = os.environ.get("ORRUNFX_STEAMAUDIO_HOME")
+        return out
+
+    check("components", components)
     check("warp", warp)
     check("simulate", simulate)
     check("simulate_gpu", simulate_gpu)
@@ -123,12 +154,54 @@ def ensure_streams() -> None:
         sys.stderr = stream
 
 
+def offer_first_run(window) -> None:
+    """Open the setup window once, on the first start with a required component missing."""
+    from ..components import missing_required
+    from ..components.store import read_settings, write_settings
+
+    try:
+        if read_settings().get("first_run_offered") or not missing_required():
+            return
+        write_settings({"first_run_offered": True})
+    except Exception:  # noqa: BLE001 - never block start-up on this
+        return
+    window.show_components(first_run=True)
+
+
+def install_components(which: str, report_path: str | None) -> int:
+    """Download components with no window; the report says what happened to each."""
+    from ..components import load
+    from ..components.store import install_many
+
+    m = load()
+    if which == "all":
+        comps = m.for_platform()
+    elif which == "required":
+        comps = [c for c in m.for_platform() if c.required]
+    else:
+        comps = [m.get(i.strip()) for i in which.split(",") if i.strip()]
+    events: list[dict] = []
+    res = install_many(comps, lambda e: events.append(e.as_dict()) if e.state != "downloading" else None)
+    report = {"ok": not any(res.values()), "results": res, "events": events}
+    text = json.dumps(report, indent=2)
+    if report_path:
+        Path(report_path).write_text(text, encoding="utf-8")
+    else:
+        print(text)
+    return 0 if report["ok"] else 1
+
+
 def main(argv: list[str] | None = None) -> int:
     ensure_streams()
     args = parse(argv)
     if args.version:
         print(f"orrun-fx {__version__}")
         return 0
+    from ..components import activate
+
+    activate()  # point the solvers at installed and bundled components (ZOZO, Steam Audio...)
+    if args.install_components:
+        return install_components(args.install_components, args.report)
     if args.self_test:
         return self_test(args.self_test)
 
@@ -138,12 +211,25 @@ def main(argv: list[str] | None = None) -> int:
 
     app = QApplication.instance() or QApplication(sys.argv[:1])
     app.setApplicationName("orrun-fx")
+    if args.components:
+        from ..components.store import write_settings
+
+        write_settings({"first_run_offered": True})
+        if not args.then_start:
+            from .components_dialog import ComponentsDialog
+
+            ComponentsDialog(first_run=True).exec()
+            return 0
     w = MainWindow()
     if args.scene:
         w.open_path(args.scene)
     else:
         w.load_preset("fluid_tank_gate", spacing=0.05)
     w.show()
+    if args.components:
+        w.show_components(first_run=True)  # from the installer: downloads run while the app is open
+    else:
+        offer_first_run(w)
     return app.exec()
 
 

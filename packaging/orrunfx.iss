@@ -55,4 +55,10 @@ Root: HKA; Subkey: "Software\Classes\orrunfx.scene\DefaultIcon"; ValueType: stri
 Root: HKA; Subkey: "Software\Classes\orrunfx.scene\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\orrunfx.exe"" ""%1"""; Tasks: assoc
 
 [Run]
-Filename: "{app}\orrunfx.exe"; Description: "Start orrun-fx"; Flags: nowait postinstall skipifsilent
+; the cloth solver and the optional AI models are too big (or not ours) to ship inside setup.exe: this opens
+; the components window, which downloads them with a progress bar per tool (docs/COMPONENTS.md)
+Filename: "{app}\orrunfx.exe"; Parameters: "--components --then-start"; Description: "Download the cloth solver and other tools, then start orrun-fx"; Flags: nowait postinstall skipifsilent
+
+[UninstallDelete]
+; what the components window downloaded (models put into your ComfyUI folder are left alone)
+Type: filesandordirs; Name: "{localappdata}\orrun-fx\components"

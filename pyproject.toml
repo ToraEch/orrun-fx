@@ -32,6 +32,7 @@ orrunfx-mcp = "orrunfx.mcp.server:main"
 orrunfx-gate = "orrunfx.gate:main"
 orrunfx-render = "orrunfx.cloud.render:main"
 orrunfx-skill = "orrunfx.agent.cli:main"
+orrunfx-components = "orrunfx.components.cli:main"
 
 [project.gui-scripts]
 orrunfx = "orrunfx.app.__main__:main"

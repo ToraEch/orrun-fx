@@ -1,0 +1,444 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Install, find and switch on the components listed in ``components.toml``.
+
+Where things go:
+
+* the **components folder** (``ORRUNFX_COMPONENTS_HOME``, default ``%LOCALAPPDATA%\\orrun-fx\\components``
+  on Windows and ``~/.local/share/orrun-fx/components`` elsewhere) holds what setup downloads;
+* the **bundled folder** (``components`` beside ``orrunfx.exe``, or ``ORRUNFX_BUNDLED_COMPONENTS``) holds
+  what the installer shipped; it is read only;
+* **ComfyUI models** go into the ComfyUI folder the user picks (``settings.json`` in the components folder,
+  or ``ORRUNFX_COMFYUI``).
+
+Each installed component gets a marker (``.markers/<id>.json``) naming its version and files, so a
+half-finished install never counts. :func:`activate` sets the environment variables the solvers read
+(``ORRUNFX_ZOZO_ROOT``, ``ORRUNFX_STEAMAUDIO_HOME``...) unless the user already set them.
+"""
+
+from __future__ import annotations
+
+import fnmatch
+import importlib
+import json
+import os
+import shutil
+import sys
+import tarfile
+import threading
+import time
+import urllib.request
+import zipfile
+from collections.abc import Callable, Iterable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import asdict, dataclass
+from pathlib import Path
+
+from . import fetch
+from .manifest import Component, FileSpec, Manifest, load, platform_tokens
+
+MARKERS = ".markers"
+CACHE = ".cache"
+WORKERS = 3  # downloads at once
+
+
+# -- folders ----------------------------------------------------------------------------------------
+def components_home() -> Path:
+    env = os.environ.get("ORRUNFX_COMPONENTS_HOME")
+    if env:
+        return Path(env)
+    if sys.platform.startswith("win"):
+        return Path(os.environ.get("LOCALAPPDATA") or Path.home() / "AppData" / "Local") / "orrun-fx" / "components"
+    base = os.environ.get("XDG_DATA_HOME") or Path.home() / ".local" / "share"
+    return Path(base) / "orrun-fx" / "components"
+
+
+def bundled_home() -> Path | None:
+    env = os.environ.get("ORRUNFX_BUNDLED_COMPONENTS")
+    if env:
+        return Path(env)
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent / "components"
+    return None
+
+
+def settings_path(home: Path | None = None) -> Path:
+    return (home or components_home()) / "settings.json"
+
+
+def read_settings(home: Path | None = None) -> dict:
+    try:
+        return json.loads(settings_path(home).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return {}
+
+
+def write_settings(values: dict, home: Path | None = None) -> None:
+    p = settings_path(home)
+    p.parent.mkdir(parents=True, exist_ok=True)
+    merged = {**read_settings(home), **values}
+    p.write_text(json.dumps(merged, indent=2), encoding="utf-8")
+
+
+def comfyui_dir(home: Path | None = None) -> Path:
+    env = os.environ.get("ORRUNFX_COMFYUI")
+    if env:
+        return Path(env)
+    s = read_settings(home).get("comfyui")
+    return Path(s) if s else Path.home() / "ComfyUI"
+
+
+def dest_of(c: Component, home: Path | None = None) -> Path:
+    home = home or components_home()
+    text = c.dest.replace("{components}", str(home)).replace("{comfyui}", str(comfyui_dir()))
+    for k, v in platform_tokens().items():
+        text = text.replace("{" + k + "}", v)
+    return Path(text)
+
+
+# -- status -----------------------------------------------------------------------------------------
+@dataclass
+class Status:
+    id: str
+    installed: bool
+    where: str | None = None  # "bundled" or "user"
+    version: str = ""
+    dest: str = ""
+
+
+def _marker(home: Path, cid: str) -> Path:
+    return home / MARKERS / f"{cid}.json"
+
+
+def _read_marker(home: Path, c: Component) -> dict | None:
+    try:
+        m = json.loads(_marker(home, c.id).read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    dest = Path(m.get("dest", ""))
+    if not dest.is_absolute():  # inside the folder it was installed under (bundled copies move with the app)
+        dest = home / dest
+    m["dest"] = str(dest)
+    if not dest.is_dir() or not all((dest / f).exists() for f in m.get("files", [])):
+        return None  # the files were moved or deleted since
+    return m
+
+
+def status(c: Component, home: Path | None = None) -> Status:
+    home = home or components_home()
+    for where, h in (("user", home), ("bundled", bundled_home())):
+        if h is None:
+            continue
+        m = _read_marker(h, c)
+        if m is not None:
+            return Status(c.id, True, where, m.get("version", ""), m.get("dest", ""))
+    return Status(c.id, False)
+
+
+def missing_required(manifest: Manifest | None = None, product: str = "orrun-fx") -> list[Component]:
+    manifest = manifest or load()
+    return [c for c in manifest.for_platform() if c.required and c.product == product and not status(c).installed]
+
+
+# -- environment ------------------------------------------------------------------------------------
+def _found(dest: Path, rel: str) -> Path | None:
+    """The shallowest folder under ``dest`` that holds ``rel``."""
+    queue = [dest]
+    while queue:
+        d = queue.pop(0)
+        if (d / rel).exists():
+            return d
+        try:
+            queue += sorted(p for p in d.iterdir() if p.is_dir() and not p.name.startswith(".") and p.name != "__pycache__")
+        except OSError:
+            continue
+    return None
+
+
+def env_for(c: Component, st: Status) -> dict[str, str]:
+    if not st.installed:
+        return {}
+    dest = Path(st.dest)
+    home = dest
+    # {components} in env means the folder the component was installed under (user or bundled)
+    for h in (components_home(), bundled_home()):
+        if h is not None and (h == dest or h in dest.parents):
+            home = h
+            break
+    out = {}
+    for k, v in c.env.items():
+        if v.startswith("{found:") and v.endswith("}"):
+            hit = _found(dest, v[len("{found:"):-1])
+            if hit is None:
+                continue
+            out[k] = str(hit)
+        else:
+            out[k] = v.replace("{components}", str(home)).replace("{dest}", str(dest))
+    return out
+
+
+def activate(manifest: Manifest | None = None) -> dict[str, str]:
+    """Point the app at every installed component. Variables the user set already win. Returns what was set."""
+    try:
+        manifest = manifest or load()
+    except Exception:  # noqa: BLE001 - a broken manifest must never stop the app from starting
+        return {}
+    done = {}
+    for c in manifest.for_platform():
+        for k, v in env_for(c, status(c)).items():
+            if k not in os.environ:
+                os.environ[k] = v
+                done[k] = v
+    return done
+
+
+# -- installing -------------------------------------------------------------------------------------
+@dataclass
+class Event:
+    id: str
+    state: str  # queued resolving downloading unpacking done failed cancelled
+    done: int = 0
+    total: int = 0
+    message: str = ""
+    speed: float = 0.0  # bytes per second, smoothed
+
+    @property
+    def fraction(self) -> float:
+        return min(1.0, self.done / self.total) if self.total else 0.0
+
+    def as_dict(self) -> dict:
+        return asdict(self)
+
+
+Listener = Callable[[Event], None]
+
+
+def _picker(spec: str) -> Callable[[list[str]], str]:
+    mod, fn = spec.split(":", 1)
+    return getattr(importlib.import_module(mod), fn)
+
+
+def _github_json(url: str) -> object:
+    headers = {"Accept": "application/vnd.github+json", "User-Agent": fetch.USER_AGENT}
+    token = os.environ.get("GITHUB_TOKEN") or os.environ.get("GH_TOKEN")
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    with urllib.request.urlopen(urllib.request.Request(url, headers=headers), timeout=60) as r:  # noqa: S310
+        return json.load(r)
+
+
+def resolve(c: Component) -> tuple[list[FileSpec], str]:
+    """The files to fetch and the version they are. GitHub releases are looked up now."""
+    if c.source == "url":
+        return list(c.files), c.version
+    api = f"https://api.github.com/repos/{c.repo}/releases"
+    if c.tag == "latest":
+        releases = [r for r in _github_json(f"{api}?per_page=50") if not r.get("draft")
+                    and not any(r["tag_name"].startswith(s) for s in c.skip_tags)]
+    else:
+        releases = [_github_json(f"{api}/tags/{c.tag}")]
+    pick = _picker(c.asset)
+    for rel in releases:
+        assets = {a["name"]: a for a in rel.get("assets", [])}
+        try:
+            name = pick(list(assets))
+        except (RuntimeError, ValueError):
+            continue
+        a = assets[name]
+        digest = (a.get("digest") or "").removeprefix("sha256:") or None
+        spec = FileSpec(url=a["browser_download_url"], sha256=digest or "", size=int(a["size"]), path=name,
+                        extract={"strip": "", "keep": ["*"]})
+        return [spec], rel["tag_name"]
+    raise fetch.DownloadError(f"{c.id}: no release of {c.repo} has a file for this machine")
+
+
+def _safe_join(root: Path, rel: str) -> Path | None:
+    out = (root / rel).resolve()
+    return out if out == root.resolve() or root.resolve() in out.parents else None
+
+
+def _unpack(archive: Path, staging: Path, rules: dict) -> list[str]:
+    tokens = platform_tokens()
+    strip = rules.get("strip", "")
+    keep = [k.format(**tokens) for k in rules.get("keep", ["*"])]
+    written = []
+
+    def want(name: str) -> str | None:
+        if strip:
+            if strip not in name:
+                return None
+            name = name.split(strip, 1)[1]
+        if not name or name.endswith("/"):
+            return None
+        return name if any(fnmatch.fnmatch(name, k) for k in keep) else None
+
+    lower = archive.name.lower()
+    if lower.endswith(".zip"):
+        with zipfile.ZipFile(archive) as z:
+            for info in z.infolist():
+                rel = want(info.filename)
+                if rel is None or info.is_dir():
+                    continue
+                out = _safe_join(staging, rel)
+                if out is None:
+                    raise fetch.DownloadError(f"{archive.name}: {info.filename} would land outside the folder")
+                out.parent.mkdir(parents=True, exist_ok=True)
+                with z.open(info) as src, open(out, "wb") as dst:
+                    shutil.copyfileobj(src, dst, fetch.CHUNK)
+                written.append(rel)
+    elif lower.endswith((".tar.gz", ".tgz", ".tar.xz", ".tar")):
+        with tarfile.open(archive) as t:
+            members = []
+            for m in t.getmembers():
+                rel = want(m.name)
+                if rel is None or not (m.isfile() or m.issym()):
+                    continue
+                m.name = rel
+                members.append(m)
+            t.extractall(staging, members=members, filter="data")
+            written += [m.name for m in members if m.isfile()]
+    else:
+        raise fetch.DownloadError(f"{archive.name}: unpacking this kind of archive is not supported")
+    if not written:
+        raise fetch.DownloadError(f"{archive.name}: nothing in it matched {keep}")
+    return written
+
+
+class _Meter:
+    """Adds up the bytes of a component's files and smooths the speed."""
+
+    def __init__(self, c: Component, files: list[FileSpec], emit: Listener):
+        self.c, self.emit = c, emit
+        self.total = sum(f.size for f in files)
+        self.base = 0
+        self.t0, self.b0, self.speed = time.monotonic(), 0, 0.0
+
+    def __call__(self, done: int, total: int) -> None:
+        now = time.monotonic()
+        absolute = self.base + done
+        dt = now - self.t0
+        if dt >= 0.5:
+            inst = (absolute - self.b0) / dt
+            self.speed = inst if self.speed == 0 else 0.7 * self.speed + 0.3 * inst
+            self.t0, self.b0 = now, absolute
+        self.emit(Event(self.c.id, "downloading", absolute, self.total, speed=self.speed))
+
+    def next_file(self, size: int) -> None:
+        self.base += size
+
+
+def install(c: Component, emit: Listener | None = None, cancel: threading.Event | None = None,
+            home: Path | None = None, keep_cache: bool = False) -> Status:
+    """Download, check and unpack one component. Raises on failure; ``emit`` hears every step."""
+    home = home or components_home()
+    emit = emit or (lambda e: None)
+    if not c.supported():
+        raise fetch.DownloadError(f"{c.name} is not available for this platform")
+    emit(Event(c.id, "resolving", 0, c.size, "finding the download"))
+    files, version = resolve(c)
+    dest = dest_of(c, home)
+    cache = home / CACHE / c.id
+    meter = _Meter(c, files, emit)
+    fetched = []
+    for f in files:
+        target = cache / (f.path or Path(f.url).name)
+        fetch.download(f.url, target, size=f.size, sha256=f.sha256 or None, progress=meter, cancel=cancel)
+        meter.next_file(f.size)
+        fetched.append((f, target))
+    emit(Event(c.id, "unpacking", meter.total, meter.total, "unpacking"))
+    if cancel is not None and cancel.is_set():
+        raise fetch.Cancelled(c.id)
+    archives = [(f, t) for f, t in fetched if f.extract is not None]
+    plain = [(f, t) for f, t in fetched if f.extract is None]
+    names: list[str] = []
+    if archives:
+        # unpack beside the destination, then swap it in, so a failed unpack leaves the old version working
+        staging = dest.with_name(dest.name + ".staging")
+        shutil.rmtree(staging, ignore_errors=True)
+        staging.mkdir(parents=True)
+        for f, t in archives:
+            names += _unpack(t, staging, f.extract or {})
+        for f, t in plain:
+            shutil.copy2(t, staging / f.path)
+            names.append(f.path)
+        if dest.exists():
+            shutil.rmtree(dest)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(staging, dest)
+    else:
+        # loose files (models) go into a folder that may hold other things: only our files are touched
+        dest.mkdir(parents=True, exist_ok=True)
+        for f, t in plain:
+            out = dest / f.path
+            out.parent.mkdir(parents=True, exist_ok=True)
+            if keep_cache:
+                shutil.copy2(t, out)
+            else:
+                os.replace(t, out)
+            names.append(f.path)
+    marker = _marker(home, c.id)
+    marker.parent.mkdir(parents=True, exist_ok=True)
+    try:
+        stored = dest.relative_to(home).as_posix()
+    except ValueError:
+        stored = str(dest)
+    marker.write_text(json.dumps({"id": c.id, "version": version, "dest": stored, "files": sorted(names)},
+                                 indent=2), encoding="utf-8")
+    if not keep_cache:
+        shutil.rmtree(cache, ignore_errors=True)
+    st = status(c, home)
+    emit(Event(c.id, "done", meter.total, meter.total, f"installed {version}".strip()))
+    return st
+
+
+def uninstall(c: Component, home: Path | None = None) -> bool:
+    """Remove a downloaded component (never a bundled one). Returns whether anything was removed."""
+    home = home or components_home()
+    m = _read_marker(home, c)
+    marker = _marker(home, c.id)
+    if m is None:
+        marker.unlink(missing_ok=True)
+        return False
+    dest = Path(m["dest"])
+    if c.uses_comfyui:
+        for f in m["files"]:
+            (dest / f).unlink(missing_ok=True)
+    else:
+        shutil.rmtree(dest, ignore_errors=True)
+    marker.unlink(missing_ok=True)
+    return True
+
+
+def install_many(components: Iterable[Component], emit: Listener | None = None,
+                 cancel: threading.Event | None = None, workers: int = WORKERS, home: Path | None = None
+                 ) -> dict[str, str | None]:
+    """Install several at once. Returns {id: None if it worked, else the reason}. One failure stops no other."""
+    emit = emit or (lambda e: None)
+    comps = list(components)
+    lock = threading.Lock()
+
+    def safe(e: Event) -> None:
+        with lock:
+            emit(e)
+
+    for c in comps:
+        safe(Event(c.id, "queued", 0, c.size))
+
+    def one(c: Component) -> str | None:
+        try:
+            install(c, safe, cancel, home)
+            return None
+        except fetch.Cancelled:
+            safe(Event(c.id, "cancelled", message="stopped; it resumes where it left off"))
+            return "cancelled"
+        except Exception as e:  # noqa: BLE001 - every failure is reported in the window, per component
+            safe(Event(c.id, "failed", message=str(e)))
+            return str(e)
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        results = list(pool.map(one, comps))
+    return {c.id: r for c, r in zip(comps, results, strict=True)}
+
+
+__all__ = ["Event", "Status", "activate", "bundled_home", "comfyui_dir", "components_home", "dest_of", "env_for",
+           "install", "install_many", "missing_required", "read_settings", "resolve", "status", "uninstall",
+           "write_settings"]
