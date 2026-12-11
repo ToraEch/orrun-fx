@@ -4,7 +4,7 @@ Dec 11, 2026 · Live version: https://claude.ai/artifact/BaNZA2vW7WkDTcub8TmN7o
 
 ## Summary
 
-The pipeline is worth building as a sister tool to InsideOut and Orrun FX. It is an independent experiment that owns its whole stack, from bones to splats, and only reads InsideOut and Orrun FX for ideas and reusable code. It follows their conventions so the projects could merge later if splats prove better. It targets film, cinematic and VR characters, uses free tools only, and is licensed GPL-3.0-or-later like its sister projects. As of December 2026 every layer has a working precedent: biomechanical skeletons (SKEL), muscles inferred under sliding skin (SOMA), Gaussians driven by position based dynamics (PBDyG), relightable full-body Gaussian avatars (Meta), and native rigged splats in Houdini 22. No one has stacked them into one character built from the inside out.
+The pipeline is worth building as a sister tool to InsideOut and Orrun FX. It is an independent experiment that owns its whole stack, from bones to splats, and only reads InsideOut and Orrun FX for ideas and reusable code. It reuses their file conventions where that costs nothing, and picks its own body model and splat stack wherever research favors something else for splats. It targets film, cinematic and VR characters, uses free tools only, and is licensed GPL-3.0-or-later like its sister projects. As of December 2026 every layer has a working precedent: biomechanical skeletons (SKEL), muscles inferred under sliding skin (SOMA), Gaussians driven by position based dynamics (PBDyG), relightable full-body Gaussian avatars (Meta), and native rigged splats in Houdini 22. No one has stacked them into one character built from the inside out.
 
 The character is five layers, each driven by the one below it:
 
@@ -18,40 +18,40 @@ The main risks are relighting quality under heavy deformation, the lack of a fil
 
 ## Status, architecture and conventions
 
-**Status (11 December 2026):** research and roadmap done; no code yet. Next is the phase 1 spike: splats bound to an Anny body stored as a USD package in InsideOut's layout.
+**Status (11 December 2026):** research and roadmap done; no code yet. Next is the phase 1 spike: 2D Gaussian surfels bound to an MHR body, stored as a USD package.
 
 **Architecture**
 
-- `core/` is pure Python, numpy and NVIDIA Warp, testable without any host app, matching Orrun FX's GPU stack.
+- `core/` is Python on PyTorch: gsplat for splat fitting and rendering, NVIDIA Warp for simulation, sharing GPU arrays. Testable without any host app.
 - One command API. The UI, a headless CLI and the MCP server all call the same commands, so agents are never second-class.
 - Each character is our own versioned USD package laid out like InsideOut's (body, rig, anatomy, splats, proxy collider), so either project could open the other's files.
-- A Warp splat rasterizer gives interactive preview and turntables; a Blender viewer add-on shows splat characters inside Blender.
+- gsplat gives interactive preview and turntables; a Blender viewer add-on shows splat characters inside Blender.
 
 **Design decisions**
 
 | Area | Decision | Why |
 | --- | --- | --- |
-| Body source | Anny body model used directly, stored in InsideOut's USD layout | Same commercial-safe base InsideOut chose, with no dependency on it; InsideOut packages can still be opened for comparison |
+| Body source | Meta MHR (Momentum Human Rig) | Apache-2.0; 7 mesh LODs for dense splat binding; differentiable in PyTorch; skeleton separate from shape; SAM 3D Body fits it from one image; converts to SMPL so research code can be reused |
 | Host | Own Warp core plus Blender add-on; no Houdini dependency | Free tools only, same as the sister projects; Houdini 22 stays a reference |
 | Muscles | Distance-field volumes by origin and insertion joint, constant volume, smooth union at joints | Fast and art-directable; this project owns all its simulation, with a slower hero tier later |
 | Appearance | Per-splat albedo, roughness and InsideOut's layered skin parameters (melanin, blood), lit at render time | Relights correctly; borrows the idea of InsideOut's NIST-fitted skin model |
-| Splat binding | Each splat stores rest triangle, barycentric coordinates and normal offset on the package body | No UVs; follows UsdSkel skinning and our skin sliding |
+| Splat binding | 2D Gaussian surfels on skin triangles storing rest triangle, barycentric coordinates, normal offset and tangent-frame rotation; 3D Gaussians only for hair and fuzz | Surfels give exact normals for relighting (as in GTAvatar); no UVs; follows skinning and skin sliding; fitted and rendered with gsplat (Apache-2.0, supports 2DGS and 3DGUT) |
 | Agents | MCP over the full command API, with `render` and `validate` returning images and structured errors | Agents check their own work like a person |
 
 **Formats and coordinate conventions** (matching InsideOut's package so files stay interchangeable)
 
-- Metres, Z up, -Y front, character's left on +X, A-pose rest. Skeleton is a UsdSkel rig using InsideOut's joint naming where it applies.
+- Metres, Z up, -Y front, character's left on +X, A-pose rest. Skeleton is MHR's, written as UsdSkel and converted to this frame on load.
 - Our package adds layers: `anatomy.usda` (muscle prims naming origin and insertion joint paths, profile, volume; fat thickness as a primvar on the body), `splats.usda` (an OpenUSD 26.03 `ParticleField3DGaussianSplat` prim plus binding primvars), `proxy` mesh tagged `insideout:collider=true` so Orrun FX can collide cloth with a splat character.
 - `versions.json` fingerprint in the same style versions each package.
-- Static export to glTF `KHR_gaussian_splatting`; neither glTF nor USD defines skinned splats yet, so skinning stays in our binding primvars.
+- PLY and SPZ import and export for research tools; static export to glTF `KHR_gaussian_splatting`; neither glTF nor USD defines skinned splats yet, so skinning stays in our binding primvars.
 
 **Licences of models and data**
 
 | Item | Licence | Use |
 | --- | --- | --- |
 | This project | GPL-3.0-or-later | Code |
-| Anny | Apache-2.0 | Body base |
-| ICT-FaceKit (if used) | MIT | Face shapes |
+| Meta MHR | Apache-2.0 | Body base |
+| gsplat | Apache-2.0 | Splat fitting and rendering |
 | Z-Anatomy | CC BY-SA, non-commercial parts excluded | Muscle origins, insertions, shapes |
 | NVIDIA Warp | Apache-2.0 | GPU kernels |
 | OpenUSD | Tomorrow Open Source Technology License (Apache-2.0 based) | Files |
@@ -92,7 +92,7 @@ Anatomy should be a set of rules the body is generated from, not a mesh people s
 
 **Where the data comes from**
 
-- **Skeleton and body:** We use the Anny body (Apache-2.0), the same base InsideOut chose. Joint centers and limits are fitted to our rig from public biomechanics papers. SKEL and BSM are read for method only: their research licence rules them out of anything we ship.
+- **Skeleton and body:** We use Meta's MHR body (Apache-2.0), whose skeleton is separate from its shape. Joint centers and limits are refined on that rig from public biomechanics papers. SKEL and BSM are read for method only: their research licence rules them out of anything we ship.
 - **Muscle shapes and attachments:** Z-Anatomy (CC BY-SA, non-commercial parts excluded, the same line InsideOut draws) gives origins, insertions and shapes. Published biomechanics models such as OpenSim's are used for lines of action where their licences allow.
 - **Muscle behavior under skin:** SOMA shows muscle bulge and skin sliding can be learned from multi-view video, which is a route to our own data later.
 
@@ -114,7 +114,7 @@ Because color lives in a rest-space field on the skin, any source that can be pr
 1. **Synthetic capture from a polygon character.** Render a textured mesh character in flat light from known cameras and fit splats to it. Houdini 22 already trains splats from Karma renders this way. It is also how an InsideOut character could be brought over for a side-by-side test.
 2. **Painting in rest space.** Artists paint albedo, roughness and procedural detail (pores, freckles, scales) directly on the rest-pose skin, like vertex painting on a dense surface.
 3. **AI texture or concept art.** Render the rest-pose body from several views, have an image model generate consistent textured views from the concept, then optimize the albedo field to match them. Generated images carry baked lighting, so a delighting step runs before baking.
-4. **Image-to-avatar models.** Models such as GenLCA produce an animatable splat human from text or images. We fit our skeleton and body parameters to its output and transfer only its colors, keeping our anatomy underneath.
+4. **Image-to-avatar models.** Models such as GenLCA produce an animatable splat human from text or images, and SAM 3D Body recovers MHR body parameters from a single image. We fit our skeleton and body parameters to its output and transfer only its colors, keeping our anatomy underneath.
 
 ## Agent control through MCP
 
@@ -141,9 +141,9 @@ Yes, for a defined group, if it lives inside the tools they already use and can 
 
 ## Phased roadmap
 
-Build our own Warp core on USD packages in InsideOut's layout and a Blender viewer, with the command API and MCP server from the first phase so agents can drive every step. Each phase ends at a gate that must pass before the next starts.
+Build on PyTorch (gsplat for splats, Warp for simulation) with USD packages and a Blender viewer, with the command API and MCP server from the first phase so agents can drive every step. Each phase ends at a gate that must pass before the next starts.
 
-1. **Spike: splats on a skinned body.** Bind splats to an Anny body in rest space, color them from a UDIM skin texture, and stretch covariance with the skin. Gate: no holes or smearing at 1.5x local stretch.
+1. **Spike: splats on a skinned body.** Bind splats to an MHR body in rest space as 2D surfels, color them from a skin texture, and stretch covariance with the skin. Gate: no holes or smearing at 1.5x local stretch.
 2. **Anatomy core.** Bone template, distance-field muscles with origin, insertion and constant volume, parameter ranges, and the validator. MCP commands for each. Gate: elbow and shoulder bulge read as believable; the validator rejects deliberately broken bodies.
 3. **Fat and skin.** Simulated fat layer and sliding skin over the muscle field, with jiggle. Gate: skin slides instead of stretching over a flexing biceps; jiggle settles without jitter.
 4. **Appearance.** Rest-space albedo field, relighting with skin normals, density tied to stretch, compression wrinkles. Gate: one character renders correctly under three HDRIs in extreme poses.
@@ -171,8 +171,8 @@ The three projects are independent. This one is an untested experiment, so it ow
 
 | Area | Already in InsideOut or Orrun FX | What this project does about it |
 | --- | --- | --- |
-| Body base | Anny body baked for Blender, evaluator matched to 1e-5 m | Uses Anny directly; can read InsideOut's evaluator code for ideas |
-| Package format | Versioned USD package, Z up, metres, A-pose, `versions.json` fingerprint | Copies the layout and conventions so files open in both |
+| Body base | Anny body baked for Blender, evaluator matched to 1e-5 m | Uses MHR instead: dense LODs and single-image fitting suit splats better; Anny stays the right choice for InsideOut's quad meshes |
+| Package format | Versioned USD package, Z up, metres, A-pose, `versions.json` fingerprint | Copies the layout and units so side-by-side tests are easy |
 | Skin look | UDIM layered skin (melanin, blood) fitted to NIST spectra | Borrows the skin model idea for per-splat parameters |
 | Anatomy | Planned lifestyle sliders; hero muscles from Z-Anatomy with Hill-type activation | Builds its own distance-field muscles and validator; compares notes |
 | Flesh simulation | Orrun FX plans tetrahedral muscle, fat and sliding skin | Builds its own fast field tier and a hero tier later; worth comparing results |
@@ -218,3 +218,7 @@ Polygons lead everything today because no splat character exists yet; the scorec
 * [OpenUSD v26.03 adds Gaussian splat ParticleField schemas](https://aousd.org/blog/openusd-v26-03/) (Alliance for OpenUSD)
 * [Anny: a free-to-use 3D human parametric model](https://europe.naverlabs.com/blog/anny-a-free-to-use-3d-human-parametric-model-for-all-ages/) (NAVER Labs Europe)
 * [InsideOut and Orrun FX roadmaps](https://claude.ai/artifact/61NZNWZheMbas1gar7BVWW) (sister projects' briefing)
+
+- [MHR: Momentum Human Rig](https://facebookresearch.github.io/MHR) (Meta; code and Apache-2.0 licence on [GitHub](https://github.com/facebookresearch/MHR))
+- [gsplat](https://github.com/nerfstudio-project/gsplat) (Apache-2.0)
+- [GTAvatar: relightable 2D Gaussian avatars with PBR textures](https://arxiv.org/html/2512.09162v2)
