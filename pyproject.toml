@@ -32,6 +32,7 @@ orrunfx-mcp = "orrunfx.mcp.server:main"
 orrunfx-gate = "orrunfx.gate:main"
 orrunfx-render = "orrunfx.cloud.render:main"
 orrunfx-skill = "orrunfx.agent.cli:main"
+orrunfx-audio = "orrunfx.audio.cli:main"
 
 [project.gui-scripts]
 orrunfx = "orrunfx.app.__main__:main"
@@ -43,5 +44,6 @@ packages = ["src/orrunfx"]
 pythonpath = ["src"]
 markers = [
   "slow: runs a simulation for several seconds (deselect with -m 'not slow')",
+  "steam: needs Steam Audio (orrunfx-audio fetch-steam-audio); skipped when it is not installed",
   "zozo: needs the ZOZO contact solver (ORRUNFX_ZOZO_ROOT); skipped when it is not installed",
 ]

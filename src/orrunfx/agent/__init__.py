@@ -32,6 +32,10 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "cache": ("start_recording", "export_cache"),
     "history": ("undo", "redo", "get_history"),
     "markers": ("add_marker", "remove_marker", "list_markers"),
+    "acoustics": ("acoustics_status", "acoustics_fetch_steam_audio", "acoustics_load", "acoustics_export_blend",
+                  "acoustics_box", "acoustics_add_box", "acoustics_place", "acoustics_remove",
+                  "acoustics_set_material", "acoustics_materials", "acoustics_estimate", "acoustics_bake",
+                  "acoustics_convolve"),
 }  # fmt: skip
 
 
