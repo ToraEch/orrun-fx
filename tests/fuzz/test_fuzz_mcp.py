@@ -14,7 +14,7 @@ from hypothesis import strategies as st
 from mcp import Client
 from orrunfx_strategies import command_call, garbage, nasty_text
 
-from conftest import examples
+from orrunfx_testing import examples
 from orrunfx.core.commands import COMMANDS, Engine
 from orrunfx.mcp.server import create_server
 

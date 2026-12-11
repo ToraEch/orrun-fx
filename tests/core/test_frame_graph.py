@@ -53,7 +53,7 @@ def test_reset_records_again():
 
 def test_odd_rigid_substeps_step_directly():
     scene = fluid_tank_gate(spacing=0.12, device="cpu")
-    sim = Simulation(scene, substeps=3)
+    sim = Simulation(scene, rigid_substeps=3)
     assert not sim.scheduler.graphs  # an odd number of state swaps would replay on the wrong buffers
 
 

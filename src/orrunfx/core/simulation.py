@@ -54,6 +54,7 @@ class Simulation:
         scene: Scene,
         substeps: int = 48,
         sync_steps: int | None = None,
+        rigid_substeps: int | None = 24,
         cloth_substeps: int = 48,
         cloth_backend: str | None = None,
     ):
@@ -68,7 +69,9 @@ class Simulation:
 
             solvers["anim"] = AnimatedSolver()
         if scene.rigid_boxes:
-            solvers["rigid"] = NewtonRigidSolver(substeps=substeps)
+            # XPBD rigid bodies stay stable at half the fluid's substeps (gate results within 1 cm, see
+            # docs/PERFORMANCE.md) and the rigid solver is most of a frame's kernel launches.
+            solvers["rigid"] = NewtonRigidSolver(substeps=rigid_substeps or substeps)
         if scene.fluids:
             solvers["fluid"] = SPHFluidSolver(substeps=substeps)
         if scene.garments or scene.straps or scene.hardware:

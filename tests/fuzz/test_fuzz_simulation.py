@@ -11,7 +11,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from orrunfx_strategies import in_range
 
-from conftest import examples
+from orrunfx_testing import examples
 from orrunfx.core import params as P
 from orrunfx.core.commands import CommandError, Engine
 

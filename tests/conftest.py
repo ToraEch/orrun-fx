@@ -18,7 +18,6 @@ import os
 import pytest
 from hypothesis import HealthCheck, settings
 
-FUZZ_SCALE = float(os.environ.get("ORRUNFX_FUZZ_SCALE", "1"))
 
 settings.register_profile(
     "orrunfx",
@@ -34,11 +33,6 @@ if os.environ.get("ORRUNFX_HYPOTHESIS_DB"):  # nightly: remember failing example
     settings.load_profile("orrunfx-db")
 else:
     settings.load_profile("orrunfx")
-
-
-def examples(n: int) -> int:
-    """Scale a test's Hypothesis example count by ORRUNFX_FUZZ_SCALE."""
-    return max(1, int(n * FUZZ_SCALE))
 
 
 def pytest_addoption(parser):
@@ -59,10 +53,3 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason="heavy test: run with --nightly"))
         if "gpu" in item.keywords and not gpu:
             item.add_marker(pytest.mark.skip(reason="CUDA test: run with --gpu"))
-
-
-def cuda_device() -> str | None:
-    import warp as wp
-
-    wp.init()
-    return "cuda:0" if wp.is_cuda_available() else None

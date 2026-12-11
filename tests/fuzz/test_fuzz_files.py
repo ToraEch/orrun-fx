@@ -18,7 +18,7 @@ from hypothesis import given, settings
 from hypothesis import strategies as st
 from orrunfx_strategies import assert_scene_valid, garbage
 
-from conftest import examples
+from orrunfx_testing import examples
 from orrunfx.core.commands import CommandError, Engine, InternalError
 from orrunfx.core.cache import CacheRecorder
 from orrunfx.scene.presets import fluid_tank_gate

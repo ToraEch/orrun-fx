@@ -19,7 +19,7 @@ import time
 import numpy as np
 import pytest
 
-from conftest import cuda_device
+from orrunfx_testing import cuda_device
 from orrunfx.core.commands import Engine
 
 PRESETS = ["fluid_tank_gate", "dam_break", "heavy_splash"]

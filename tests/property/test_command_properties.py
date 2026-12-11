@@ -22,7 +22,7 @@ from hypothesis import strategies as st
 from hypothesis.stateful import RuleBasedStateMachine, initialize, invariant, precondition, rule
 from orrunfx_strategies import assert_scene_valid, in_range
 
-from conftest import examples
+from orrunfx_testing import examples
 from orrunfx.core import params as P
 from orrunfx.core.commands import UNDO_LIMIT, CommandError, Engine, _thaw
 

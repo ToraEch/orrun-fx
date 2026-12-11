@@ -65,11 +65,15 @@ def check(engine, stats, track) -> list[tuple[str, bool, str]]:
     top = tq[2] + he[2]
     zmax = float(tunic[:, 2].max())
     tl = _rotate_inv(tq[3:], tunic - tq[:3])
-    over_top = np.all(np.abs(tl[:, :2]) < he[:2], axis=1)
-    rest_gap = float((tl[over_top, 2] - he[2]).min()) if over_top.any() else 1.0
+    # Resting means touching the shoulders: the top face or its edges. The cloth tents between the neck and
+    # the shoulder edges, so measured over the top face alone the nearest point may be a centimetre up
+    # while the tunic hangs on the edges; take the distance to the box from cloth near the top.
+    near_top = tl[:, 2] > he[2] - 0.03
+    outside = np.maximum(np.abs(tl[near_top]) - he, 0.0)
+    rest_gap = float(np.linalg.norm(outside, axis=1).min()) if near_top.any() else 1.0
     out.append(("tunic rests on the shoulders and hangs from them",
                 rest_gap < 0.01 and zmax < top + 0.10 and tunic[:, 2].min() > 0.5,
-                f"closest cloth {rest_gap * 1000:.1f} mm above the shoulders, top {zmax - top:.3f} m above, hem {tunic[:, 2].min():.2f} m"))  # fmt: skip
+                f"closest cloth {rest_gap * 1000:.1f} mm from the shoulders, top {zmax - top:.3f} m above, hem {tunic[:, 2].min():.2f} m"))  # fmt: skip
     moving = np.abs(np.gradient(track[:, 0])) > 1e-4
     err = float(np.abs(track[:, 1] - track[:, 0])[moving].max()) if moving.any() else 0.0
     out.append(("tunic follows the moving torso (< 6 cm lag)", moving.any() and err < 0.06,

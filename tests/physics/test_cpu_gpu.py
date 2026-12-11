@@ -12,7 +12,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from conftest import cuda_device
+from orrunfx_testing import cuda_device
 from orrunfx.core.commands import Engine
 
 pytestmark = pytest.mark.gpu
