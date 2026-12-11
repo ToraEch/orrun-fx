@@ -595,6 +595,8 @@ def pick_asset(names: list[str], system: str | None = None, machine: str | None 
     arm = machine in ("arm64", "aarch64")
     def ok(n: str) -> bool:
         n = n.lower()
+        if "addon" in n or "blender" in n:
+            return False
         if system == "windows":
             return "win" in n and n.endswith(".zip") and (("arm" in n) == arm)
         if system == "linux":
@@ -627,11 +629,24 @@ def install(dest: str, tag: str = "latest", token: str | None = None) -> str:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "orrunfx"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
-    url = f"{RELEASES}/latest" if tag == "latest" else f"{RELEASES}/tags/{tag}"
-    with urllib.request.urlopen(urllib.request.Request(url, headers=headers)) as r:
-        rel = json.load(r)
-    assets = {a["name"]: a["browser_download_url"] for a in rel["assets"]}
-    name = pick_asset(list(assets))
+    if tag == "latest":
+        # the repository also publishes Blender add-on releases (tags "addon-..."); take the newest solver release
+        with urllib.request.urlopen(urllib.request.Request(f"{RELEASES}?per_page=50", headers=headers)) as r:
+            releases = [x for x in json.load(r) if not x["draft"] and not x["tag_name"].startswith("addon")]
+    else:
+        with urllib.request.urlopen(urllib.request.Request(f"{RELEASES}/tags/{tag}", headers=headers)) as r:
+            releases = [json.load(r)]
+    seen = []
+    for rel in releases:
+        assets = {a["name"]: a["browser_download_url"] for a in rel["assets"]}
+        seen.append(f"{rel['tag_name']}: {sorted(assets)}")
+        try:
+            name = pick_asset(list(assets))
+            break
+        except RuntimeError:
+            continue
+    else:
+        raise RuntimeError("no ZOZO solver release for this machine; releases seen: " + "; ".join(seen[:10]))
     os.makedirs(dest, exist_ok=True)
     marker = os.path.join(dest, ".orrunfx-zozo")
     if os.path.exists(marker) and open(marker).read().strip() == name:
