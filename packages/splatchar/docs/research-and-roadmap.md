@@ -4,7 +4,7 @@ Dec 11, 2026 · Live version: https://claude.ai/artifact/BaNZA2vW7WkDTcub8TmN7o
 
 ## Summary
 
-The pipeline is worth building, as a toolkit inside Houdini or Blender for film, cinematic and VR characters, not as a standalone app. As of December 2026 every layer has a working precedent: biomechanical skeletons (SKEL), muscles inferred under sliding skin (SOMA), Gaussians driven by position based dynamics (PBDyG), relightable full-body Gaussian avatars (Meta), and native rigged splats in Houdini 22. No one has stacked them into one character built from the inside out.
+The pipeline is worth building as a sister tool to InsideOut and Orrun FX. It takes bodies from InsideOut's USD character package and adds an anatomical field and splat skin on top. It targets film, cinematic and VR characters, uses free tools only, and is licensed GPL-3.0-or-later like its sister projects. As of December 2026 every layer has a working precedent: biomechanical skeletons (SKEL), muscles inferred under sliding skin (SOMA), Gaussians driven by position based dynamics (PBDyG), relightable full-body Gaussian avatars (Meta), and native rigged splats in Houdini 22. No one has stacked them into one character built from the inside out.
 
 The character is five layers, each driven by the one below it:
 
@@ -15,6 +15,48 @@ The character is five layers, each driven by the one below it:
 5. **Splats**: Gaussians bound to the skin in rest space, carrying albedo and material, with no UVs.
 
 The main risks are relighting quality under heavy deformation, the lack of a file standard for skinned splats, and licenses on the best anatomical data.
+
+## Status, architecture and conventions
+
+**Status (11 December 2026):** research and roadmap done; no code yet. Next is the phase 1 spike: splats bound to an InsideOut package body.
+
+**Architecture**
+
+- `core/` is pure Python, numpy and NVIDIA Warp, testable without any host app, matching Orrun FX's GPU stack.
+- One command API. The UI, a headless CLI and the MCP server all call the same commands, so agents are never second-class.
+- The character is a set of USD layers added next to InsideOut's package, never edits to it: an anatomy layer, a splat layer and a proxy collider.
+- A Warp splat rasterizer gives interactive preview and turntables; a Blender viewer add-on shows splat characters inside Blender.
+
+**Design decisions**
+
+| Area | Decision | Why |
+| --- | --- | --- |
+| Body source | InsideOut USD package, pinned by version | Anny base, 104-bone rig, measurements and UDIM skin already exist and are commercial-safe |
+| Host | Own Warp core plus Blender add-on; no Houdini dependency | Free tools only, same as the sister projects; Houdini 22 stays a reference |
+| Muscles | Distance-field volumes by origin and insertion joint, constant volume, smooth union at joints | Fast and art-directable; pending a decision on splitting work with Orrun FX's hero sim |
+| Appearance | Per-splat albedo, roughness and InsideOut's layered skin parameters (melanin, blood), lit at render time | Relights correctly; reuses InsideOut's NIST-fitted skin model |
+| Splat binding | Each splat stores rest triangle, barycentric coordinates and normal offset on the package body | No UVs; follows UsdSkel skinning and our skin sliding |
+| Agents | MCP over the full command API, with `render` and `validate` returning images and structured errors | Agents check their own work like a person |
+
+**Formats and coordinate conventions** (adopted from InsideOut's package)
+
+- Metres, Z up, -Y front, character's left on +X, A-pose rest. Skeleton is the package's UsdSkel 104-bone rig; we never rename or add bones in it.
+- New layers in the same versioned folder: `anatomy.usda` (muscle prims naming origin and insertion joint paths, profile, volume; fat thickness as a primvar on the body), `splats.usda` (an OpenUSD 26.03 `ParticleField3DGaussianSplat` prim plus binding primvars), `proxy` mesh tagged `insideout:collider=true` so Orrun FX can collide cloth with a splat character.
+- `versions.json` fingerprint is respected: we pin a package version and record which one each splat layer was built from.
+- Static export to glTF `KHR_gaussian_splatting`; neither glTF nor USD defines skinned splats yet, so skinning stays in our binding primvars.
+
+**Licences of models and data**
+
+| Item | Licence | Use |
+| --- | --- | --- |
+| This project | GPL-3.0-or-later | Code |
+| Anny 0.6.2 via InsideOut | Apache-2.0 | Body base |
+| ICT-FaceKit via InsideOut | MIT | Face shapes |
+| Z-Anatomy | CC BY-SA, non-commercial parts excluded | Muscle origins, insertions, shapes |
+| NVIDIA Warp | Apache-2.0 | GPU kernels |
+| OpenUSD | Tomorrow Open Source Technology License (Apache-2.0 based) | Files |
+| SKEL, SMPL family, SOMA data | Research or non-commercial | Reading only; never shipped or used to fit anything we ship |
+| GenLCA and other image-to-avatar models | Check per model; fail-closed gate like InsideOut's | Optional authoring route |
 
 ## State of research
 
@@ -50,8 +92,8 @@ Anatomy should be a set of rules the body is generated from, not a mesh people s
 
 **Where the data comes from**
 
-- **Skeleton and joints:** SKEL and its BSM skeleton (fit to the AMASS motion data) give anatomical joint centers and limits. Its license is research-only, so a commercial tool needs a license from MPI or its own fitted template.
-- **Muscle shapes and attachments:** open anatomy atlases and biomechanics models (for example OpenSim leg and arm models) give muscle origins, insertions and lines of action. Each source's license must be checked before use; this is an open item.
+- **Skeleton and body:** InsideOut's package gives the Anny body (Apache-2.0) and its 104-bone rig. Joint centers and limits are fitted to that rig from public biomechanics papers. SKEL and BSM are read for method only: their research licence rules them out of anything we ship.
+- **Muscle shapes and attachments:** Z-Anatomy (CC BY-SA, non-commercial parts excluded, the same line InsideOut draws) gives origins, insertions and shapes. Published biomechanics models such as OpenSim's are used for lines of action where their licences allow.
 - **Muscle behavior under skin:** SOMA shows muscle bulge and skin sliding can be learned from multi-view video, which is a route to our own data later.
 
 **How humans stay correct**
@@ -78,7 +120,7 @@ Because color lives in a rest-space field on the skin, any source that can be pr
 
 The agent and the artist must use the same door: every UI action is a typed command on a character document, and the MCP server exposes those same commands. Nothing is agent-only or UI-only.
 
-- **Character document:** one versioned JSON file per character (body plan, bone parameters, muscle list, fat maps, skin settings, splat settings, appearance sources). Every command is an undoable edit to it.
+- **Character document:** the anatomy and splat USD layers beside a pinned InsideOut package (muscle list, fat maps, skin settings, splat settings, appearance sources). Every command is an undoable edit to it.
 - **Commands:** `create_body(template)`, `set_bone(param, value)`, `add_muscle(origin, insertion, profile)`, `set_fat(region, amount)`, `bind_skin()`, `generate_splats(density)`, `bake_appearance(source)`, `pose(clip, frame)`, `render(view, lighting)`, `validate()`.
 - **Seeing and checking:** `render` returns images and `validate` returns structured errors, so the agent can look at its work and fix it the way a person would.
 - **Precedent:** SideFX's Apex Script MCP preview pairs agent code with a validator before it runs, and Blender has community MCP servers. If we build inside Houdini or Blender, our server sits beside theirs.
@@ -99,15 +141,15 @@ Yes, for a defined group, if it lives inside the tools they already use and can 
 
 ## Phased roadmap
 
-Build in Houdini first (native splats, rigging and MCP already there), with the character document and MCP server from the first phase so agents can drive every step. Each phase ends at a gate that must pass before the next starts.
+Build on InsideOut's USD package with our own Warp core and a Blender viewer, with the command API and MCP server from the first phase so agents can drive every step. Each phase ends at a gate that must pass before the next starts.
 
-1. **Spike: splats on a skinned body.** Bind splats to a rigged skin in rest space; stretch covariance with the skin. Gate: no holes or smearing at 1.5x local stretch.
+1. **Spike: splats on a skinned body.** Bind splats to an InsideOut package body in rest space, color them from its UDIM skin, and stretch covariance with the skin. Gate: no holes or smearing at 1.5x local stretch.
 2. **Anatomy core.** Bone template, distance-field muscles with origin, insertion and constant volume, parameter ranges, and the validator. MCP commands for each. Gate: elbow and shoulder bulge read as believable; the validator rejects deliberately broken bodies.
 3. **Fat and skin.** Simulated fat layer and sliding skin over the muscle field, with jiggle. Gate: skin slides instead of stretching over a flexing biceps; jiggle settles without jitter.
 4. **Appearance.** Rest-space albedo field, relighting with skin normals, density tied to stretch, compression wrinkles. Gate: one character renders correctly under three HDRIs in extreme poses.
 5. **Authoring with no photo.** Synthetic capture from polygon characters, rest-space painting, AI concept to texture, image-to-avatar transfer. Gate: an artist builds a character from one concept image in a day.
 6. **Aliens.** Body-plan graph and limb modules. Gate: a six-limbed creature passes the validator and animates cleanly.
-7. **Export and reach.** glTF splats plus a skinning proposal for the Khronos extension, Blender port, mesh export fallback. Gate: one character plays in a second app.
+7. **Export and reach.** USD splat layer, static glTF, a skinning proposal for the USD and Khronos splat schemas, proxy collider for Orrun FX. Gate: one character plays in a second app.
 
 **Running it fast.** Phases 1 to 4 can start at once as parallel workstreams once the character document schema is fixed (about a day of work), because each layer only needs a stub of the one below. Phase 5 starts as soon as phase 4 has a rest-space albedo field.
 
@@ -121,21 +163,25 @@ Build in Houdini first (native splats, rigging and MCP already there), with the 
 | 6. Aliens | No | Body-plan rules and validator |
 | 7. Export | No | Formats and ports |
 
-## Overlap with InsideOut
+## Working with InsideOut and Orrun FX
 
-The two projects should share everything under the surface and differ only in what renders it. The anatomy layer, the rig, the appearance sources and the agent interface are the same problem whether the skin ends in polygons or splats. This list is written without having seen InsideOut's documents yet.
+InsideOut already owns the body, rig and skin look, and Orrun FX already plans hero flesh simulation, so this project should add a layer rather than repeat theirs. The handshake is the same versioned USD package; [their briefing page](https://claude.ai/artifact/61NZNWZheMbas1gar7BVWW) has the details.
 
-| Area | This project | What InsideOut could reuse, or give |
+**Main overlaps**
+
+| Area | InsideOut or Orrun FX has | This project adds or needs |
 | --- | --- | --- |
-| Anatomy template and validator | Bones, muscle rules, parameter ranges, body-plan graph | Reuse to stop deformed polygon bodies; give any body-shape data it already has |
-| Rig and skeleton format | Anatomical joints and limits | One shared rig format lets characters move between projects |
-| Muscle and fat deformation | Distance-field muscles, sliding skin | Can drive a polygon mesh as a deformer |
-| Appearance sources and delighting | Rest-space albedo, AI concept to texture | Same delighting and concept-to-texture steps apply to UV textures |
-| AI concept to character | Image-to-avatar transfer | Share prompts, models and evaluation |
-| MCP command layer | Character document plus typed commands | Shared command names and document schema let one agent drive both |
-| Polygon to splat bridge | Synthetic capture | InsideOut characters become our input with no photo needed |
+| Body and rig | Anny body, 104-bone UsdSkel rig, measurements, versioned package | Uses it as is; needs stable bone names (pins a version) |
+| Skin look | UDIM layered skin (melanin, blood) fitted to NIST spectra, AI view painting | Samples it straight onto splats with no rendering step; gives back a relightable splat version of the same character |
+| Anatomy | Planned lifestyle and health sliders; hero muscles from Z-Anatomy with Hill-type activation | Needs those slider definitions; gives a validator and fast distance-field muscles both can use |
+| Flesh simulation | Orrun FX plans tetrahedral muscle, fascia, fat and sliding skin for hero shots | Fast field tier for preview and agents; split pending Tora's call |
+| Cloth | Orrun FX dresses garments on any mesh tagged `insideout:collider` | Exports that proxy so splat characters can wear simulated cloth |
+| Agents | One command API with MCP in both tools | Same pattern and naming style, so one agent drives all three |
+| Rules | Free tools only, commercial-safe licences, GPL-3.0-or-later, per-model licence gate | Adopted unchanged |
 
-**Questions for InsideOut:** which of these does it already have; what rig and file format does it use; does it have an MCP server or command layer we should match.
+**What we need from them:** a shared muscle definition format in the package (origin and insertion joint paths, profile, volume), the slider definitions once written, and a test package with a fixed fingerprint for our CI.
+
+**What we can give:** the anatomy validator, a fast muscle and fat field that can drive InsideOut's correctives, relightable splat turntables of InsideOut characters, and a skinned-splat schema proposal.
 
 ## Sources
 
@@ -150,3 +196,7 @@ The two projects should share everything under the surface and differ only in wh
 - [SOMA: From Surface Observations to Muscle Anatomy](https://cg.cs.tu-dortmund.de/publications/2026-soma.pdf)
 - [GenLCA: 3D Diffusion for Full-Body Avatars](https://arxiv.org/html/2604.07273)
 - [Ziva products discontinued](https://discussions.unity.com/t/ziva-products-discontinued-no-longer-part-of-unity/943600) (Unity forum)
+
+* [OpenUSD v26.03 adds Gaussian splat ParticleField schemas](https://aousd.org/blog/openusd-v26-03/) (Alliance for OpenUSD)
+* [Anny: a free-to-use 3D human parametric model](https://europe.naverlabs.com/blog/anny-a-free-to-use-3d-human-parametric-model-for-all-ages/) (NAVER Labs Europe)
+* [InsideOut and Orrun FX roadmaps](https://claude.ai/artifact/61NZNWZheMbas1gar7BVWW) (sister projects' briefing)
