@@ -1,0 +1,79 @@
+# Cloud GPU (RunPod)
+
+Orrun FX uses short-lived RunPod pods for work that needs a GPU outside Tora's
+local RTX 4090: GPU CI, long sim caches, and overflow Blender renders.
+
+## Cost guide (December 2026 list prices, per GPU-hour, billed per second)
+
+| GPU | RunPod | Use |
+|---|---|---|
+| RTX 4090 (24 GB) | $0.89 | GPU tests, most renders |
+| L40S (48 GB) | $1.09 | big sim caches that need VRAM |
+| H100 PCIe (80 GB) | $2.89 | rarely needed |
+
+A GPU test run takes about 10 minutes on a 4090, so roughly $0.15 per run.
+
+## One-time setup
+
+1. Create a RunPod account and add credit (set a low auto-top-up or none).
+2. RunPod console -> Settings -> API Keys -> create a key with **pods: write**
+   (read/write). Save it as the repository secret `RUNPOD_API_KEY`
+   (GitHub -> Settings -> Secrets and variables -> Actions).
+3. GitHub -> Settings -> Developer settings -> Fine-grained tokens -> new token,
+   repository access **only orrun-fx**, permission **Administration: Read and
+   write** (needed to register a self-hosted runner). Save it as `GH_RUNNER_PAT`.
+
+Until both secrets exist the `gpu-tests` workflow skips with a notice.
+
+## When GPU tests run
+
+- every push to `main`
+- pull requests with the `gpu` label
+- by hand: Actions -> gpu-tests -> Run workflow (GPU type and deadline are inputs)
+
+## Safety rails
+
+- The runner is **ephemeral**: it takes exactly one job, then the pod terminates
+  itself (`restarts.terminateOnExit`).
+- Every pod has a hard `stopAt` deadline (default 60 minutes).
+- A cleanup job terminates the pod again whatever happened.
+- The runner registration token is passed as an environment variable, masked in
+  logs and unset before the runner starts.
+
+## Rendering Blender frames on pods
+
+Frames are split across several RTX 4090 pods that share a RunPod network
+volume. Each pod renders its chunk with Cycles (OptiX), writes the frames to the
+volume and terminates itself. Blender is downloaded once and cached on the volume.
+
+One-time setup:
+
+1. RunPod console -> Storage -> New Network Volume (e.g. 200 GB, about $14/month)
+   in a data center that has RTX 4090s and supports the S3 API (for example
+   `US-IL-1` or `EU-RO-1`).
+2. Settings -> S3 API Keys -> create a key. Note the secret (`rps_...`) and your
+   user id (`user_...`, shown in the key's description).
+3. `pip install -e ".[cloud]"` and set these environment variables
+   (PowerShell: `setx NAME value`, then open a new terminal):
+   `RUNPOD_API_KEY`, `RUNPOD_VOLUME_ID`, `RUNPOD_DATACENTER`,
+   `RUNPOD_S3_ACCESS_KEY` (the user id), `RUNPOD_S3_SECRET_KEY`.
+
+Per shot (pack textures first: File -> External Data -> Pack Resources):
+
+```sh
+orrunfx-render submit shot010.blend --frames 1-240 --pods 4   # prints the job name
+orrunfx-render status shot010-20261211-101500
+orrunfx-render fetch  shot010-20261211-101500 --out renders/shot010
+orrunfx-render cancel shot010-20261211-101500                 # stop early
+```
+
+`--blender 5.2` picks the newest 5.2.x; pass a full version to pin one.
+Each pod has a hard deadline (`--minutes`, default 240). Render logs are on the
+volume under `jobs/<job>/logs/`.
+
+## Manual use
+
+```sh
+export RUNPOD_API_KEY=...
+python -m orrunfx.cloud.runpod terminate POD_ID
+```
