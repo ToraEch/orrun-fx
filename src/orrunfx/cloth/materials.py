@@ -54,6 +54,9 @@ SHEETS: dict[str, SheetMaterial] = {
     for m in [
         SheetMaterial("silk", 0.06, 2.0e3, 2.0e-6, friction=0.3, thickness=0.001, look="silk"),
         SheetMaterial("cotton", 0.15, 5.0e3, 1.0e-5, look="cotton"),
+        SheetMaterial("linen", 0.18, 1.0e4, 2.0e-5, friction=0.5, look="linen"),
+        SheetMaterial("wool", 0.30, 6.0e3, 4.0e-5, friction=0.6, thickness=0.003, look="wool"),
+        SheetMaterial("canvas", 0.35, 3.0e4, 8.0e-5, friction=0.6, thickness=0.003, look="canvas"),
         SheetMaterial("denim", 0.40, 2.0e4, 5.0e-5, friction=0.6, thickness=0.003, look="denim"),
         SheetMaterial("spandex", 0.20, 5.0e2, 5.0e-6, friction=0.6, look="spandex"),
         SheetMaterial("cryosuit_shell", 0.35, 3.0e4, 5.0e-5, friction=0.4, thickness=0.003, look="coated_nylon"),
@@ -72,6 +75,7 @@ RIGIDS: dict[str, RigidMaterial] = {
         RigidMaterial("titanium", 4500.0, 0.4, look="titanium"),
         RigidMaterial("plastic", 1200.0, 0.3, look="abs_plastic"),
         RigidMaterial("wood", 700.0, 0.5, look="oak"),
+        RigidMaterial("leather", 900.0, 0.6, look="leather"),  # moulded leather goods (sheaths, pouches)
     ]
 }
 
