@@ -32,6 +32,24 @@ from PySide6.QtWidgets import (
 from ..core.commands import Engine
 from .theme import TOKENS, stylesheet
 from .viewport import Viewport
+
+
+def make_viewport():
+    """GPU viewport when OpenGL 3.3 is available, otherwise the software one.
+
+    Set ORRUNFX_VIEWPORT=software to force the fallback.
+    """
+    import os
+
+    if os.environ.get("ORRUNFX_VIEWPORT", "").lower() != "software":
+        try:
+            from .gl_viewport import GLViewport, gl_available
+
+            if gl_available():
+                return GLViewport()
+        except Exception:  # noqa: BLE001 - PyOpenGL missing or driver trouble
+            pass
+    return Viewport()
 from .worker import SimWorker, Snapshot
 
 VEC_PARAMS = {"position", "half_extents", "velocity", "lo", "hi"}
@@ -88,7 +106,7 @@ class MainWindow(QMainWindow):
         self.engine = engine or Engine()
         self.end_frame = end_frame
         self.frames: dict[int, Snapshot] = {}
-        self.busy = False
+        self.pending = 0  # commands sent to the worker and not yet answered
         self.selected: str | None = None
         self._log_t0 = time.time()
 
@@ -101,7 +119,7 @@ class MainWindow(QMainWindow):
         self.worker.failed.connect(self._on_failed)
         self.thread.start()
 
-        self.viewport = Viewport()
+        self.viewport = make_viewport()
         self._build_header()
         self._build_docks()
         self._build_timeline()
@@ -259,8 +277,12 @@ class MainWindow(QMainWindow):
             self.addAction(a)
 
     # -- commands ----------------------------------------------------------------------------
+    @property
+    def busy(self) -> bool:
+        return self.pending > 0
+
     def send(self, command: str, source: str = "UI", **args) -> None:
-        self.busy = True
+        self.pending += 1
         self._log(source, command, args)
         self.command.emit(command, args)
 
@@ -297,12 +319,12 @@ class MainWindow(QMainWindow):
 
     # -- worker results -----------------------------------------------------------------------
     def _on_done(self, name: str, result) -> None:
-        self.busy = False
+        self.pending = max(0, self.pending - 1)
         if name in ("new_scene", "load_scene", "create_object", "delete_object", "set_param", "set_tank"):
             self._refresh_scene()
 
     def _on_failed(self, message: str) -> None:
-        self.busy = False
+        self.pending = max(0, self.pending - 1)
         self.stop()
         self.status_left.setText(f"⚠ {message}")
         self._log("error", message, {})

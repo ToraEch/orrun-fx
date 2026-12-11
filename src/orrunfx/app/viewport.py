@@ -42,14 +42,15 @@ def quat_to_matrix(q) -> np.ndarray:
 class OrbitCamera:
     def __init__(self):
         self.target = np.zeros(3)
-        self.yaw = math.radians(-35.0)
+        self.yaw = math.radians(58.0)  # front-left three-quarter view
         self.pitch = math.radians(24.0)
         self.distance = 2.5
         self.fov = math.radians(40.0)
 
     def eye(self) -> np.ndarray:
         cp = math.cos(self.pitch)
-        d = np.array([cp * math.cos(self.yaw), cp * math.sin(self.yaw), math.sin(self.pitch)])
+        # view direction: positive pitch looks down at the scene from above
+        d = np.array([cp * math.cos(self.yaw), cp * math.sin(self.yaw), -math.sin(self.pitch)])
         return self.target - d * self.distance
 
     def basis(self):

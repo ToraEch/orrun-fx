@@ -18,8 +18,8 @@ TOKENS = {
     "border.strong": "#3a4150",
     "border.focus": "#ff8a3d",
     "text": "#e6e8ee",
-    "text.dim": "#9aa1b2",
-    "text.faint": "#5f6677",
+    "text.dim": "#aab1c1",
+    "text.faint": "#868d9f",
     # one accent for selection and focus
     "accent": "#ff8a3d",
     "accent.soft": "rgba(255, 138, 61, 0.18)",
@@ -52,6 +52,24 @@ TOKENS = {
     "motion.fast": 120,
     "motion.normal": 180,
 }
+
+
+# Text roles and the backgrounds they may sit on. tests/app/test_design_system.py
+# checks every pair against WCAG 2.2: 4.5:1 for body text (AA), 3:1 for
+# large or bold labels and for non-text UI parts such as focus rings.
+CONTRAST_PAIRS = [
+    (fg, bg, 4.5)
+    for fg in ("text", "text.dim", "text.faint", "accent", "solver.rigid", "solver.fluid",
+               "state.cooking", "state.cached", "state.warning", "state.error")
+    for bg in ("bg.app", "bg.panel", "bg.raised", "bg.input")
+] + [("text", "bg.hover", 4.5), ("text.dim", "bg.hover", 4.5), ("border.focus", "bg.input", 3.0)]  # fmt: skip
+
+# Spacing follows a 4 px grid; every margin and gap in the app is one of these.
+SPACING = (2, 4, 8, 12, 16, 24, 32)
+# Type scale (px) with a ratio of about 1.15; four sizes cover the whole app.
+TYPE_SCALE = (11, 12, 13, 15)
+# Smallest pointer target (px), from Fitts's law and WCAG 2.5.8.
+MIN_TARGET = 24
 
 
 def stylesheet(t: dict = TOKENS) -> str:

@@ -51,6 +51,12 @@ def test_camera_projects_target_to_centre():
     assert xy[0] == pytest.approx([400, 300]) and z[0] == pytest.approx(cam.distance)
 
 
+def test_camera_starts_above_the_ground():
+    cam = OrbitCamera()
+    cam.target[:] = (0.5, 0.5, 0.2)
+    assert cam.eye()[2] > cam.target[2]
+
+
 def test_quat_identity():
     assert (quat_to_matrix([0, 0, 0, 1]) == pytest.approx(__import__("numpy").eye(3)))
 
