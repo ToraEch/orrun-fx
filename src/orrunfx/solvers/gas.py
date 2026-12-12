@@ -227,6 +227,21 @@ class GasDomainSolver:
         v = self.gas.grid.values(channel)
         return float(v.max()) if v.size else 0.0
 
+    def preview(self, max_points: int = 40_000, threshold: float = 0.02):
+        """Voxels worth drawing in the viewport: centres (N, 3), smoke density (N,) and heat 0..1 (N,), where
+        heat is the flame (or, without fire, temperature over 600 K). Thinned evenly past ``max_points``."""
+        g = self.gas.grid
+        if not g.n_active:
+            return np.zeros((0, 3), np.float32), np.zeros(0, np.float32), np.zeros(0, np.float32)
+        dens = g.values("density")
+        heat = (np.clip(g.values("flame"), 0.0, 1.0) if "flame" in self.gas.channels
+                else np.clip(g.values("temperature") / 600.0, 0.0, 1.0))
+        keep = np.flatnonzero((dens > threshold) | (heat > threshold))
+        if len(keep) > max_points:
+            keep = keep[:: -(-len(keep) // max_points)]
+        centres = g.origin + (g.voxel_coords()[keep] + 0.5) * g.dx
+        return centres.astype(np.float32), dens[keep].astype(np.float32), heat[keep].astype(np.float32)
+
     def state_arrays(self) -> list:
         g = self.gas.grid
         return [g[n] for n in ("u", "v", "w", *self.gas.channels)]

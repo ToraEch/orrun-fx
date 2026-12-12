@@ -26,6 +26,10 @@ class Snapshot:
     points: np.ndarray | None = None  # fluid particle positions (N, 3)
     speeds: np.ndarray | None = None  # particle speeds (N,)
     bodies: np.ndarray | None = None  # rigid transforms (B, 7): position + quaternion (x, y, z, w)
+    gas_points: np.ndarray | None = None  # smoky or hot voxel centres (G, 3)
+    gas_density: np.ndarray | None = None  # their smoke density (G,)
+    gas_heat: np.ndarray | None = None  # their flame or heat, 0..1 (G,)
+    gas_voxel: float = 0.05
     stats: dict = field(default_factory=dict)
     step_ms: float = 0.0
     characters: dict = field(default_factory=dict)  # name -> posed mesh and surfels (character_view.gather)
@@ -57,6 +61,10 @@ def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
         m = sim.solvers["metal"]
         s.sheets = {sh.name: (m.positions(sh.name), m.triangles(sh.name)) for sh in m.sheets}
     s.characters = character_view.gather(engine)
+    if "gas" in sim.solvers and sim.solvers["gas"].gas is not None:
+        gas = sim.solvers["gas"]
+        s.gas_points, s.gas_density, s.gas_heat = gas.preview()
+        s.gas_voxel = float(gas.gas.grid.dx)
     return s
 
 
