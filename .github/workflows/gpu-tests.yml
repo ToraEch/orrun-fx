@@ -126,7 +126,7 @@ jobs:
     needs: start
     if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
     runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
-    timeout-minutes: 45
+    timeout-minutes: 75  # a full run on the 4090 takes ~43 min; 45 left no room when Blender shares the GPU
     defaults:
       run:
         shell: bash
