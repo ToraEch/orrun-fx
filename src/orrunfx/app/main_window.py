@@ -220,6 +220,8 @@ class MainWindow(QMainWindow):
         self.worker.failed.connect(self._on_failed)
         self.agentCommand.connect(self.worker.run_agent)
         self.worker.agentDone.connect(self._on_agent_done)
+        # a MainWindow slot, so Qt queues it onto the UI thread (a bare lambda would run in the worker)
+        self.worker.agentProgress.connect(self._on_agent_progress)
         self.thread.start()
         # agents (Claude, Hermes) share this scene over the live link; start_agent_link opens it
         self.agent_link = AgentLink(self)
@@ -943,13 +945,37 @@ class MainWindow(QMainWindow):
     def start_agent_link(self, port: int = 0, path=None):
         """Let agents work on this scene: ``orrunfx-mcp`` finds the app and its tools run here."""
         if self.agent_link.server is None:
-            self.agent_link.start(port=port, path=path)
+            self.agent_link.start(port=port, path=path, extra={
+                "capture_view": lambda width=1024, path=None: self.agent_link.on_ui(
+                    lambda: self.capture_view(width, path))})
+            self.agent_link.server.progress = lambda: self.worker.agent_progress
             self.agent_panel.refresh()
         return self.agent_link.server
 
     def stop_agent_link(self) -> None:
         self.agent_link.stop()
         self.agent_panel.refresh()
+
+    def capture_view(self, width: int = 1024, path=None) -> dict:
+        """The artist's viewport as they see it (their camera, their timeline frame), as a PNG for an agent."""
+        from ..render import preview
+
+        w, _ = preview.clamp_size(width, None)
+        img = self.viewport.grab().toImage()
+        if img.width() > w:
+            img = img.scaledToWidth(w, Qt.SmoothTransformation)
+        shown = self.slider.value()
+        sim_frame = self.engine.sim.frame if self.engine.sim is not None else 0
+        parts = [f"the artist's viewport, frame {shown} on their timeline", f"{self.workspace} workspace"]
+        if self.selected:
+            parts.append(f"{self.selected} selected")
+        if sim_frame != shown:
+            parts.append(f"the simulation itself is at frame {sim_frame}")
+        hidden = sorted(getattr(self.viewport, "hidden", set()))
+        if hidden:
+            parts.append("hidden: " + ", ".join(hidden))
+        return preview.save(img, preview.out_path(path, "view"), " · ".join(parts), frame=shown,
+                            source="app viewport", selected=self.selected, workspace=self.workspace)
 
     @Slot(str, object, object)
     def _agent_request(self, name: str, args: dict, reply) -> None:
@@ -963,7 +989,12 @@ class MainWindow(QMainWindow):
         self.agentCommand.emit(name, args, reply)
 
     @Slot(str, object, str)
+    @Slot(int, int, str)
+    def _on_agent_progress(self, done: int, total: int, message: str) -> None:
+        self.agent_panel.set_progress(done, total, message)
+
     def _on_agent_done(self, name: str, result, error: str) -> None:
+        self.agent_panel.set_progress(0, 0, "")
         if error:
             self._on_failed(error)
         else:

@@ -15,6 +15,28 @@ you onto the app's scene. So:
   undo it, but it is a surprise). Say what you changed, so they can find it.
 - If a call is refused because the artist paused agents, stop and tell them; don't retry.
 
+## Look at your work
+
+You can see the scene, not only read numbers. Every picture tool saves a PNG and hands you the picture, plus a
+caption with the frame and what is in it. Look after each meaningful change; it catches what numbers hide (a box
+inside another, cloth through a body, a splash that never happens).
+
+- `capture_view()`: exactly what the artist sees in the app: their camera, their frame, their selection.
+- `scene_image(view="persp")`: the scene now, with every object named next to it; views persp, front, side, top.
+- `contact_sheet(frames=24, shots=6)`: runs the simulation forward and shows evenly spaced frames in one grid.
+  The best way to judge motion: does the light box float, does the cloth settle, does the strap hold?
+- `compare_images(before="...", after="...")`: two pictures side by side and the changed pixels lit up. Take a
+  `scene_image` before and after an edit and compare their paths to check the edit did what you meant.
+- `graph_image()`: the node graph, with problems outlined in red.
+
+After stepping, call `sim_health()`: it gives a verdict (ok, warning, problem), and each issue names the
+object, what is wrong (overstretched cloth, open seams, a body through the floor, leaking or compressing fluid,
+NaN), the measured value, the limit and a hint for the fix. `contact_sheet` includes it. Long `step` and
+`contact_sheet` calls send progress notifications, and in the app the artist sees a progress bar.
+
+Pictures are capped at 1568 pixels on the long edge. A front or side view is easiest for judging heights and
+contact; persp for the overall look.
+
 ## Units and axes
 
 - Metres, kilograms, seconds. **Z is up.** Gravity defaults to (0, 0, -9.81).

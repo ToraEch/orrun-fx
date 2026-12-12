@@ -460,7 +460,7 @@ def a_agent(r, w):
 
     names = w.engine.scene.object_names()
     obj = r.choice(names) if names else "ghost"
-    op = r.choice(["set", "set", "step", "read", "undo", "pause", "panel_undo", "bad"])
+    op = r.choice(["set", "set", "step", "read", "undo", "pause", "panel_undo", "bad", "look"])
     if op == "pause":
         w.agent_panel.allow.setChecked(not w.agent_panel.allow.isChecked())
     elif op == "panel_undo":
@@ -468,7 +468,7 @@ def a_agent(r, w):
     else:
         call = {"set": ("translate_object", {"name": obj, "offset": [r.uniform(-0.05, 0.05), 0.0, 0.0]}),
                 "step": ("step", {"frames": r.randint(1, 3)}), "read": ("describe_scene", {}),
-                "undo": ("undo", {}), "bad": ("set_param", {"name": obj, "param": "density", "value": -1})}[op]
+                "undo": ("undo", {}), "look": ("scene_image", {"width": 160}), "bad": ("set_param", {"name": obj, "param": "density", "value": -1})}[op]
         w._agent_request(*call, Future())
 
 
