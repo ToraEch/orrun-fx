@@ -82,6 +82,15 @@ deletes the files setup put there; your own ComfyUI models are never touched.
 - Archives are unpacked beside the old version and swapped in at the end, so a failed update leaves the
   old one working. Paths that would land outside the folder are refused.
 
+## Updates
+
+"Check for updates" in the setup window (and `orrunfx-components updates [--install]`) compares each tool
+setup downloaded with what it would fetch now: the newest release for tools that follow releases (ZOZO,
+ComfyUI, uv), or the version the list pins (it changes when Orrun FX itself updates). Tools with a newer
+version get ticked with "update: old → new"; downloading them swaps the new version in and keeps what
+`preserve` names (ComfyUI's models). Tools inside the installer update with the installer, and a copy you
+installed yourself (Blender) is never touched. With no network the check just finds nothing.
+
 ## Adding a tool (keep this list up to date)
 
 When code starts to download anything, the same change adds it here. `tests/components/test_drift.py`

@@ -342,6 +342,42 @@ def resolve(c: Component) -> tuple[list[FileSpec], str]:
     raise fetch.DownloadError(f"{c.id}: no release of {c.repo} has a file for this machine")
 
 
+def pinned_version(c: Component) -> str | None:
+    """The version the list pins, or None when it follows the newest release (looked up online)."""
+    if c.source == "github-release" and c.tag == "latest":
+        return None
+    if c.source == "github-release":
+        return c.tag
+    if c.source == "github-commit":
+        return c.commit[:12]
+    if c.source == "python-tool" and not c.version and c.tree:
+        return c.tree["commit"][:12]
+    return c.version
+
+
+def check_updates(manifest: Manifest | None = None, online: bool = True) -> dict[str, str]:
+    """{id: newer version} for each tool setup installed whose version is not the one it would fetch now.
+    Bundled tools are left to the installer and the user's own copies (Blender) to the user. Offline, or
+    when a release lookup fails, that tool is just skipped."""
+    manifest = manifest or load()
+    out = {}
+    for c in manifest.for_platform():
+        st = status(c)
+        if not st.installed or st.where != "user":
+            continue
+        want = pinned_version(c)
+        if want is None:
+            if not online:
+                continue
+            try:
+                want = resolve(c)[1]
+            except Exception:  # noqa: BLE001 - no network, rate limit: no update offered
+                continue
+        if want and st.version and want != st.version:
+            out[c.id] = want
+    return out
+
+
 def _checked(f: FileSpec) -> FileSpec:
     """Fill in a file's sha256 from the publisher's checksum list (``hash  name`` lines)."""
     if f.sha256 or not f.checksums:
@@ -597,6 +633,6 @@ def install_many(components: Iterable[Component], emit: Listener | None = None,
     return {c.id: done[c.id] for c in comps}
 
 
-__all__ = ["Event", "Status", "activate", "bundled_home", "comfyui_command", "comfyui_dir", "components_home",
-           "dest_of", "env_for", "install", "install_many", "located", "missing_required", "read_settings",
+__all__ = ["Event", "Status", "activate", "bundled_home", "check_updates", "comfyui_command", "comfyui_dir", "components_home",
+           "dest_of", "env_for", "install", "install_many", "located", "missing_required", "pinned_version", "read_settings",
            "resolve", "start_comfyui", "status", "uninstall", "write_settings"]
