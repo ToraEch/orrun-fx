@@ -75,6 +75,12 @@ def _copy_wrench(src: wp.array[wp.spatial_vector], dst: wp.array[wp.spatial_vect
 BREAKABLE_ITERATIONS = 32
 
 
+def D_floor(scene: Scene) -> float:
+    from ..destruction.build import floor_height
+
+    return floor_height(scene)
+
+
 class NewtonRigidSolver:
     def __init__(self, name: str = "rigid", substeps: int = 48, iterations: int = 8):
         self.name = name
@@ -123,6 +129,7 @@ class NewtonRigidSolver:
 
             self.glue = GlueNetwork(bonds, self.model.body_q.numpy(), device, iterations=self.glue_iterations,
                                     inv_mass=self.model.body_inv_mass.numpy(), dt=self.max_dt)
+        self.debris = self._make_debris(scene, len(bonds), device)
         self.reset()
 
     glue_iterations = 8
@@ -168,6 +175,27 @@ class NewtonRigidSolver:
         self.joints = {k: range(r.start + first_bond, r.stop + first_bond) for k, r in ranges.items()}
         return bonds
 
+    def _make_debris(self, scene: Scene, n_bonds: int, device: str):
+        """Debris chunks and dust thrown out where a breakable's glue breaks (none for joints)."""
+        if not n_bonds or not any(bb for bb in self.breakables):
+            return None
+        from ..destruction.debris import CHUNKS_PER_BREAK, DUST_PER_BREAK, Debris, dust_share
+
+        chunks = np.zeros(n_bonds, np.int32)
+        dust = np.zeros(n_bonds, np.int32)
+        size = np.zeros(n_bonds, np.float32)
+        by_name = {br.name: br for br in scene.breakables}
+        for bb in self.breakables:
+            br = by_name[bb.name]
+            piece = (bb.fracture.volume / max(len(bb.fracture.pieces), 1)) ** (1 / 3)
+            r = slice(bb.bonds.start, bb.bonds.stop)
+            chunks[r] = int(round(CHUNKS_PER_BREAK * br.debris))
+            dust[r] = int(round(DUST_PER_BREAK * dust_share(bb.material.name) * br.dust))
+            size[r] = 0.08 * piece
+        if not chunks.any() and not dust.any():
+            return None
+        return Debris(chunks, dust, size, device, D_floor(scene), scene.settings.gravity)
+
     def _add_tank(self, b, scene: Scene) -> None:
         add_static_colliders(b, scene, mu=0.5)
 
@@ -181,6 +209,8 @@ class NewtonRigidSolver:
         self._wrench.zero_()
         if self.glue is not None:
             self.glue.reset()
+        if getattr(self, "debris", None) is not None:
+            self.debris.reset()
 
     def step(self, dt: float) -> None:
         if self.model.body_count:
@@ -189,6 +219,8 @@ class NewtonRigidSolver:
         self.solver.step(self.state_0, self.state_1, self.control, self.contacts, dt)
         if self.glue is not None:
             self.glue.solve(self.model, self.state_1, dt)
+            if self.debris is not None:
+                self.debris.step(self.glue, self.model, self.state_1, dt)
         self.state_0, self.state_1 = self.state_1, self.state_0
         if self.model.body_count:
             wp.launch(_limit_spin, self.model.body_count, [self.state_0.body_qd, MAX_SPIN], device=self.device)
@@ -214,6 +246,8 @@ class NewtonRigidSolver:
                     "pieces": n, "bonds": len(bb.bonds), "broken": int(mine.sum()),
                     "centre": cen.mean(axis=0).tolist(), "lowest": float(cen[:, 2].min()),
                 }
+        if getattr(self, "debris", None) is not None:
+            out["debris"] = self.debris.counts()
         if getattr(self, "joints", None):
             broken = self.glue.broken_mask()
             out["joints"] = {k: {"bonds": len(r), "broken": int(broken[r.start:r.stop].sum())}

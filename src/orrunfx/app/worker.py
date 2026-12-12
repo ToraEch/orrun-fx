@@ -30,6 +30,9 @@ class Snapshot:
     step_ms: float = 0.0
     characters: dict = field(default_factory=dict)  # name -> posed mesh and surfels (character_view.gather)
     joints: np.ndarray | None = None  # world points of joint bonds that still hold (M, 3)
+    debris: np.ndarray | None = None  # debris chunk positions (K, 3)
+    debris_size: float = 0.0  # their mean radius (m)
+    dust: np.ndarray | None = None  # live dust points (D, 3)
 
 
 def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
@@ -44,6 +47,11 @@ def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
     if "rigid" in sim.solvers:
         s.bodies = sim.solvers["rigid"].body_transforms().copy()
         s.joints = sim.solvers["rigid"].joint_points()
+        deb = getattr(sim.solvers["rigid"], "debris", None)
+        if deb is not None:
+            x, r, _ = deb.chunks()
+            s.debris, s.debris_size = x, float(r.mean()) if len(r) else 0.0
+            s.dust = deb.dust()[0]
     s.characters = character_view.gather(engine)
     return s
 
