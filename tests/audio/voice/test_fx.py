@@ -181,3 +181,66 @@ def test_fuzzed_chains_never_produce_nan(engine):
              "sub_octave": float(rng.uniform(0, 1))}
         y = fx.apply(x, SR, c)
         assert y.shape == (1, len(x)) and np.isfinite(y).all(), c
+
+
+# -- body resonance and rasp (shelled creatures) ---------------------------------------------------------------------
+def band_energy(y, lo, hi, sr=SR):
+    s = np.abs(np.fft.rfft(y)) ** 2
+    f = np.fft.rfftfreq(len(y), 1 / sr)
+    return s[(f >= lo) & (f < hi)].sum() / s.sum()
+
+
+def test_body_modes_ring_at_their_frequencies():
+    x = vowel(1.0, f0=110, formants=((500, 80), (1500, 120)))
+    y = fx.apply(x, SR, {"body": {"modes": [[880, 0.4, 1.0]], "mix": 0.8}})[0]
+    assert band_energy(y, 850, 910) > 3 * band_energy(x, 850, 910)
+    assert np.sqrt(np.mean(y**2)) == pytest.approx(np.sqrt(np.mean(x**2)), rel=0.35)  # level kept roughly
+
+
+def test_body_ir_file_is_relative_to_the_chain_file(tmp_path):
+    h = np.zeros(4800, np.float32)
+    h[0], h[2400] = 1.0, 0.8  # an echo 50 ms later
+    from scipy.io import wavfile
+
+    wavfile.write(tmp_path / "shell.wav", SR, h)
+    (tmp_path / "chain.json").write_text(json.dumps({"body": {"ir": "shell.wav", "mix": 1.0}}))
+    x = np.zeros(SR // 2)
+    x[1000] = 0.5
+    y = fx.apply(x, SR, tmp_path / "chain.json")[0]
+    assert abs(y[3400]) > 0.3 * abs(y[1000]) > 0
+
+
+@pytest.mark.parametrize("body, msg", [
+    ({"mix": 0.5}, "either"),
+    ({"ir": "a.wav", "modes": [[100, 0.1, 1]]}, "either"),
+    ({"modes": [[100, 0.1]]}, "body mode"),
+    ({"modes": [[5, 0.1, 1]]}, "body mode"),
+    ({"modes": [[100, 0.1, 1]], "mix": 2}, "mix"),
+    ("stone", "either"),
+])
+def test_bad_body_specs(body, msg):
+    with pytest.raises(FxError, match=msg):
+        fx.load_chain({"body": body})
+
+
+def test_missing_body_ir(tmp_path):
+    with pytest.raises(FxError, match="no body IR"):
+        fx.apply(vowel(0.2), SR, {"body": {"ir": str(tmp_path / "none.wav")}})
+
+
+def test_rasp_adds_grit_only_while_the_voice_sounds():
+    x = np.concatenate([vowel(0.6, formants=((500, 80),)), np.zeros(SR // 2)])
+    y = fx.apply(x, SR, {"rasp": 0.8})[0]
+    voiced = slice(0, int(0.6 * SR))
+    assert band_energy(y[voiced], 2000, 6000) > 2 * band_energy(x[voiced], 2000, 6000)
+    assert np.abs(y[-SR // 4:]).max() < 1e-3
+
+
+def test_rasp_range_checked():
+    with pytest.raises(FxError, match="rasp"):
+        fx.load_chain({"rasp": 1.5})
+
+
+def test_stone_creature_is_deterministic():
+    x = vowel(0.5)
+    assert np.array_equal(fx.apply(x, SR, "stone_creature"), fx.apply(x, SR, "stone_creature"))

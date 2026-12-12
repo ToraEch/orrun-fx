@@ -44,13 +44,20 @@ PRESETS: dict[str, dict] = {
     "hollow": {"formant_ratio": 0.92, "pedalboard": [{"type": "Chorus", "rate_hz": 0.6, "depth": 0.3, "mix": 0.35},
                                                       {"type": "PeakFilter", "cutoff_frequency_hz": 900,
                                                        "gain_db": -6, "q": 1.2}]},
+    # a big body with a hard, resonant shell: the voice rings a few low modes, with a dry gritty crackle on top
+    "stone_creature": {"pitch_semitones": -5, "formant_ratio": 0.8, "growl": 0.15, "rasp": 0.35,
+                       "body": {"modes": [[180, 0.25, 1.0], [410, 0.18, 0.7], [760, 0.12, 0.5], [1350, 0.08, 0.3]],
+                                "mix": 0.35},
+                       "pedalboard": [{"type": "HighpassFilter", "cutoff_frequency_hz": 50},
+                                      {"type": "Compressor", "threshold_db": -20, "ratio": 3}]},
     "radio": {"pedalboard": [{"type": "HighpassFilter", "cutoff_frequency_hz": 300},
                              {"type": "LowpassFilter", "cutoff_frequency_hz": 3400},
                              {"type": "Distortion", "drive_db": 8}, {"type": "Compressor", "threshold_db": -20,
                                                                      "ratio": 6}]},
 }
 
-KEYS = {"pitch_semitones", "formant_ratio", "breath", "growl", "sub_octave", "pedalboard", "gain_db"}
+KEYS = {"pitch_semitones", "formant_ratio", "breath", "growl", "sub_octave", "body", "rasp", "pedalboard", "gain_db",
+        "_base"}
 
 
 class FxError(ValueError):
@@ -68,6 +75,7 @@ def load_chain(chain: str | dict | Path) -> dict:
         if not p.is_file():
             raise FxError(f"no preset or file {chain!r}; presets: {sorted(PRESETS)}")
         c = json.loads(p.read_text(encoding="utf-8"))
+        c.setdefault("_base", str(p.parent))
     bad = set(c) - KEYS
     if bad:
         raise FxError(f"unknown chain settings {sorted(bad)}; use {sorted(KEYS)}")
@@ -75,7 +83,17 @@ def load_chain(chain: str | dict | Path) -> dict:
         raise FxError("pitch_semitones must be within two octaves")
     if not 0.5 <= c.get("formant_ratio", 1.0) <= 2.0:
         raise FxError("formant_ratio must be between 0.5 and 2.0")
-    for k in ("breath", "growl", "sub_octave"):
+    if "body" in c:
+        b = c["body"]
+        if not isinstance(b, dict) or not (("ir" in b) ^ ("modes" in b)):
+            raise FxError('body needs either "ir" (a WAV of the body\'s impulse response) or "modes" '
+                          '([[hz, decay_s, gain], ...]), and an optional "mix"')
+        if not 0 <= b.get("mix", 0.3) <= 1:
+            raise FxError("body mix must be between 0 and 1")
+        for m in b.get("modes", []):
+            if len(m) != 3 or not (20 <= m[0] <= 20000 and 0.005 <= m[1] <= 10 and 0 <= m[2] <= 10):
+                raise FxError(f"body mode {m}: [hz 20-20000, decay 0.005-10 s, gain 0-10]")
+    for k in ("breath", "growl", "sub_octave", "rasp"):
         if not 0.0 <= c.get(k, 0.0) <= 1.0:
             raise FxError(f"{k} must be between 0 and 1")
     return c
@@ -203,6 +221,54 @@ def _world(x: np.ndarray, sr: int, pitch: float, formant: float, breath: float, 
     return pw.synthesize(np.ascontiguousarray(f0), np.ascontiguousarray(sp), np.ascontiguousarray(ap), sr, 5.0)
 
 
+def _body(y: np.ndarray, sr: int, spec: dict, base: str | None) -> np.ndarray:
+    """Ring the voice through a body: a measured or baked impulse response, or a bank of decaying modes (for
+    instance from the physical sound engine's modal analysis of a shell). Mixed with the dry voice at ``mix``."""
+    from scipy.signal import fftconvolve
+
+    n = len(y)
+    if "ir" in spec:
+        from ..acoustics.pipeline import read_wav
+        from ..foley.render import _resample
+
+        path = Path(spec["ir"])
+        path = path if path.is_absolute() or not base else Path(base) / path
+        if not path.is_file():
+            raise FxError(f"no body IR {path}")
+        h, hsr = read_wav(path)
+        h = _resample(h, hsr, sr).mean(0)
+    else:
+        longest = max(m[1] for m in spec["modes"])
+        t = np.arange(int(min(5 * longest, 10.0) * sr)) / sr
+        h = sum(g * np.exp(-t / d * 6.9) * np.sin(2 * np.pi * f * t) for f, d, g in spec["modes"] if f < sr / 2)
+    h = np.asarray(h, float)
+    e = np.sqrt((h**2).sum())
+    if e <= 0:
+        return y
+    wet = fftconvolve(y, h / e)[:n]
+    rms = lambda v: np.sqrt(np.mean(v**2)) + 1e-12  # noqa: E731
+    wet *= rms(y) / rms(wet)
+    m = float(spec.get("mix", 0.3))
+    return (1 - m) * y + m * wet
+
+
+def _rasp(y: np.ndarray, sr: int, amount: float) -> np.ndarray:
+    """A dry, gritty crackle that follows the voice: sparse clicks, denser when louder, band-passed to 1.5-6 kHz."""
+    from scipy.signal import butter, sosfiltfilt
+
+    n = len(y)
+    if n < 64 or amount <= 0:
+        return y
+    env = sosfiltfilt(butter(2, 40, fs=sr, output="sos"), np.abs(y))
+    env = np.clip(env / (env.max() + 1e-12), 0, 1)
+    rng = np.random.default_rng(5)
+    clicks = (rng.random(n) < env * 600 / sr) * rng.choice([-1.0, 1.0], n)
+    hi = min(6000, 0.45 * sr)
+    grit = sosfiltfilt(butter(2, [min(1500, hi / 2), hi], btype="band", fs=sr, output="sos"), clicks)
+    grit /= np.abs(grit).max() + 1e-12
+    return y + amount * 0.6 * np.abs(y).max() * grit * env
+
+
 def _board(spec: list[dict]):
     import pedalboard as pb
 
@@ -236,6 +302,10 @@ def apply(x: np.ndarray, sr: int, chain: str | dict | Path) -> np.ndarray:
         if c.get("sub_octave"):
             sub = _shift(y, sr, -12.0, 0.5, 0.0, 0.0)[:n]
             y = y + c["sub_octave"] * np.pad(sub, (0, n - len(sub))).clip(-1, 1)
+        if c.get("body"):
+            y = _body(y, sr, c["body"], c.get("_base"))
+        if c.get("rasp"):
+            y = _rasp(y, sr, c["rasp"])
         out.append(y)
     y = np.stack(out).astype(np.float32)
     if c.get("pedalboard"):
