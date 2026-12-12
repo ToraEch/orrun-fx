@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from .. import __version__
+from ..core import progress
 from ..core.commands import COMMANDS, CommandError, Engine
 
 MAX_REQUEST_BYTES = 64 * 1024 * 1024
@@ -78,6 +79,7 @@ class LiveServer:
         self.last_call: float | None = None
         self.last_client = ""
         self.on_call: Callable[[str, dict, bool, str], None] | None = None  # (name, args, ok, detail) for the UI
+        self.progress: Callable[[], dict | None] = lambda: None  # the running agent command's progress
         server = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -102,10 +104,11 @@ class LiveServer:
                 return True
 
             def do_GET(self):
-                if self.path != "/info":
+                if self.path not in ("/info", "/progress"):
                     self._reply(404, {"ok": False, "error": "not found"})
                 elif self._authorised():
-                    self._reply(200, {"ok": True, "result": server.info()})
+                    body = server.info() if self.path == "/info" else server.progress()
+                    self._reply(200, {"ok": True, "result": body})
 
             def do_POST(self):
                 if self.path != "/call":
@@ -214,8 +217,40 @@ class LiveClient:
             raise CommandError(out.get("error", "no answer"))
         return out["result"]
 
+    def progress(self) -> dict | None:
+        out = self._request("/progress", timeout=2.0)
+        return out.get("result") if out.get("ok") else None
+
     def call(self, name: str, args: dict | None = None) -> Any:
-        out = self._request("/call", {"name": name, "args": args or {}})
+        """Run one tool in the app. While it runs, its progress is passed on to this thread's reporter."""
+        tell = progress.current()
+        if tell is None:
+            out = self._request("/call", {"name": name, "args": args or {}})
+        else:
+            box: dict = {}
+
+            def run():
+                try:
+                    box["out"] = self._request("/call", {"name": name, "args": args or {}})
+                except CommandError as e:
+                    box["error"] = e
+
+            t = threading.Thread(target=run, daemon=True)
+            t.start()
+            last = None
+            while t.is_alive():
+                t.join(0.3)
+                if t.is_alive():
+                    try:
+                        p = self.progress()
+                    except CommandError:
+                        p = None
+                    if p and p.get("command") == name and p.get("total") and p != last:
+                        last = p
+                        tell(int(p["done"]), int(p["total"]), str(p.get("message", "")))
+            if "error" in box:
+                raise box["error"]
+            out = box["out"]
         if out.get("ok"):
             return out["result"]
         raise CommandError(out.get("error", "the app refused the call"))

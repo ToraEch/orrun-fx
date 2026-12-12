@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from hypothesis import given, settings
 from hypothesis import strategies as st
-from orrunfx_strategies import assert_scene_valid, command_call
+from orrunfx_strategies import SIM_RUNNING, assert_scene_valid, command_call
 
 from orrunfx_testing import examples
 from orrunfx.core.commands import CommandError, Engine, InternalError
@@ -29,7 +29,7 @@ def test_any_command_with_any_arguments(preset, data):
     e = _fresh(preset)
     for _ in range(data.draw(st.integers(1, 6))):
         name, kw = data.draw(command_call(e, allow_files=False), label="call")
-        if name in ("step", "build") and e.sim is None:
+        if name in SIM_RUNNING and e.sim is None:
             continue  # simulation runs are fuzzed separately (slow)
         before, history = e.scene.to_dict(), e.get_history()
         try:

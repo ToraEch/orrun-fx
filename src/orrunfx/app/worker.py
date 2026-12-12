@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
 
+from ..core import progress
 from ..core.commands import Engine
 from ..core.validate import MAX_STEP_FRAMES
 from . import character_view
@@ -54,6 +55,7 @@ class SimWorker(QObject):
     commandDone = Signal(str, object)  # command name, result
     failed = Signal(str)
     agentDone = Signal(str, object, str)  # command name, result, error ("" when it worked)
+    agentProgress = Signal(int, int, str)  # done, total, message of the agent's running command
 
     def __init__(self, engine: Engine):
         super().__init__()
@@ -83,16 +85,25 @@ class SimWorker(QObject):
         only once the change is in the scene; the UI hears about it the same way as for its own commands.
         """
         self.engine.actor = "Agent"
+        self.agent_progress = {"command": name, "done": 0, "total": 0, "message": ""}
         try:
-            result = self._run(name, args)
+            with progress.reporting(self._agent_report):
+                result = self._run(name, args)
         except Exception as e:
             self.agentDone.emit(name, None, f"{name}: {e}")
             reply.set_exception(e)
             return
         finally:
             self.engine.actor = ""
+            self.agent_progress = None
         self.agentDone.emit(name, result, "")
         reply.set_result(result)
+
+    agent_progress: dict | None = None  # read by the live link's server thread (GET /progress)
+
+    def _agent_report(self, done: int, total: int, message: str) -> None:
+        self.agent_progress = {**(self.agent_progress or {}), "done": done, "total": total, "message": message}
+        self.agentProgress.emit(done, total, message)
 
     def _run(self, name: str, args: dict):
         if name == "step":
@@ -101,14 +112,23 @@ class SimWorker(QObject):
             if not isinstance(frames, int) or isinstance(frames, bool) or frames < 1 or frames > MAX_STEP_FRAMES:
                 return self.engine.step(frames)  # the engine explains what it takes
             result = None
-            for _ in range(frames):
+            tell = progress.current()
+            for k in range(frames):
                 if cook and cook <= self.cancelled_through:
                     return {"cancelled": True, **self.engine.get_scene_stats()}
                 t0 = time.perf_counter()
-                result = self.engine.step(1)
+                with progress.reporting(None):  # report the whole call, not each one-frame step
+                    result = self.engine.step(1)
                 self.frameReady.emit(snapshot(self.engine, (time.perf_counter() - t0) * 1000.0))
+                if tell is not None:
+                    tell(k + 1, frames, f"frame {self.engine.sim.frame}")
             return result
-        result = getattr(self.engine, name)(**args)
+        # frames a command steps on its own (contact_sheet) play in the viewport like a cook
+        self.engine.frame_hook = lambda: self.frameReady.emit(snapshot(self.engine))
+        try:
+            result = getattr(self.engine, name)(**args)
+        finally:
+            self.engine.frame_hook = None
         if self.engine.sim is not None and (name in ("build", "reset") or LIVE.get(name, lambda a: False)(args)):
             self.frameReady.emit(snapshot(self.engine))
         return result

@@ -54,9 +54,12 @@ from ..scene.scene import (
 )
 from . import nodegraph as G
 from . import params as P
+from . import progress
 from . import validate as V
 from .cache import CacheRecorder
 from .simulation import Simulation
+from .health import HEALTH_COMMANDS, HealthCommands
+from .vision import VISION_COMMANDS, VisionCommands
 
 KINDS = {
     "rigid_box": RigidBox,
@@ -240,7 +243,7 @@ def _validate_box(kind: str, values: dict) -> None:
         raise CommandError(f"hi {list(hi)} must be above lo {list(lo)} on every axis")
 
 
-class Engine(SoundCommands, AudioCommands, CharacterCommands):
+class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, HealthCommands):
     """Holds one scene and, once built, its running simulation.
 
     Every command that changes the scene is undoable: the engine keeps the
@@ -1175,6 +1178,7 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
                                    "check for overlapping objects or extreme settings")
             if self.recorder:
                 self.recorder.record(sim)
+            progress.report(_ + 1, frames, f"frame {sim.frame}")
             if self.autosave_path is not None and time.monotonic() - self._autosaved_at > AUTOSAVE_SIM_SECONDS:
                 self._write_autosave()
         return self.get_scene_stats()
@@ -1355,7 +1359,8 @@ def _check_materials(obj) -> None:
 # Commands exposed to front ends and agents, in display order.
 # the sound commands keep the same contract as every other command: refusals are CommandErrors and
 # anything unexpected becomes an InternalError that names the command
-for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS):
+for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
+              *VISION_COMMANDS, *HEALTH_COMMANDS):
     setattr(Engine, _name, _guarded(mutates=False)(getattr(Engine, _name)))
 
 COMMANDS = [
@@ -1369,4 +1374,5 @@ COMMANDS = [
     "evaluate_param", "sample_channel", "set_node_flag", "get_node_status",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
     *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
+    *VISION_COMMANDS, *HEALTH_COMMANDS,
 ]  # fmt: skip
