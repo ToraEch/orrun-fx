@@ -161,7 +161,7 @@ Each phase or workstream is one PR (Tora's rule), with later commits added to it
 
 | Phase | Work | Gate |
 | --- | --- | --- |
-| M0. Core ready | Core and extras split, lazy imports, `warp-lang>=1.20`, data notices, PyInstaller entry | `import splatchar` with torch blocked; full suite on Orrun FX's Warp |
+| M0. Core ready | Core and extras split, lazy imports, `warp-lang>=1.20`, data notices, PyInstaller entry; one pod-image recipe with a shared base and two images (`orrun-fx-gpu-runner`, `splatchar-gpu-runner` adds torch, gsplat and MHR assets), built by one workflow (Tora, 12 December 2026: not one merged image, so Orrun FX jobs don't pull the character extras) | `import splatchar` with torch blocked; full suite on Orrun FX's Warp |
 | M2. Orrun FX adapter | `CharacterSolver`, `Character` object and node, `char_*` MCP groups, skill section, CPU self-test step, field-row posing on the GPU | An agent builds, poses and caches a character through Orrun FX's MCP alone; Windows installer self-test passes |
 | M3. Colliders | `SdfColliders` in the coupling layer, rigid and fluid consumers, cloth on the character | Blocker 3 gate above |
 
