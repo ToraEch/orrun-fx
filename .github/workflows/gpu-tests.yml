@@ -126,7 +126,7 @@ jobs:
     needs: start
     if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
     runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
-    timeout-minutes: 45
+    timeout-minutes: 90  # the full suite alone took 44 min on a cloud GPU (Dec 2026)
     defaults:
       run:
         shell: bash
@@ -154,7 +154,7 @@ jobs:
           "$VPY" -c "import warp as wp; wp.init(); assert wp.is_cuda_available(), 'no CUDA device'; print(wp.get_cuda_device())"
       - name: Full test suite (CPU + CUDA)
         run: |
-          "$VPY" -m pytest -q
+          "$VPY" -m pytest -q --durations=25
       - name: Phase-1 gate on CUDA
         run: |
           "$VPY" -m orrunfx.gate --device cuda:0
