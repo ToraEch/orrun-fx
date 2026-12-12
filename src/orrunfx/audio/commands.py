@@ -21,10 +21,19 @@ def _guard(fn):
         from ..core.commands import CommandError
         from .acoustics.geometry import SceneError
         from .acoustics.steam import SteamAudioError
+        from .assembly.project import AssemblyError
+        from .foley.dataset import DatasetError
+        from .foley.render import RenderError
+        from .foley.spotting import SpottingError
+        from .voice.convert import ConvertError
+        from .voice.fx import FxError
+        from .voice.lines import LineError
+        from .voice.tts import TTSError
 
         try:
             return fn(self, *a, **kw)
-        except (SceneError, SteamAudioError, KeyError, FileNotFoundError) as e:
+        except (SceneError, SteamAudioError, SpottingError, RenderError, DatasetError, ConvertError, FxError,
+                LineError, TTSError, AssemblyError, ValueError, KeyError, FileNotFoundError) as e:
             raise CommandError(str(e).strip("'\"")) from None
 
     return wrapper
@@ -172,9 +181,220 @@ class AudioCommands:
                 raise FileNotFoundError(f"no such file: {p}")
         return place(dry, ir, out, wet, dry_mix, normalise)
 
+    # -- foley ------------------------------------------------------------------------------------------------
+    @_guard
+    def foley_spot(self, events: str, fps: float = 24.0, min_impulse: float = 0.005, merge_window: float = 0.03,
+                   tracks: str = "family") -> dict:
+        """Read sim sound events (JSON or CSV from the events export) and return the foley cue sheet: one cue per
+        audible hit or continuous contact, with timecode, track, prompt and level."""
+        from .foley.spotting import SpotSettings, cue_sheet, load_events, spot
+
+        cues = spot(load_events(events), SpotSettings(min_impulse=min_impulse, merge_window=merge_window,
+                                                      tracks=tracks))
+        return {"cues": cue_sheet(cues, fps), "count": len(cues), "tracks": sorted({c.track for c in cues})}
+
+    @_guard
+    def foley_render(self, events: str, out_dir: str, generator: str = "sa3", library: str | None = None,
+                     lora: list[str] | None = None, length: float | None = None, fps: float = 24.0,
+                     room_ir: str | None = None) -> dict:
+        """Make the foley for a shot: spot the events, generate each sound (generator "sa3" = Stable Audio 3 Small
+        SFX with optional LoRA files, or "library" = best match from a folder of recordings), place every sound
+        on its exact sample, and write stems, a mix, cues.json and foley.otio (import into DaVinci Resolve). room_ir: a baked
+        IR WAV from acoustics_bake to put the foley in the set."""
+        from .foley.render import LibraryGenerator, StableAudioGenerator, render, write_outputs
+        from .foley.spotting import SpotSettings, load_events, spot
+
+        if generator == "library":
+            if not library:
+                raise FileNotFoundError("generator library needs library= a folder of .wav one-shots")
+            gen = LibraryGenerator(library)
+        elif generator == "sa3":
+            gen = StableAudioGenerator(lora=lora)
+        else:
+            raise KeyError('generator must be "sa3" or "library"')
+        cues = spot(load_events(events), SpotSettings())
+        out = Path(out_dir)
+        res = render(cues, gen, length, clip_dir=out / "clips", cache_dir=out / ".cache")
+        if room_ir:
+            from .acoustics.bake import convolve
+            from .acoustics.pipeline import read_wav
+
+            ir, sr = read_wav(room_ir)
+            if sr != res.sample_rate:
+                raise FileNotFoundError(f"room_ir is {sr} Hz; foley is {res.sample_rate} Hz")
+            n = next(iter(res.stems.values())).shape[1] if res.stems else 0
+            res.stems = {k: convolve(v, ir if ir.shape[0] == 2 else ir[:1])[:, :n] for k, v in res.stems.items()}
+        return write_outputs(res, cues, out, fps, gen.name)
+
+    @_guard
+    def foley_build_dataset(self, sources: list[str], out_dir: str, max_len: float = 3.0) -> dict:
+        """Slice and caption recordings into a Stable Audio 3 LoRA dataset. Every source folder needs a licence.json
+        allowing commercial use and AI training; others are refused and listed."""
+        from .foley.dataset import build
+
+        return build(sources, out_dir, max_len=max_len)
+
+    @_guard
+    def foley_train_plan(self, data_dir: str, save_dir: str, steps: int = 2000, rank: int = 16) -> dict:
+        """The LoRA training command for Stable Audio 3 Small SFX on a foley dataset, with time and cost estimates."""
+        from .foley.train import LoraSettings, plan
+
+        return plan(data_dir, save_dir, LoraSettings(steps=steps, rank=rank))
+
+    # -- voice ------------------------------------------------------------------------------------------------
+    @_guard
+    def voice_fx(self, take: str, out: str, chain: Any = "large_creature") -> dict:
+        """Run a WAV through a voice effects chain: a preset (neutral, large_creature, small_creature, growl, hollow,
+        radio), a dict, or a JSON file. Pitch and formants are shifted separately (WORLD when pyworld is installed, else
+        Rubber Band plus a cepstral envelope warp), then pedalboard effects."""
+        from .acoustics.pipeline import read_wav, write_wav
+        from .voice import fx
+
+        if not Path(take).is_file():
+            raise FileNotFoundError(f"no such file: {take}")
+        x, sr = read_wav(take)
+        y = fx.apply(x, sr, chain)
+        write_wav(Path(out), y, sr)
+        return {"out": out, "seconds": y.shape[1] / sr, "presets": sorted(fx.PRESETS)}
+
+    @_guard
+    def voice_profiles(self, folder: str) -> list[dict]:
+        """Check every voice profile (*.json) in a folder and list them (name, kind, reference, fx)."""
+        from .voice.lines import VoiceProfile
+
+        out = []
+        for p in sorted(Path(folder).glob("*.json")):
+            v = VoiceProfile.load(p)
+            out.append({"file": p.name, "name": v.name, "kind": v.kind, "reference": v.reference,
+                        "fx": v.fx if isinstance(v.fx, str | type(None)) else "custom"})
+        return out
+
+    @_guard
+    def voice_lines(self, lines: str, voices: str, out_dir: str, fps: float = 24.0) -> dict:
+        """Process a line sheet: actors' takes levelled, creature takes converted to their reference voice (MeanVC)
+        plus effects, background lines spoken by Qwen3-TTS; writes per-character stems, a mix and dialogue.otio."""
+        from .voice.lines import run
+
+        return run(lines, voices, out_dir, fps)
+
+    @_guard
+    def voice_design_reference(self, text: str, instruct: str, out: str, language: str = "English") -> dict:
+        """Make a voice from a description with Qwen3-TTS VoiceDesign and save it as a reference clip (what a
+        creature's takes are converted to, or a background character's voice to clone)."""
+        from .acoustics.pipeline import write_wav
+        from .voice import tts
+
+        x, sr = tts.design(text, instruct, language)
+        write_wav(Path(out), x[None, :], sr)
+        return {"out": out, "seconds": len(x) / sr, "sample_rate": sr}
+
+    @_guard
+    def voice_a2f_importer(self) -> dict:
+        """Where the Blender Audio2Face importer is and the ARKit shape-key names it animates."""
+        from .voice.blender import a2f_import
+
+        return {"script": str(Path(a2f_import.__file__).resolve()), "names": list(a2f_import.ARKIT)}
+
+    # -- film sound assembly ------------------------------------------------------------------------------------------
+    @_guard
+    def assembly_elements(self, assembly: str) -> dict:
+        """Gather an assembly's elements (dialogue lines, foley cues, sim sounds, music cues) with their bus, start,
+        gain and what a change can match; renders lines/events inputs that are out of date."""
+        from .assembly.changes import apply_edit
+        from .assembly.project import Assembly, gather
+
+        a = Assembly.load(assembly)
+        els = gather(a)
+        for ed in a.edits:
+            apply_edit(a, els, ed)
+        return {"count": len(els), "edits": len(a.edits), "elements": [
+            {k: v for k, v in e.as_dict().items() if k in ("id", "name", "bus", "start", "gain_db", "mute", "track")}
+            for e in els]}
+
+    @_guard
+    def assembly_render(self, assembly: str, out_dir: str | None = None) -> dict:
+        """Mix the assembly: room reverb, music ducked under dialogue, dialogue at its loudness target, a true-peak
+        limit. Writes D/M/E stems, the mix, report.json and <name>.otio for DaVinci Resolve (File > Import >
+        Timeline)."""
+        from .assembly.mix import render, write
+        from .assembly.project import Assembly
+
+        a = Assembly.load(assembly)
+        out = Path(out_dir) if out_dir else a.path.parent / f"{a.path.stem}_mix"
+        res = write(render(a), a, out)
+        res["out_dir"] = str(out)
+        return res
+
+    @_guard
+    def assembly_change(self, assembly: str, change: str, render: bool = True, out_dir: str | None = None) -> dict:
+        """A mix change in plain language ("make the crash louder", "duck the music more", "less reverb on the
+        dialogue", "mute the footsteps at 41 s"). Saved as an edit in the assembly file, then re-rendered."""
+        from .assembly.changes import apply_edit, parse
+        from .assembly.project import Assembly, gather
+
+        a = Assembly.load(assembly)
+        els = gather(a)
+        for ed in a.edits:
+            apply_edit(a, els, ed)
+        ed = parse(change, els)
+        done = apply_edit(a, els, ed)
+        a = Assembly.load(assembly)
+        a.edits.append(ed)
+        a.save()
+        out = {"edit": ed, "applied": done}
+        if render:
+            out["render"] = self.assembly_render(assembly, out_dir)
+        return out
+
+    @_guard
+    def assembly_edit(self, assembly: str, target: dict, set: dict | None = None, add: dict | None = None,
+                      render: bool = False, out_dir: str | None = None) -> dict:
+        """A structured mix edit. target: {"ids": [...]} | {"bus": "D"|"M"|"E"} | {"match": ["crash"]} |
+        {"near": seconds} (combinable) | {"all": true} | {"mix": "duck.depth_db"|"dialogue_lufs"|"integrated_lufs"|
+        "true_peak_db"}. set/add: {"gain_db": 3}, {"mute": true}, {"wet": 0.1}, {"fade_in": 2}; for mix targets
+        {"value": x}."""
+        from .assembly.changes import apply_edit
+        from .assembly.project import Assembly, gather
+
+        if not (set or add):
+            raise ValueError("give set or add")
+        ed = {"text": "", "target": dict(target)}
+        if set:
+            ed["set"] = dict(set)
+        if add:
+            ed["add"] = dict(add)
+        a = Assembly.load(assembly)
+        els = gather(a)
+        for prev in a.edits:
+            apply_edit(a, els, prev)
+        done = apply_edit(a, els, ed)
+        a = Assembly.load(assembly)
+        a.edits.append(ed)
+        a.save()
+        out = {"edit": ed, "applied": done}
+        if render:
+            out["render"] = self.assembly_render(assembly, out_dir)
+        return out
+
+    @_guard
+    def assembly_undo(self, assembly: str, count: int = 1) -> dict:
+        """Drop the last ``count`` mix edits from the assembly file (re-render to hear it)."""
+        from .assembly.project import Assembly
+
+        a = Assembly.load(assembly)
+        if count < 1:
+            raise ValueError("count must be at least 1")
+        dropped = a.edits[-count:]
+        a.edits = a.edits[:-count]
+        a.save()
+        return {"dropped": dropped, "left": len(a.edits)}
+
 
 ACOUSTICS_COMMANDS = (
     "acoustics_status", "acoustics_fetch_steam_audio", "acoustics_load", "acoustics_export_blend", "acoustics_box",
     "acoustics_add_box", "acoustics_place", "acoustics_remove", "acoustics_set_material", "acoustics_materials",
     "acoustics_estimate", "acoustics_bake", "acoustics_convolve",
 )  # fmt: skip
+FOLEY_COMMANDS = ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan")
+VOICE_COMMANDS = ("voice_fx", "voice_profiles", "voice_lines", "voice_design_reference", "voice_a2f_importer")
+ASSEMBLY_COMMANDS = ("assembly_elements", "assembly_render", "assembly_change", "assembly_edit", "assembly_undo")
