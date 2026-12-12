@@ -28,6 +28,49 @@ Other rules still hold:
 - **Typography.** Inter (as Blender 4 uses) and one monospace for values and code, with a strict type scale.
 - **Motion.** Short, purposeful transitions (100 to 200 ms); never on data the artist is scrubbing.
 
+## Style direction: Blender's body, Houdini's brain (December 2026)
+
+Mockups and the reasoning: [style direction canvas](https://claude.ai/artifact/5aRaTUTUCT9KB8SVg28Ued). The rule
+that decides each case: **when the artist is arranging the scene, the app looks and acts like Blender; when they
+build a network or read sim data, it acts like Houdini.**
+
+- **Kept from Blender:** top bar with menus and workspace tabs, rounded areas with headers, properties with vertical
+  tabs, the N sidebar, a status bar that says what each mouse button does, pie menus (Z shading), theme, icons and
+  shortcuts.
+- **Taken from Houdini:** network flags (display, bypass, freeze, template) as coloured strips on the node edges and
+  cook-time badges; a parameter pane with folders and a keyframe, expression or changed-from-default mark on every
+  field; a tabbed shelf that floats and tears off; the geometry spreadsheet; a path bar above the network.
+- **From what artists asked for in 2026:** menus that tear off, toolbars you can reorder and save, handles thick
+  enough to see at 4K, a live lit preview while a sim cooks, one-click wedging, instant undo on heavy scenes.
+- **AI is optional.** The app stands on its own for a human. The agent panel is closed by default; when opened it
+  can set up, check, explain or build models, and every change it makes shows in the scene and undoes like a
+  human one.
+
+Phases (one PR each, with screenshots, a heuristic review and the contrast tests):
+
+| Phase | What |
+| --- | --- |
+| **U1. Film viewport** | Lit shading mode (default): HDR with AgX, soft shadows from a key light, a cyclorama floor that catches shadows, liquid drawn as one smooth refracting surface, a glass tank. Solid and Debug one click (or Z) away |
+| U2. Start screen and top bar | A start screen (new scene, templates, recent, "I mostly work with…", live PC checks) instead of the empty first run; the top bar fits 1366 px; mouse hints in the status bar |
+| U3. Menus and Houdini editors | Add, Object, Select, View, Simulate and Render menus; the floating shelf; restyle of the flags, parameter pane and spreadsheet (their engine and first widgets come from the Houdini core thread) |
+| U4. Workspaces and customising | Each workspace brings its own layout, tools, shelf tab and viewport look (FX: network over spreadsheet; Review: camera, flipbook, notes); tear-off menus; saved toolbars |
+
+### Viewport shading
+
+Three modes in the viewport header, in the Z menu at the mouse, and in the palette; the choice is kept between
+sessions.
+
+| Mode | For | How |
+| --- | --- | --- |
+| **Lit** (default) | judging a shot | `app/gl_film.py`: HDR float targets, AgX view transform (Troy Sobotka's, fitted by Benjamin Wrensch) with FXAA, vignette and dither; a 2048² directional shadow map with rotated Poisson PCF; a sky gradient with a softbox that the floor melts into; screen-space fluid (van der Laan, Green and Sainz, I3D 2009): sphere depths, three bilateral passes, normals, refraction with Beer-Lambert absorption, Fresnel sky reflection, key-light specular; glass walls with Fresnel |
+| **Solid** | working fast | the forward renderer: a fixed studio light, fluid as particles in one colour |
+| **Debug** | checking the solver | fluid particles coloured by speed, as before |
+
+Lit needs float render targets; where a GPU lacks them the viewport says so in the log and uses Solid. Look values
+(light, sky, water colour, exposure) are numbers in `gl_film.LOOK`.
+
+![Lit viewport](screenshots/app-lit-layout.png)
+
 ## Main surfaces
 
 | Surface | What makes it great |
@@ -112,6 +155,23 @@ Studied from public documentation, December 2026. Images are linked, not copied,
 ## Heuristic review
 
 Each UI milestone ends with a written review against Nielsen's ten usability heuristics. Findings are fixed or logged before the milestone ships.
+
+**Milestone U1: film viewport (December 2026)**
+
+| Heuristic | Finding | Action |
+| --- | --- | --- |
+| Visibility of system status | The header shows which shading is on (checked button); a notice confirms a switch | Keep; the live cooking preview badge comes with U2 |
+| Match with the real world | Water now looks like water (refraction, depth colour, reflections); shadows ground the boxes on the floor | Keep |
+| User control and freedom | Shading changes are one click or Z, and kept between sessions; Debug is never more than one step away | Keep |
+| Consistency and standards | Same three-button group and icons as Blender's shading buttons; Z as in Blender | Keep |
+| Error prevention | Lit falls back to Solid on GPUs without float targets instead of drawing black | Keep |
+| Recognition over recall | Tooltips say what each mode is for, not just its name | Keep |
+| Flexibility and efficiency | Z menu, header buttons and palette all reach it | Remappable keys still to do |
+| Aesthetic and minimalist design | The wire tank became glass; the debug colours left the default view | Liquid rims seen edge-on still show sphere steps at high zoom: add curvature-flow smoothing (logged) |
+| Help users recover from errors | A GPU without float targets gets a working Solid view | Show the reason in the status bar (logged) |
+| Help and documentation | This section and the shading tooltips | Keep |
+
+Contrast: no new text colours; `tests/app/test_design_system.py` passes unchanged.
 
 **Milestone 1: first window + GPU viewport (December 2026)**
 

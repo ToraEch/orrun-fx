@@ -86,6 +86,11 @@ VIEWS = (("persp", "view_perspective", "Perspective"), ("front", "axis_front", "
          ("side", "axis_side", "Side"), ("top", "axis_top", "Top"))  # fmt: skip
 DISPLAY = (("grid", "grid", "Grid"), ("tank", "shading_bbox", "Tank"), ("particles", "particles", "Particles"),
            ("bodies", "mesh_cube", "Bodies"))  # fmt: skip
+# Viewport shading, as Blender's header shows it (Z opens the same choice as a menu at the mouse)
+SHADINGS = (("solid", "shading_solid", "Solid", "Fast studio light: for working on the scene"),
+            ("lit", "shading_rendered", "Lit",
+             "Film look: soft shadows, liquid surfaces, glass and AgX colour, as a shot would be lit"),
+            ("debug", "shading_wire", "Debug", "Solver view: fluid as particles coloured by speed"))  # fmt: skip
 TOOLS = (("select", "select_set", "Select  (W): click an object"),
          ("move", "empty_arrows", "Move  (G): drag an object's start position; Shift moves up and down"),
          ("add", "add", "Add box  (Shift+A): click the floor to drop a box"))
@@ -265,6 +270,8 @@ class MainWindow(QMainWindow):
         self.act_about = A("About orrun-fx", self.about)
         self.act_components = A("Components…", self.show_components, None, "file_refresh",
                                 tip="Download and check the outside tools and models orrun-fx uses")
+        self.act_shading = A("Viewport Shading…", lambda: self.shading_menu().popup(QCursor.pos()), "Z",
+                             "shading_rendered", tip="Solid, Lit or Debug")
         A("Select Tool", lambda: self.set_tool("select"), "W")
         A("Move Tool", lambda: self.set_tool("move"), "G")
         A("Add Box Tool", lambda: self.set_tool("add"), "Shift+A")
@@ -553,6 +560,19 @@ class MainWindow(QMainWindow):
             b.toggled.connect(lambda on, k=key: self.set_display(k, on))
             buttons.append(b)
             self.display_buttons[key] = b
+        hd.add(join(buttons))
+        hd.lay.addSpacing(6)
+        self.shading_buttons: dict[str, QToolButton] = {}
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        buttons = []
+        for key, icon_name, label, tip in SHADINGS:
+            b = icon_button(icon_name, f"{label} shading  (Z): {tip}", checkable=True)
+            b.clicked.connect(lambda _=False, k=key: self.set_shading(k))
+            group.addButton(b)
+            buttons.append(b)
+            self.shading_buttons[key] = b
+        self.shading_buttons[self.viewport.shading].setChecked(True)
         hd.add(join(buttons))
         hd.lay.addSpacing(6)
         self.max_btn = icon_button("fullscreen_enter", "Maximize the viewport  (Ctrl+Space)", self.toggle_maximize)
@@ -1031,6 +1051,26 @@ class MainWindow(QMainWindow):
     def frame_all(self) -> None:
         self.viewport.frame_all()
 
+    def set_shading(self, mode: str) -> None:
+        """Solid, Lit or Debug, for the viewport (kept between sessions)."""
+        self.viewport.set_shading(mode)
+        mode = self.viewport.shading  # Lit falls back to Solid on GPUs without float targets
+        self.shading_buttons[mode].setChecked(True)
+        if self.settings is not None:
+            self.settings.setValue("viewport/shading", mode)
+        self.notice(f"{dict((k, l) for k, _, l, _ in SHADINGS)[mode]} shading", 2000)
+
+    def shading_menu(self) -> QMenu:
+        """Z over the viewport: the shading choice at the mouse, as Blender's pie offers it."""
+        m = QMenu(self)
+        for key, icon_name, label, tip in SHADINGS:
+            a = m.addAction(icon(icon_name), label)
+            a.setCheckable(True)
+            a.setChecked(self.viewport.shading == key)
+            a.setToolTip(tip)
+            a.triggered.connect(lambda _=False, k=key: self.set_shading(k))
+        return m
+
     def set_display(self, what: str, on: bool) -> None:
         self.viewport.set_display(what, on)
         b = self.display_buttons[what]
@@ -1265,6 +1305,8 @@ class MainWindow(QMainWindow):
     def _restore_settings(self) -> None:
         """Workspace layouts and the last workspace, from the previous session."""
         s = self.settings
+        if s is not None and s.value("viewport/shading") in ("solid", "lit", "debug"):
+            self.set_shading(s.value("viewport/shading"))
         if s is None or int(s.value("layout_version", 0) or 0) != LAYOUT_VERSION:
             return
         for name in WORKSPACE_DOCKS:
@@ -1329,6 +1371,8 @@ class MainWindow(QMainWindow):
         e += [Entry(f"Go to marker {m['name'] or m['frame']} (frame {m['frame']})", "Timeline",
                     lambda f=m["frame"]: self.go_to(f), hint=m.get("note", "")) for m in self.engine.scene.markers]
         e += [Entry(f"{label} view", "View", lambda k=key: self.set_view(k)) for key, _, label in VIEWS]
+        e += [Entry(f"{label} shading", "View", lambda k=key: self.set_shading(k), "Z", hint=tip)
+              for key, _, label, tip in SHADINGS if key != self.viewport.shading]
         for key, _, label in DISPLAY:
             on = self.display_buttons[key].isChecked()
             e.append(Entry(f"{'Hide' if on else 'Show'} {label.lower()}", "View",
