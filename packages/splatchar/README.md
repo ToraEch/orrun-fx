@@ -25,6 +25,7 @@ an MCP server. No real body, muscles, simulation or rendering yet.
 
 - Format spec: [docs/format/character-package.md](docs/format/character-package.md)
 - Research and roadmap: [docs/research-and-roadmap.md](docs/research-and-roadmap.md)
+- Splat Painter (Substance-style layered painting on splats, Blender 5.3 add-on): [docs/painter.md](docs/painter.md)
 
 ## Try it
 
@@ -48,6 +49,8 @@ pytest
 | `src/splatchar/validate.py` | Structured checks, the same for people and agents |
 | `src/splatchar/stub.py` | Stub arm character for building layers in parallel |
 | `src/splatchar/commands.py` | The one command API; `cli.py` and `mcp_server.py` wrap it |
+| `src/splatchar/paint/` | Splat Painter engine (numpy only): layers, masks, bakes, smart materials, brushes; `paint_*` commands |
+| `blender/splat_painter/` | Splat Painter Blender add-on (thin UI on the engine); build with `scripts/build_blender_addon.py` |
 | `src/splatchar/cloud/runpod.py` | RunPod GPU jobs from Actions, light (4090) and heavy tiers; see [docs/CLOUD_GPU.md](docs/CLOUD_GPU.md) |
 
 Licensed GPL-3.0-or-later. Two data files carry their own licences: `src/splatchar/data/zanatomy_mhr.json` is CC BY-SA 4.0 (derived from Z-Anatomy and BodyParts3D) and `src/splatchar/data/mhr_neutral.json` is Apache-2.0 (Meta MHR). See [docs/anatomy/README.md](docs/anatomy/README.md#data-sources-and-licences).

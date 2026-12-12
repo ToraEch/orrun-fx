@@ -41,3 +41,32 @@ jobs:
           splatchar create-anatomy-character --out-dir out
           splatchar validate --path out/AnatomyArm/anatomy_arm_v001/anatomy_arm.usda
           splatchar moment-arms --path out/AnatomyArm/anatomy_arm_v001/anatomy_arm.usda --joint lowerarm01.L --dof flexion
+
+  blender-addon:
+    # Splat Painter add-on, headless in Blender 5.3 (the bpy wheel, about 380 MB, cached)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: pyproject.toml
+      - name: Install Blender as a Python module
+        run: pip install "bpy==5.3.1" numpy
+      - name: Build the add-on
+        run: python scripts/build_blender_addon.py --out-dir dist
+      - name: Install the extension zip and run the add-on test
+        run: |
+          python -I - dist/splat_painter-*.zip <<'PY'
+          import sys, bpy
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+          r = bpy.ops.extensions.package_install_files(filepath=sys.argv[1], repo="user_default", enable_on_install=True)
+          assert r == {"FINISHED"} and bpy.ops.splatpaint.add_demo_prop.poll(), "extension did not install"
+          print("extension installs and registers")
+          PY
+          python -I tests/blender/run_addon_test.py dist
+      - uses: actions/upload-artifact@v4
+        with:
+          name: splat_painter-addon
+          path: dist/splat_painter-*.zip
