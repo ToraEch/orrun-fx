@@ -103,6 +103,7 @@ class Panel:
     ``folds`` (each: u0, v0, u1, v1, angle) are straight internal lines the mesh follows, with the panel
     resting folded along them by ``angle`` degrees (the part left of the line, looking from (u0, v0) to
     (u1, v1), turns towards the panel's local +z): a turned-back cuff, a lapel, a pressed crease (ZOZO).
+    ``layer`` overrides its garment's layer for this panel alone, as for a patch pocket over a front.
     """
 
     name: str
@@ -119,6 +120,7 @@ class Panel:
     curves: list[tuple[float, float, float, float, float]] | None = None  # (edge, c1u, c1v, c2u, c2v): Bézier edges
     folds: list[tuple[float, float, float, float, float]] | None = None  # (u0, v0, u1, v1, degrees): fold lines
     darts: list[tuple[float, float, float, float]] | None = None  # (edge, at, width, depth): sewn-shut wedges
+    layer: int | None = None  # None: the garment's layer
 
 
 @dataclass
@@ -167,6 +169,13 @@ class Garment:
     # inflation pressure [Pa] pushing every face outward (away from the garment's middle): a closed
     # garment puffs up like a pillow or a puffer jacket's baffles (ZOZO only)
     pressure: float = 0.0
+    # layer order (Marvelous Designer's layers): 0 next to the body, higher numbers outside. A garment
+    # starts clear of every lower layer under it (pushed out where its placement cut into one), and the
+    # solver keeps the layers in order from there
+    layer: int = 0
+    # cloth thickness the contact keeps around this garment [m] (ZOZO's contact offset): stacked layers
+    # sit this far apart, as thick wool over a shirt does. 0: the solver's thin default
+    contact_offset: float = 0.0
 
 
 @dataclass
