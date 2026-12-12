@@ -140,3 +140,23 @@ def test_fluid_block_that_seeds_no_particles_is_harmless():
     e.step(2)
     stats = e.get_scene_stats()
     assert stats["fluid"]["particles"] == 0, stats
+
+
+def test_reset_after_a_coupled_run_matches_a_fresh_run():
+    """Reset must clear everything a run leaves behind (positions, velocities, pending reaction forces)."""
+    def run(e):
+        e.step(6)
+        return e.sim.solvers["fluid"].positions().copy(), _rigid(e)[0].copy()
+
+    a = Engine()
+    a.new_scene("heavy_splash", spacing=0.1, device="cpu")
+    a.set_settings(repeatable=True)
+    first = run(a)
+    a.reset()
+    again = run(a)
+    b = Engine()
+    b.new_scene("heavy_splash", spacing=0.1, device="cpu")
+    b.set_settings(repeatable=True)
+    fresh = run(b)
+    for x, y, z in zip(first, again, fresh, strict=True):
+        assert np.array_equal(x, z) and np.array_equal(y, z)
