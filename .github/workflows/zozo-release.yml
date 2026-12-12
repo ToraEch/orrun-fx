@@ -119,9 +119,9 @@ jobs:
   windows:
     needs: version
     if: needs.version.outputs.exists != 'true'
-    # the PC's second runner: it keeps the build folder between runs, so upstream's ~10 GB toolchain
-    # download (CUDA, MSVC, Rust, Python) happens once
-    runs-on: [self-hosted, Windows, pc-ci]
+    # either PC runner, whichever is free (both are the same machine): the build folder below stays
+    # between runs, so upstream's ~10 GB toolchain download (CUDA, MSVC, Rust, Python) happens once
+    runs-on: [self-hosted, Windows]
     timeout-minutes: 300
     env:
       ZOZO_SRC: C:\orrunfx-zozo-build\ppf-contact-solver

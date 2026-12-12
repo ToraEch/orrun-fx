@@ -1,4 +1,4 @@
-name: components clean install
+name: components-clean-install
 
 # A clean machine fetches real tools the way a user's setup window does: Blender (checked against
 # blender.org's sha256 list) and a pinned ComfyUI node, into an empty components folder. Then the app's
@@ -28,14 +28,22 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      ORRUNFX_COMPONENTS_HOME: ${{ runner.temp }}/components
-      ORRUNFX_COMFYUI: ${{ runner.temp }}/ComfyUI
       GITHUB_TOKEN: ${{ github.token }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: "3.13"
+      # The runner context isn't available in a job's env (the file would fail to start), so set these here,
+      # with the OS's own separators: the check below compares them with the paths the app builds.
+      - name: Empty components folders in the runner's temp folder
+        shell: python
+        run: |
+          import os
+          tmp = os.environ["RUNNER_TEMP"]
+          with open(os.environ["GITHUB_ENV"], "a", encoding="utf-8") as f:
+              f.write(f"ORRUNFX_COMPONENTS_HOME={os.path.join(tmp, 'components')}\n")
+              f.write(f"ORRUNFX_COMFYUI={os.path.join(tmp, 'ComfyUI')}\n")
       - name: Install orrun-fx
         run: python -m pip install -e .
       - name: Libraries Blender needs on a bare Linux runner

@@ -9,6 +9,11 @@ denoising, no adaptive sampling and the same "Max Bounces".
 coordinates in units of sigma, and its shader mixes a Transparent BSDF with a Diffuse BSDF by
 ``opacity * exp(-0.5 * (u^2 + v^2))``: in expectation that is exactly our stochastic surfel.
 Round 3D Gaussians have no Cycles equivalent, so scenes that hold them are refused.
+
+Subsurface (R3) uses Cycles' "Subsurface Scattering" node with the Random Walk method: Color = albedo,
+Scale 1, Radius = ``subsurface_radius``, the same IOR and roughness, anisotropy 0, mixed with the
+Diffuse BSDF by the ``subsurface`` weight. On surfel discs Cycles' walk stops at every disc face
+whatever its alpha (it does not run the shader inside the walk), which is one way it differs from ours.
 """
 
 from __future__ import annotations
@@ -64,7 +69,30 @@ def _set_device(bpy, scene, device: str) -> str:
     return "CPU"
 
 
-def _material(bpy, name: str, albedo, emission):
+def _subsurface(nt, diff, weight: float, radius, ior: float, rough: float, albedo):
+    """Mix a Random Walk subsurface node into ``diff``; returns the shader output to use."""
+    if weight <= 0.0:
+        return diff.outputs[0]
+    sss = nt.nodes.new("ShaderNodeSubsurfaceScattering")
+    sss.falloff = "RANDOM_WALK"
+    sss.inputs["Color"].default_value = (*albedo, 1.0)
+    sss.inputs["Scale"].default_value = 1.0
+    sss.inputs["Radius"].default_value = tuple(radius)
+    sss.inputs["IOR"].default_value = ior
+    sss.inputs["Roughness"].default_value = rough
+    if "Anisotropy" in sss.inputs:
+        sss.inputs["Anisotropy"].default_value = 0.0
+    if weight >= 1.0:
+        return sss.outputs[0]
+    mix = nt.nodes.new("ShaderNodeMixShader")
+    mix.inputs["Fac"].default_value = weight
+    nt.links.new(diff.outputs[0], mix.inputs[1])
+    nt.links.new(sss.outputs[0], mix.inputs[2])
+    return mix.outputs[0]
+
+
+def _material(bpy, name: str, m):
+    albedo, emission = m.albedo, tuple(sp.emission_rgb(m))
     mat = bpy.data.materials.new(name)
     mat.use_nodes = True
     nt = mat.node_tree
@@ -73,23 +101,25 @@ def _material(bpy, name: str, albedo, emission):
     diff = nt.nodes.new("ShaderNodeBsdfDiffuse")
     diff.inputs["Color"].default_value = (*albedo, 1.0)
     diff.inputs["Roughness"].default_value = 0.0
+    surf = _subsurface(nt, diff, m.subsurface, m.subsurface_radius, m.subsurface_ior, m.subsurface_roughness,
+                       albedo)
     if max(emission) > 0:
         em = nt.nodes.new("ShaderNodeEmission")
         em.inputs["Color"].default_value = (*emission, 1.0)
         em.inputs["Strength"].default_value = 1.0
         add = nt.nodes.new("ShaderNodeAddShader")
-        nt.links.new(diff.outputs[0], add.inputs[0])
+        nt.links.new(surf, add.inputs[0])
         nt.links.new(em.outputs[0], add.inputs[1])
         nt.links.new(add.outputs[0], out.inputs["Surface"])
         for owner in (mat, getattr(mat, "cycles", None)):
             if owner is not None and hasattr(owner, "emission_sampling"):
                 owner.emission_sampling = "FRONT_BACK"
     else:
-        nt.links.new(diff.outputs[0], out.inputs["Surface"])
+        nt.links.new(surf, out.inputs["Surface"])
     return mat
 
 
-def _surfel_material(bpy):
+def _surfel_material(bpy, g):
     mat = bpy.data.materials.new("orrun_surfels")
     mat.use_nodes = True
     nt = mat.node_tree
@@ -130,11 +160,33 @@ def _surfel_material(bpy):
     diff = nt.nodes.new("ShaderNodeBsdfDiffuse")
     diff.inputs["Roughness"].default_value = 0.0
     nt.links.new(alb.outputs["Color"], diff.inputs["Color"])
+    surf = diff.outputs[0]
+    if np.any(g.subsurface > 0):
+        w = nt.nodes.new("ShaderNodeAttribute")
+        w.attribute_type = "GEOMETRY"
+        w.attribute_name = "gs_sss"
+        rad = nt.nodes.new("ShaderNodeAttribute")
+        rad.attribute_type = "GEOMETRY"
+        rad.attribute_name = "gs_sss_r"
+        sss = nt.nodes.new("ShaderNodeSubsurfaceScattering")
+        sss.falloff = "RANDOM_WALK"
+        nt.links.new(alb.outputs["Color"], sss.inputs["Color"])
+        sss.inputs["Scale"].default_value = 1.0
+        nt.links.new(rad.outputs["Vector"], sss.inputs["Radius"])
+        sss.inputs["IOR"].default_value = g.subsurface_ior
+        sss.inputs["Roughness"].default_value = g.subsurface_roughness
+        if "Anisotropy" in sss.inputs:
+            sss.inputs["Anisotropy"].default_value = 0.0
+        smix = nt.nodes.new("ShaderNodeMixShader")
+        nt.links.new(w.outputs["Fac"], smix.inputs["Fac"])
+        nt.links.new(diff.outputs[0], smix.inputs[1])
+        nt.links.new(sss.outputs[0], smix.inputs[2])
+        surf = smix.outputs[0]
     tr = nt.nodes.new("ShaderNodeBsdfTransparent")
     mix = nt.nodes.new("ShaderNodeMixShader")
     nt.links.new(alpha.outputs[0], mix.inputs["Fac"])
     nt.links.new(tr.outputs[0], mix.inputs[1])
-    nt.links.new(diff.outputs[0], mix.inputs[2])
+    nt.links.new(surf, mix.inputs[2])
     nt.links.new(mix.outputs[0], out.inputs["Surface"])
     return mat
 
@@ -168,6 +220,11 @@ def _surfel_mesh(bpy, g):
     col = me.attributes.new("gs_albedo", "FLOAT_COLOR", "FACE")
     rgba = np.column_stack([g.albedos[face_owner], np.ones(len(face_owner))]).astype(np.float32)
     col.data.foreach_set("color", rgba.ravel())
+    if np.any(g.subsurface > 0):
+        ws = me.attributes.new("gs_sss", "FLOAT", "FACE")
+        ws.data.foreach_set("value", g.subsurface[face_owner].astype(np.float32))
+        rs = me.attributes.new("gs_sss_r", "FLOAT_VECTOR", "FACE")
+        rs.data.foreach_set("vector", g.subsurface_radius[face_owner].astype(np.float32).ravel())
     return me
 
 
@@ -211,7 +268,7 @@ def build(scene: Scene, spp: int, device: str = "GPU", seed: int = 0, time_limit
     bg.inputs["Strength"].default_value = 1.0
     sc.world = world
 
-    mats = [_material(bpy, f"m{i}", m.albedo, tuple(sp.emission_rgb(m))) for i, m in enumerate(scene.materials)]
+    mats = [_material(bpy, f"m{i}", m) for i, m in enumerate(scene.materials)]
     for mesh in scene.meshes:
         me = bpy.data.meshes.new(mesh.name)
         me.from_pydata(mesh.vertices.tolist(), [], mesh.triangles.tolist())
@@ -220,7 +277,7 @@ def build(scene: Scene, spp: int, device: str = "GPU", seed: int = 0, time_limit
         sc.collection.objects.link(bpy.data.objects.new(mesh.name, me))
     if scene.gaussians is not None and len(scene.gaussians):
         me = _surfel_mesh(bpy, scene.gaussians)
-        me.materials.append(_surfel_material(bpy))
+        me.materials.append(_surfel_material(bpy, scene.gaussians))
         sc.collection.objects.link(bpy.data.objects.new("orrun_surfels", me))
 
     import mathutils  # noqa: PLC0415

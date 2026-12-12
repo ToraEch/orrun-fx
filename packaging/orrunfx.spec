@@ -27,6 +27,16 @@ for pkg in ("cbor2", "tqdm", "psutil", "PIL", "yaml", "tomli", "IPython", "ipywi
         datas += d
         binaries += b
         hidden += h
+# Characters (packages/splatchar, the light core only: numpy, Warp, USD). Its kernels compile from
+# source like Orrun FX's, so it ships as .py; its data JSON files and their licence notice go too.
+# The extras (torch, gsplat) never go into the app: they run in a python-tool component.
+if importlib.util.find_spec("splatchar") is not None:
+    d, b, h = collect_all("pxr")  # USD: the character package format; its plugins load plugInfo.json by path
+    datas += d
+    binaries += b
+    hidden += h
+    datas += collect_data_files("splatchar", includes=["data/*.json", "data/NOTICE.md"])
+    hidden += collect_submodules("splatchar", filter=lambda n: not n.startswith("splatchar.mcp_server"))
 hidden += collect_submodules("orrunfx") + collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli")) + ["OpenGL.platform.win32", "OpenGL.arrays.numpymodule", "manifold3d"]
 
 icon = os.path.join(here, "build", "orrunfx.ico")
@@ -39,7 +49,7 @@ a = Analysis(  # noqa: F821
     hiddenimports=hidden,
     excludes=["tkinter", "matplotlib", "pytest"],
     # Warp compiles kernels from their Python source, so packages that define kernels ship as .py files
-    module_collection_mode={"warp": "py", "newton": "py", "orrunfx": "py"},
+    module_collection_mode={"warp": "py", "newton": "py", "orrunfx": "py", "splatchar": "py"},
 )
 pyz = PYZ(a.pure)  # noqa: F821
 exe = EXE(  # noqa: F821

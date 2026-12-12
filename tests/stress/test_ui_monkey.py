@@ -69,10 +69,14 @@ def pump(app, seconds=0.0):
         time.sleep(0.005)
 
 
-def settle(app, w, timeout=120):
+def settle(app, w, timeout=600):
+    # A hang detector, not a speed limit: 30 seeds share 4 CPUs on a CI runner (-n auto), where a cook that
+    # takes 50 s alone went past the old 120 s twice on main (December 2026, issue 74). A real hang still
+    # fails here, and says what the window was waiting for.
     end = time.time() + timeout
     while w.busy or w.pending:
-        assert time.time() < end, "the window never went idle"
+        if time.time() >= end:
+            pytest.fail(f"the window never went idle in {timeout} s: {w.pending} command(s) still unanswered")
         app.processEvents()
         time.sleep(0.01)
     pump(app)
@@ -281,14 +285,14 @@ def a_timeline(r, w):
 
 def a_window(r, w):
     op = r.choice(["resize", "workspace", "workspace_key", "show", "character", "view", "display", "maximize",
-                   "maximize_dock", "pin", "palette", "dock", "repeatable", "components"])
+                   "maximize_dock", "pin", "palette", "dock", "repeatable", "components", "create"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
         w.set_workspace(r.choice(list(WORKSPACE_DOCKS)))
-    elif op == "workspace_key":  # Ctrl+PgUp / Ctrl+PgDn / Ctrl+1..5
+    elif op == "workspace_key":  # Ctrl+PgUp / Ctrl+PgDn / Ctrl+1..6
         w.setFocus()
-        QTest.keyClick(w, r.choice([Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_5]),
+        QTest.keyClick(w, r.choice([Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_6]),
                        Qt.ControlModifier)
     elif op == "show":  # mesh, surfels or compare, in any workspace
         w.show_buttons[r.choice(list(w.show_buttons))].click()
@@ -297,6 +301,22 @@ def a_window(r, w):
             w.import_character(str(TEST_BODY))
         elif w.character_panel.picker.count():
             w.character_panel.picker.setCurrentIndex(r.randrange(w.character_panel.picker.count()))
+    elif op == "create":  # the Character workspace's Create area: pages, sliders, tier, batch (no dialogs)
+        p = w.create_panel
+        p.show_page(r.choice(p.PAGES))
+        what = r.choice(["slider", "tier", "batch", "preset", "new"])
+        if what == "slider" and p.rows:
+            row = r.choice(list(p.rows.values()))
+            row.slider.setValue(r.randint(row.slider.minimum(), row.slider.maximum()))
+        elif what == "tier" and p.name:
+            p.tier_buttons[r.choice(list(p.tier_buttons))].click()
+        elif what == "batch":
+            p.batch_count.setValue(r.randint(1, 4))
+            p.batch_btn.click()
+        elif what == "preset" and p.name:
+            p._apply_preset(r.choice(["body", "face"]))
+        elif what == "new":
+            w.new_character(f"monkey{r.randint(0, 3)}")
     elif op == "view":
         w.set_view(r.choice(["persp", "front", "side", "top"]))
     elif op == "display":

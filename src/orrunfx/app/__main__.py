@@ -147,6 +147,28 @@ def self_test(report_path: str) -> int:
         stats = e.step(2)
         return {"frame": stats["frame"], "device": str(e.sim.device)}
 
+    def character():
+        """The character core (packages/splatchar) builds the stub arm and steps its skin and fat sim
+        two frames on the CPU. Skipped when the core is not installed (the app starts needing it in M2)."""
+        import importlib.util
+
+        if importlib.util.find_spec("splatchar") is None:
+            return {"skipped": "splatchar is not installed"}
+        import numpy as np
+        from splatchar.flesh.solver import FleshSettings, FleshSolver
+        from splatchar.stub import stub_arm
+
+        ch = stub_arm(splats=False)
+        sol = FleshSolver(FleshSettings())
+        sol.build(ch, "cpu")
+        for _ in range(2):
+            sol.set_pose(ch.skeleton.bind)
+            sol.step_frame()
+        drift = float(np.abs(sol.points() - ch.body.points).max())
+        if not drift < 1e-4:
+            raise RuntimeError(f"the stub arm drifted {drift} m at rest")
+        return {"points": len(ch.body.points), "frames": 2, "rest_drift_m": drift}
+
     def components():
         """The manifest loads, the installer shipped every bundled component, and installed ones load."""
         from ..components import load, status
@@ -167,6 +189,7 @@ def self_test(report_path: str) -> int:
     check("warp", warp)
     check("simulate", simulate)
     check("simulate_gpu", simulate_gpu)
+    check("character", character)
     check("window", window)
     report["ok"] = ok
     Path(report_path).write_text(json.dumps(report, indent=2), encoding="utf-8")

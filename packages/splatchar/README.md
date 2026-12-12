@@ -46,6 +46,25 @@ splatchar-mcp            # the same commands as MCP tools, over stdio
 pytest
 ```
 
+## Core and extras
+
+Orrun FX imports only the light core (`splatchar.core.CORE_MODULES`: anatomy field, skeleton and MHR
+loader, skin sheet, flesh solver, implants, validator, package reader and writer, GPU posing), which
+needs numpy, Warp and OpenUSD and nothing else. Everything else is an extra with its heavy imports
+inside the functions that use them:
+
+| Extra | Installs | For |
+| --- | --- | --- |
+| (none) | numpy, `warp-lang>=1.20`, `usd-core>=26.3` | the core, inside the Orrun FX app |
+| `look` | Pillow | captures, condition maps, the Splat Painter |
+| `splat` | Pillow, torch, gsplat | appearance fitting and our splat renderer (RunPod image, or a `python-tool` component) |
+| `spike` | scipy | coverage metrics, some fits |
+| `mcp` | mcp | the standalone `splatchar-mcp` server |
+| `dev` | pytest, ruff, Pillow, mcp, scipy | tests |
+
+`tests/test_core_split.py` imports every module with torch, gsplat, scipy, mcp, Pillow and mhr
+blocked, and checks the core never loads an extra.
+
 ## Layout
 
 | Path | What |

@@ -13,7 +13,8 @@ on:
 # superseded runs don't hold the account's shared job slots.
 concurrency:
   group: char-ci-${{ github.ref }}
-  cancel-in-progress: true
+  # PRs: a newer commit cancels the older run. Main: a running check finishes; a newer merge replaces only a waiting one.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   test:
