@@ -936,6 +936,43 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
         self._edit(f"unwire {source} → {target}", lambda g: g.disconnect(source, output, target, input))
         return {"disconnected": [source, output, target, input]}
 
+    # -- node flags and status -------------------------------------------------------------------------
+    @_guarded(mutates=True)
+    def set_node_flag(self, node: str, flag: str, on: bool = True) -> dict:
+        """Set a node flag. display: the viewport shows this node's geometry or objects (one node at a time;
+        the simulation always comes from the Output). bypass: the node passes its first matching input through
+        unchanged, as if it were not there (a quick A/B test). template: the viewport also shows this node as a
+        faint wireframe for reference. Returns the node's flags."""
+        self._edit(f"{'set' if on else 'clear'} {flag} on {node}", lambda g: g.set_flag(node, flag, on))
+        return self.get_node(node)["flags"]
+
+    @_guarded(mutates=False)
+    def get_node_status(self, frame: float = 0.0) -> dict:
+        """Every node's state, like the badges in the node editor: error (why it does not cook), upstream_error
+        (the broken node it waits on), time_dependent (changes over time), cooked (ran in the last edit's cook)
+        or cached (its result was reused), and its display, bypass and template flags."""
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+        return self.node_status(frame)
+
+    def node_status(self, frame: float = 0.0) -> dict:
+        """get_node_status without the command wrapper: safe to call from the UI thread."""
+        graph = self.scene.graph
+        g = G.Graph(graph)
+        with self._geo_lock:
+            if len(self._geo_cache) > max(256, 4 * len(graph["nodes"])):
+                self._geo_cache.clear()
+            st = g.status(self._geo_cache, frame, self.scene.settings.fps)
+        cooked = set(self._report["cooked"])
+        out = {}
+        for k, n in graph["nodes"].items():
+            s = st.get(k, {})
+            ok = not s.get("error") and not s.get("upstream_error")
+            out[k] = {**s, "cooked": k in cooked, "cached": ok and k not in cooked,
+                      "display": graph.get("display") == k,
+                      "bypass": bool(n.get("flags", {}).get("bypass")),
+                      "template": bool(n.get("flags", {}).get("template"))}
+        return {"nodes": out, "display": graph.get("display") if graph.get("display") in graph["nodes"] else None}
+
     # -- keyframes and expressions ---------------------------------------------------------------------
     @staticmethod
     def _chan(param: str, component: str | None) -> str:
@@ -1076,7 +1113,7 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
             raise CommandError(f"node {node!r} ({t.label}) outputs no geometry or objects"
                                + (f" on {output!r}" if output else ""))
         with self._geo_lock:
-            if len(self._geo_cache) > 256:
+            if len(self._geo_cache) > max(256, 4 * len(graph["nodes"])):
                 self._geo_cache.clear()
             try:
                 value = g.evaluate(node, self._geo_cache, frame, self.scene.settings.fps)[outs[0].name]
@@ -1378,7 +1415,7 @@ COMMANDS = [
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout", "describe_geometry", "get_geometry",
     "set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation", "get_animation",
-    "evaluate_param", "sample_channel",
+    "evaluate_param", "sample_channel", "set_node_flag", "get_node_status",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
     *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
 ]  # fmt: skip

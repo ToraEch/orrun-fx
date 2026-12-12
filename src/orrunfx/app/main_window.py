@@ -35,6 +35,7 @@ from PySide6.QtWidgets import (
     QMessageBox,
     QProgressBar,
     QScrollArea,
+    QSizePolicy,
     QSpinBox,
     QToolButton,
     QTreeWidget,
@@ -48,6 +49,7 @@ from ..core import animation as A
 from ..core import nodegraph as G
 from ..core import params as P
 from ..core.commands import PRESETS, CommandError, Engine
+from . import start_screen as SS
 from . import workspaces as WS
 from .agent_panel import AgentLink, AgentPanel, changes_scene
 from .character_panel import CharacterPanel
@@ -64,7 +66,7 @@ from .widgets import Area, AreaHeader, PropPanel, icon_button, join
 from .worker import SimWorker, Snapshot
 
 SCENE_FILTER = "orrun-fx scenes (*.orrun *.json)"
-ANIM_COMMANDS = ("set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation")
+ANIM_COMMANDS = ("set_node_flag", "set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation")
 NODE_OWNER = "__node__:"  # prefix of a property field's owner when it edits a graph node
 
 
@@ -258,6 +260,8 @@ class MainWindow(QMainWindow):
         self.workspace = "Layout"
         self._workspace_states: dict[str, object] = {}
         self.settings = settings
+        self.start_screen = None
+        self._fitting = False
         self.character_show = "mesh"  # how characters show in the viewport: mesh, surfels or compare
         self.character_info: dict[str, dict] = {}  # what import_character told us, by character name
         # character creation (W3) needs the creation commands of the shared character core
@@ -311,6 +315,11 @@ class MainWindow(QMainWindow):
         self._update_undo_buttons()
         self._show_pipeline()
         self._fill_create()
+        self._hint_areas = {self.viewport: "viewport", self.node_view.viewport(): "nodes", self.slider: "timeline",
+                            self.outliner.viewport(): "outliner"}
+        for w in self._hint_areas:
+            w.installEventFilter(self)
+        self.show_mouse_hints("viewport")
         self._restore_settings()
 
     # -- actions (menus, shortcuts and the palette share them) ------------------------------
@@ -361,6 +370,8 @@ class MainWindow(QMainWindow):
         self.act_max = A("Toggle Maximize Area", lambda: self.toggle_maximize(self.area_under_cursor() or "viewport"),
                          "Ctrl+Space", "fullscreen_enter")  # fmt: skip
         self.act_about = A("About orrun-fx", self.about)
+        self.act_start = A("Start Screen", lambda: self.show_start_screen(), None, "file_new",
+                           tip="New scene, templates, recent scenes and checks of this PC")
         self.act_components = A("Components…", self.show_components, None, "file_refresh",
                                 tip="Download and check the outside tools and models orrun-fx uses")
         self.act_shading = A("Viewport Shading…", lambda: self.shading_menu().popup(QCursor.pos()), "Z",
@@ -410,7 +421,7 @@ class MainWindow(QMainWindow):
             h.addWidget(b)
             return m
 
-        menu("File", [self.act_new, self.act_open, self.act_save, None, self.act_new_character,
+        self.file_menu = menu("File", [self.act_new, self.act_open, self.act_save, None, self.act_new_character,
                       self.act_import_character, None, self.act_quit])
         menu("Edit", [self.act_undo, self.act_redo, None, self.act_search])
         self.preset_actions: dict[str, QAction] = {}
@@ -429,9 +440,15 @@ class MainWindow(QMainWindow):
             a = QAction(f"{label}  (coming in {tip})", self)
             a.setEnabled(False)
             soon.append(a)
-        self.presets_menu = menu("Presets", [*self.preset_actions.values(), None, *soon])
+        # templates live under File > New from Template, as in Blender (one less menu in the top bar)
+        self.presets_menu = QMenu("New from Template", self)
+        self.presets_menu.setIcon(icon("preset"))
+        self.presets_menu.setToolTipsVisible(True)
+        for a in [*self.preset_actions.values(), None, *soon]:
+            self.presets_menu.addSeparator() if a is None else self.presets_menu.addAction(a)
+        self.file_menu.insertMenu(self.file_menu.actions()[1], self.presets_menu)
         self.window_menu = menu("Window", [self.act_max])
-        menu("Help", [self.act_components, None, self.act_about])
+        menu("Help", [self.act_start, self.act_components, None, self.act_about])
         h.addSpacing(16)
 
         # workspace tabs
@@ -464,13 +481,27 @@ class MainWindow(QMainWindow):
             h.addWidget(b, 0, Qt.AlignBottom)
             self.workspace_buttons[name] = b
         self.workspace_buttons["Layout"].setChecked(True)
+        self.tab_rules = [w for w in self.header.findChildren(QFrame) if w.objectName() == "tabGroup"]
+        # when the window is too narrow for the tabs, one button lists the workspaces instead
+        self.ws_menu_btn = QToolButton()
+        self.ws_menu_btn.setObjectName("tab")
+        self.ws_menu_btn.setPopupMode(QToolButton.InstantPopup)
+        self.ws_menu_btn.setToolTip("Workspace  (Ctrl+PgUp / Ctrl+PgDn)")
+        m = QMenu(self.ws_menu_btn)
+        for ws in WS.WORKSPACES:
+            a = m.addAction(icon(ws.icon), ws.name, lambda n=ws.name: self.set_workspace(n))
+            a.setEnabled(ws.enabled)
+        self.ws_menu_btn.setMenu(m)
+        self.ws_menu_btn.setText("Layout")
+        self.ws_menu_btn.hide()
+        h.addWidget(self.ws_menu_btn, 0, Qt.AlignBottom)
+        self.topbar_layout = h
         h.addStretch(1)
         self.palette_button = QToolButton()
         self.palette_button.setObjectName("palette")
         self.palette_button.setIcon(icon("viewzoom", "text.faint"))
         self.palette_button.setToolButtonStyle(Qt.ToolButtonTextBesideIcon)
-        self.palette_button.setText("Search actions, presets, objects…        Ctrl K")
-        self.palette_button.setMinimumWidth(300)
+        self._fit_topbar()
         self.palette_button.setToolTip("Search  (Ctrl+K)")
         self.palette_button.clicked.connect(self.open_palette)
         h.addWidget(self.palette_button)
@@ -495,6 +526,7 @@ class MainWindow(QMainWindow):
         h.addWidget(self.device_badge)
         bar.setFixedHeight(34)
         self.setMenuWidget(bar)
+        self._fit_topbar()
 
     # -- areas -----------------------------------------------------------------------------------
     def _dock(self, name: str, icon_name: str, body: QWidget, area) -> QDockWidget:
@@ -622,6 +654,7 @@ class MainWindow(QMainWindow):
         self.node_view.nodeSelected.connect(self._on_graph_node)
         self.node_view.linkAdded.connect(self.add_link)
         self.node_view.addRequested.connect(self.add_node)
+        self.node_view.flagToggled.connect(self.toggle_flag)
         self.node_view.node_types = self.engine.describe_node_types()
         self.selected_node: str | None = None  # a node that is not an object (Array, a solver…)
         self.anim_node: str | None = None  # the node whose keys the Curves editor and timeline show
@@ -657,7 +690,10 @@ class MainWindow(QMainWindow):
     def _build_viewport_area(self) -> QWidget:
         area = Area("view3d", "Viewport")
         area.setObjectName("viewportFrame")
+        self.viewport_area = area
         hd = area.header
+        # the header never forces the window wide: its groups fold instead (see _fit_headers)
+        hd.setSizePolicy(QSizePolicy.Ignored, hd.sizePolicy().verticalPolicy())
         self.view_buttons: dict[str, QToolButton] = {}
         views = QButtonGroup(self)
         views.setExclusive(True)
@@ -669,7 +705,7 @@ class MainWindow(QMainWindow):
             buttons.append(b)
             self.view_buttons[key] = b
         self.view_buttons["persp"].setChecked(True)
-        hd.add(join(buttons))
+        self.view_row = hd.add(join(buttons))
         hd.add(icon_button("zoom_all", "Frame all  (F)", self.frame_all))
         hd.lay.addSpacing(10)
         # character workspaces: which pipeline you are in, and how characters show
@@ -697,7 +733,7 @@ class MainWindow(QMainWindow):
             b.toggled.connect(lambda on, k=key: self.set_display(k, on))
             buttons.append(b)
             self.display_buttons[key] = b
-        hd.add(join(buttons))
+        self.display_row = hd.add(join(buttons))
         hd.lay.addSpacing(6)
         self.shading_buttons: dict[str, QToolButton] = {}
         group = QButtonGroup(self)
@@ -710,8 +746,9 @@ class MainWindow(QMainWindow):
             buttons.append(b)
             self.shading_buttons[key] = b
         self.shading_buttons[self.viewport.shading].setChecked(True)
-        hd.add(join(buttons))
+        self.shading_row = hd.add(join(buttons))
         hd.lay.addSpacing(6)
+        self.view_more = self._overflow_button(hd, "More viewport options", self._viewport_more_menu)
         self.max_btn = icon_button("fullscreen_enter", "Maximize the viewport  (Ctrl+Space)", self.toggle_maximize)
         hd.add(self.max_btn)
         body = QFrame()
@@ -909,10 +946,91 @@ class MainWindow(QMainWindow):
         self.send("delete_object", name=self.selected)
         self._scene_changed(target)
 
+    # -- headers that narrow: groups fold into a "more" menu instead of forcing the window wide ---------
+    def _overflow_button(self, hd, tip, build) -> QToolButton:
+        b = icon_button("tria_down", tip)
+        b.setObjectName("icon")
+        b.setPopupMode(QToolButton.InstantPopup)
+        m = QMenu(b)
+        m.aboutToShow.connect(lambda: build(m))
+        b.setMenu(m)
+        b.hide()
+        hd.add(b)
+        return b
+
+    def _viewport_more_menu(self, m: QMenu) -> None:
+        m.clear()
+        if self.view_row.isHidden():
+            for key, icon_name, label in VIEWS:
+                m.addAction(icon(icon_name), f"{label} view", lambda k=key: self.set_view(k))
+            m.addSeparator()
+        if self.display_row.isHidden():
+            for key, icon_name, label in DISPLAY:
+                a = m.addAction(icon(icon_name), f"Show {label.lower()}")
+                a.setCheckable(True)
+                a.setChecked(self.display_buttons[key].isChecked())
+                a.toggled.connect(lambda on, k=key: self.set_display(k, on))
+            m.addSeparator()
+        if self.shading_row.isHidden():
+            for key, icon_name, label, _tip in SHADINGS:
+                a = m.addAction(icon(icon_name), f"{label} shading", lambda k=key: self.set_shading(k))
+                a.setCheckable(True)
+                a.setChecked(self.viewport.shading == key)
+
+    def _timeline_more_menu(self, m: QMenu) -> None:
+        m.clear()
+        if self.timeline_menus[0].isHidden():
+            for b in self.timeline_menus:
+                sub = m.addMenu(b.text())
+                for a in b.menu().actions():
+                    sub.addAction(a)
+        m.addAction(f"Frame rate: {self.rate_label.text()}").setEnabled(False)
+
+    # groups that fold, most optional first
+    def _fold_rules(self):
+        return {
+            "viewport": ("show_text", self.display_row, self.shading_row, self.view_row),
+            "timeline": (self.rate_label, self.time_label, "autocook_text", self.timeline_menus, self.range_labels),
+        }
+
+    def _set_folded(self, what, hide: bool) -> None:
+        if what == "show_text":
+            for b in self.show_buttons.values():
+                b.setToolButtonStyle(Qt.ToolButtonIconOnly if hide else Qt.ToolButtonTextBesideIcon)
+        elif what == "autocook_text":
+            self.autocook_btn.setToolButtonStyle(Qt.ToolButtonIconOnly if hide else Qt.ToolButtonTextBesideIcon)
+        else:
+            for wdg in what if isinstance(what, list) else [what]:
+                wdg.setVisible(not hide)
+
+    def _fit_headers(self) -> None:
+        """Fold header groups that do not fit, most optional first, so areas can get narrow (Cloth's pattern
+        column, half-screen windows). Folded actions stay reachable from the area's "more" menu."""
+        if not hasattr(self, "timeline_more") or self._fitting:
+            return
+        self._fitting = True
+        try:
+            for area, rules in self._fold_rules().items():
+                hd = (self.viewport_area if area == "viewport" else self.timeline).header
+                more = self.view_more if area == "viewport" else self.timeline_more
+                for what in rules:
+                    self._set_folded(what, False)
+                more.setVisible(False)
+                avail = hd.width()
+                for what in rules:
+                    if hd.lay.minimumSize().width() <= avail:
+                        break
+                    self._set_folded(what, True)
+                    if not isinstance(what, str):
+                        more.setVisible(True)
+        finally:
+            self._fitting = False
+
     def _build_timeline(self) -> QWidget:
         area = Area("time", "Timeline")
         self.timeline = area
         hd = area.header
+        hd.setSizePolicy(QSizePolicy.Ignored, hd.sizePolicy().verticalPolicy())
 
         def menu_button(title, actions):
             b = QToolButton()
@@ -924,8 +1042,10 @@ class MainWindow(QMainWindow):
                 m.addSeparator() if a is None else m.addAction(a)
             b.setMenu(m)
             hd.add(b)
+            self.timeline_menus.append(b)
             return m
 
+        self.timeline_menus: list[QToolButton] = []
         menu_button("Playback", [self.loop_btn, self.realtime_btn, None, self.act_cook, self.act_cancel,
                                  self.act_reset])
         self.marker_menu = menu_button("Marker", [self.act_marker, self.act_rename_marker, self.act_remove_marker])
@@ -960,6 +1080,7 @@ class MainWindow(QMainWindow):
         self.rate_label.setMinimumWidth(100)
         self.rate_label.setToolTip("Scene frame rate, and the actual playback rate while playing")
         hd.add(self.rate_label)
+        self.range_labels: list[QLabel] = []
         for label, attr, tip, value in (("Start", "in_spin", "Playback start frame", 0),
                                         ("End", "out_spin", "Playback end frame (past the end extends the timeline)",
                                          self.end_frame)):
@@ -976,7 +1097,9 @@ class MainWindow(QMainWindow):
             s.editingFinished.connect(self._on_range_typed)
             setattr(self, attr, s)
             hd.add(s)
+            self.range_labels.append(lab)
 
+        self.timeline_more = self._overflow_button(hd, "More timeline options", self._timeline_more_menu)
         self.slider = TimelineWidget()
         self.slider.setRange(0, self.end_frame)
         self.slider.set_play_range(0, self.end_frame)
@@ -1010,6 +1133,10 @@ class MainWindow(QMainWindow):
         self.cook_bar.setFixedWidth(140)
         self.cancel_btn = icon_button("cancel", "Stop cooking  (Esc). Frames already cooked are kept",
                                       self.cancel_cook, size=14)
+        self.hint_label = QLabel("")
+        self.hint_label.setObjectName("hints")
+        self.hint_area = None
+        sb.addWidget(self.hint_label)
         sb.addWidget(self.status_left, 1)
         for w in (self.cook_label, self.cook_bar, self.cancel_btn):
             w.setVisible(False)
@@ -1095,6 +1222,7 @@ class MainWindow(QMainWindow):
 
     def open_path(self, path: str) -> None:
         """Open a scene file (from the menu, the command line or a double-clicked .orrun file)."""
+        SS.add_recent(self.settings, path)
         self.stop()
         self.cancel_cook()
         self.preset = None
@@ -1106,6 +1234,94 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, "Save Scene As", "scene.orrun", SCENE_FILTER)
         if path:
             self.send("save_scene", path=path)
+            SS.add_recent(self.settings, path, self.view_thumbnail())
+
+    def view_thumbnail(self):
+        """A picture of the viewport as it is now (for the start screen's recent scenes)."""
+        v = self.viewport
+        return v.grabFramebuffer() if hasattr(v, "grabFramebuffer") else v.grab()
+
+    # -- start screen ------------------------------------------------------------------------------
+    def pc_checks(self) -> list:
+        """What the start screen says about this PC. Never raises: a check that fails says so."""
+        out = []
+        try:
+            import warp as wp
+
+            if wp.get_cuda_device_count() > 0:
+                out.append(SS.Check("ok", f"GPU: {wp.get_cuda_device(0).name}"))
+            else:
+                out.append(SS.Check("warn", "No CUDA GPU found: simulations run on the CPU, slower"))
+        except Exception:  # noqa: BLE001
+            out.append(SS.Check("warn", "Could not check the GPU"))
+        try:
+            from ..components import missing_required
+
+            missing = missing_required()
+            if missing:
+                n = len(missing)
+                out.append(SS.Check("warn", f"{n} required tool{'s' if n > 1 else ''} not downloaded yet", "Set up…",
+                                    self.show_components))
+            else:
+                out.append(SS.Check("ok", "Required tools installed"))
+        except Exception:  # noqa: BLE001
+            out.append(SS.Check("warn", "Could not check the downloaded tools", "Open…", self.show_components))
+        return out
+
+    def show_start_screen(self, checks: list | None = None):
+        """Open the start screen over the window (Help > Start Screen, and at startup unless turned off)."""
+        if self.start_screen is not None:
+            self.start_screen.deleteLater()
+        s = self.settings
+        focus = s.value("start/focus") if s is not None else None
+        show = str(s.value("start/show", "true")).lower() != "false" if s is not None else True
+        presets = [(k, p.label, p.description) for k, p in PRESETS.items()]
+        scr = SS.StartScreen(self, presets, SS.recent_scenes(s), self.pc_checks() if checks is None else checks,
+                             focus, show, __version__, self._backdrop())
+        scr.setStyleSheet(SS.stylesheet())
+        scr.newScene.connect(self.new_scene)
+        scr.presetPicked.connect(lambda k: self.load_preset(k, spacing=self.preset_spacing))
+        scr.openRequested.connect(self.open_scene)
+        scr.recentPicked.connect(self.open_path)
+        scr.importCharacter.connect(lambda: self.import_character())
+        scr.focusPicked.connect(self.set_focus)
+        scr.closed.connect(self._start_closed)
+        scr.resize(self.size())
+        scr.show()
+        scr.raise_()
+        scr.setFocus()
+        self.start_screen = scr
+        return scr
+
+    def _backdrop(self):
+        """The window as it looks now, viewport included (a plain grab leaves a GPU viewport black)."""
+        from PySide6.QtGui import QPainter
+
+        pm = self.grab()
+        if hasattr(self.viewport, "grabFramebuffer") and self.viewport.isVisible():
+            p = QPainter(pm)
+            p.drawImage(self.viewport.mapTo(self, self.viewport.rect().topLeft()), self.viewport.grabFramebuffer()
+                        .scaled(self.viewport.size(), Qt.IgnoreAspectRatio, Qt.SmoothTransformation))
+            p.end()
+        return pm
+
+    def set_focus(self, key: str) -> None:
+        """"I mostly work with…": remember it and open its workspace."""
+        ws = {k: w for k, _, w, _ in SS.FOCUS}[key]
+        if self.settings is not None:
+            self.settings.setValue("start/focus", key)
+        self.set_workspace(ws)
+
+    def _start_closed(self) -> None:
+        scr = self.start_screen
+        if scr is not None and self.settings is not None:
+            self.settings.setValue("start/show", "true" if scr.show_at_start.isChecked() else "false")
+
+    def maybe_show_start_screen(self):
+        """At startup: the start screen unless the user turned it off."""
+        if self.settings is None or str(self.settings.value("start/show", "true")).lower() != "false":
+            return self.show_start_screen()
+        return None
 
     def show_components(self, first_run: bool = False):
         """The setup window (downloads with a progress bar per tool). Not modal: the app stays usable."""
@@ -1197,7 +1413,9 @@ class MainWindow(QMainWindow):
             self.notice(message)
 
     def escape(self) -> None:
-        if self.palette.isVisible():
+        if self.start_screen is not None and self.start_screen.isVisible():
+            self.start_screen.close_screen()
+        elif self.palette.isVisible():
             self.palette.hide()
         elif self.cooking is not None:
             self.cancel_cook()
@@ -1333,6 +1551,8 @@ class MainWindow(QMainWindow):
             self._workspace_states[self.workspace] = self.saveState(LAYOUT_VERSION)
         self.workspace = name
         self.workspace_buttons[name].setChecked(True)
+        if hasattr(self, "ws_menu_btn"):
+            self.ws_menu_btn.setText(name)
         saved = self._workspace_states.get(name)
         if saved is None or not self.restoreState(saved, LAYOUT_VERSION):
             for dock in self.docks():
@@ -1367,6 +1587,7 @@ class MainWindow(QMainWindow):
             self.pipe_chip.style().polish(self.pipe_chip)
         self.pipe_chip.setVisible(bool(p))
         self.show_row.setVisible(bool(p) or bool(self.characters()))
+        self._fit_headers()
         self.character_panel.set_pipeline(p)
         self._mark_outliner_outputs()
         self._place_viewport_hint()
@@ -1570,7 +1791,27 @@ class MainWindow(QMainWindow):
     def eventFilter(self, obj, e):
         if obj is self.viewport and e.type() == QEvent.Resize:
             self._place_viewport_hint()
+            self._fit_headers()
+        if e.type() == QEvent.Enter and obj in self._hint_areas:
+            self.show_mouse_hints(self._hint_areas[obj])
         return super().eventFilter(obj, e)
+
+    # What the mouse and the main keys do in each area, shown at the left of the status bar (as Blender does).
+    MOUSE_HINTS = {
+        "viewport": (("Left", "select / use tool"), ("Middle", "orbit"), ("Shift Middle", "pan"), ("Wheel", "zoom"),
+                     ("Z", "shading"), ("F", "frame all")),
+        "nodes": (("Left", "select / drag"), ("Middle", "pan"), ("Wheel", "zoom"), ("Tab", "add node"),
+                  ("X", "delete")),
+        "timeline": (("Left", "scrub"), ("Space", "play"), ("M", "marker"), ("Shift ← →", "start / end")),
+        "outliner": (("Left", "select"), ("Eye", "show / hide"), ("Ctrl K", "search")),
+    }
+
+    def show_mouse_hints(self, area: str) -> None:
+        dim, key = TOKENS["text.faint"], TOKENS["text"]
+        parts = [f"<span style='color:{key}; font-weight:600'>{k}</span> <span style='color:{dim}'>{what}</span>"
+                 for k, what in self.MOUSE_HINTS[area]]
+        self.hint_label.setText("&nbsp;&nbsp;&nbsp;".join(parts) + f"&nbsp;&nbsp;<span style='color:{TOKENS['border.strong']}'>│</span>&nbsp;")
+        self.hint_area = area
 
     # -- settings ----------------------------------------------------------------------------------
     def _restore_settings(self) -> None:
@@ -1988,8 +2229,11 @@ class MainWindow(QMainWindow):
         self.outliner.blockSignals(False)
         self.node_view.set_graph(self.engine.describe_graph())
         self.node_view.select_object(self.selected)
+        if self.selected_node in self.engine.scene.graph["nodes"]:
+            self.node_view.select_node(self.selected_node)  # keep a selected node selected, so Q/W/R toggle back
         self.spreadsheet.refresh()
         self._refresh_anim()
+        self._refresh_flags()
         self.slider.lanes = [(s, f"solver.{s}") for s, objs in (("rigid", [*scene.rigid_boxes, *scene.breakables]),
                                                                 ("fluid", scene.fluids)) if objs]
         self.slider.fps = scene.settings.fps
@@ -2113,8 +2357,11 @@ class MainWindow(QMainWindow):
         grid.setColumnStretch(1, 1)
         row = 0
         for key in keys:
+            # No spec (an unknown key, or the node was just removed by the worker mid-refresh): show the value
+            # as what it is. A text value in a number box crashed the window (ui-stress seed 7415, issue 96).
             spec = self._spec(kind, owner, key) or P.ParamSpec(
                 FALLBACK_LABELS.get(key, key.replace("_", " ").capitalize()), vector=isinstance(values[key], list),
+                text=isinstance(values[key], str), toggle=isinstance(values[key], bool),
                 help=FALLBACK_HELP.get(key, ""))
             if spec.choices or spec.text or spec.toggle:
                 lab = QLabel(spec.label)
@@ -2263,6 +2510,42 @@ class MainWindow(QMainWindow):
         c.currentTextChanged.connect(lambda text: self._edit(name, key, None, text))
         return c
 
+    # -- node flags: display, bypass, template ------------------------------------------------------------
+    def toggle_flag(self, node: str, flag: str) -> None:
+        g = self.engine.scene.graph
+        if node not in g["nodes"]:
+            return
+        on = g.get("display") != node if flag == "display" else not g["nodes"][node].get("flags", {}).get(flag)
+        self._graph_edit("set_node_flag", node=node, flag=flag, on=on)
+
+    def _refresh_flags(self) -> None:
+        """Node badges, and the displayed and template nodes in the viewport, for the current frame."""
+        from . import geo_overlay as O
+
+        frame = float(self.slider.value())
+        try:
+            status = self.engine.node_status(frame)
+        except Exception as e:  # noqa: BLE001 - badges must never take the window down
+            self._log("error", f"node status: {e}", {})
+            return
+        self.node_view.set_status(status["nodes"])
+        g = self.engine.scene.graph
+
+        def mesh(node):
+            st = status["nodes"].get(node, {})
+            if st.get("error") or st.get("upstream_error"):
+                return None
+            try:
+                return O.build(self.engine.geometry(node, frame=frame), node)
+            except CommandError:
+                return None
+
+        disp = status["display"]
+        self.viewport.overlay_display = mesh(disp) if disp else None
+        self.viewport.overlay_templates = [m for m in (mesh(k) for k, n in g["nodes"].items()
+                                                       if n.get("flags", {}).get("template") and k != disp) if m]
+        self.viewport.update()
+
     # -- keyframes and expressions in the properties pane --------------------------------------------------
     def _anim_node_of(self, owner: str) -> str | None:
         """The graph node a property field animates: the node itself, or the source node of an object."""
@@ -2394,6 +2677,10 @@ class MainWindow(QMainWindow):
             sp.frame = frame
             if self._upstream_animated(sp.node):
                 sp.refresh()
+        shown = [k for k in (g.get("display"),) if k in g["nodes"]]
+        shown += [k for k, n in g["nodes"].items() if n.get("flags", {}).get("template")]
+        if any(self._upstream_animated(k) for k in shown):
+            self._refresh_flags()
 
     def _upstream_animated(self, node: str) -> bool:
         g = G.Graph(self.engine.scene.graph)
@@ -2542,6 +2829,58 @@ class MainWindow(QMainWindow):
             self.resizeDocks([self.outliner_dock, self.params_dock], [220, 600], Qt.Vertical)
             self.resizeDocks([self.node_dock], [290], Qt.Vertical)
             QTimer.singleShot(0, self.node_view.frame_all)
+
+    # The top bar narrows in steps so nothing ever overlaps or elides (1366 px laptops, half-screen windows).
+    TOPBAR_SEARCH = ("Search actions, presets, objects…     Ctrl K", "Search…   Ctrl K", "")
+
+    def _topbar_folds(self):
+        tabs = list(self.workspace_buttons.values()) + self.tab_rules
+        return [("search", 1), ("scene", None), ("search", 2), ("tabs", tabs), ("badge", self.repeat_badge)]
+
+    def _fit_topbar(self) -> None:
+        b = getattr(self, "palette_button", None)
+        if b is None or not hasattr(self, "topbar_layout") or not hasattr(self, "repeat_badge"):
+            return
+
+        def search(level):
+            text = self.TOPBAR_SEARCH[level]
+            if b.text() != text:
+                b.setText(text)
+                b.setToolButtonStyle(Qt.ToolButtonTextBesideIcon if text else Qt.ToolButtonIconOnly)
+
+        # unfold everything, then fold the most optional parts until the bar fits the window
+        search(0)
+        self.scene_label.show()
+        for wdg in self._topbar_folds()[3][1]:
+            wdg.show()
+        self.ws_menu_btn.hide()
+        self.repeat_badge.show()
+        def fits():  # measured fresh after each fold
+            b.updateGeometry()
+            self.topbar_layout.invalidate()
+            m = self.contentsMargins()  # the menu widget sits inside the window's own side margins
+            return self.topbar_layout.minimumSize().width() + 2 <= self.width() - m.left() - m.right()
+
+        for kind, what in self._topbar_folds():
+            if fits():
+                break
+            if kind == "search":
+                search(what)
+            elif kind == "scene":
+                self.scene_label.hide()
+            elif kind == "tabs":
+                for wdg in what:
+                    wdg.hide()
+                self.ws_menu_btn.show()
+            elif kind == "badge":
+                what.hide()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.start_screen is not None:
+            self.start_screen.resize(self.size())
+        self._fit_topbar()
+        self._fit_headers()
 
     def closeEvent(self, e):
         self.save_settings()

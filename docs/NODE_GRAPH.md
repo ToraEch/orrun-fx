@@ -36,6 +36,25 @@ Code: `orrunfx/core/nodegraph.py`. Commands: `describe_node_types`, `describe_gr
 
 One `objects` wire can carry any mix of rigid bodies, fluids and tanks. A solver takes its own kind from what arrives, uses tanks as colliders and warns about the rest.
 
+## Flags and badges
+
+Every node with geometry or objects has three flags, drawn as thin strips on its edges (click a strip, or select
+the node and press the hotkey):
+
+| Flag | Strip | Key | What it does |
+| --- | --- | --- | --- |
+| Bypass | left | Q | The node passes its first matching input through unchanged, as if it were not there. Solvers and the Output cannot be bypassed. |
+| Template | right, inner | W | The viewport also shows the node as a faint purple wireframe, for reference. Any number of nodes. |
+| Display | right, outer | R | The viewport shows this node's geometry or objects (faces, edges, points, object boxes). One node at a time; the simulation still comes from the Output. |
+
+Badges show each node's state at the current frame: a red dot and outline when the node does not cook (the tooltip
+says why), a faded red dot when it waits on a broken node upstream, and a clock when it changes over time
+(keyframes or expressions, on it or upstream). Agents use `set_node_flag(node, flag, on)` and
+`get_node_status(frame)`; flags are saved in the scene file and undo like any edit.
+
+Viewport lines for these overlays are drawn as screen-space triangles of a fixed pixel width scaled by the screen's
+device pixel ratio, so they stay visible on a 4K screen (core-profile OpenGL only promises 1 px lines).
+
 ## Limits for now
 
 - One solver of each kind and one tank reach the Output.
@@ -46,6 +65,6 @@ One `objects` wire can carry any mix of rigid bodies, fluids and tanks. A solver
 
 1. **Geometry on the wire.** Done for points and polygons with attributes and groups ([GEOMETRY.md](GEOMETRY.md)); volumes and GPU kernels next.
 2. **Time.** Keyframed and expression-driven parameters are done ([ANIMATION.md](ANIMATION.md)); nodes after the solvers (mesh the fluid, cache, export) cooked per frame are next.
-3. **Error states.** Keep a broken node in the graph with a badge instead of refusing the edit, once the editor can show it.
+3. **Error states.** Done for badges: a broken node is named and the nodes after it marked ([Flags and badges](#flags-and-badges)). Next: accept some edits that break a node instead of refusing them.
 4. **Subgraphs and assets.** Group nodes, expose parameters, save as a reusable preset node (the "spell" presets).
 5. **Per-pair coupling and constraints** as relation wires between objects, not only between solvers.

@@ -9,7 +9,7 @@ window turns those into commands, so an agent can do everything the editor can.
 
 from __future__ import annotations
 
-from PySide6.QtCore import QPointF, QRectF, Qt, Signal
+from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
 from PySide6.QtGui import QColor, QFont, QPainter, QPainterPath, QPen
 from PySide6.QtWidgets import (
     QGraphicsItem,
@@ -31,10 +31,17 @@ WIRE_HELP = {"objects": "objects", "solver": "a solver's result", "coupling": "a
              "geometry": "geometry (points, faces and attributes)"}
 
 
+FLAG_W = 9.0  # width of the flag strips on the node's left (bypass) and right (display, template) edges
+FLAG_TIPS = {"bypass": "Bypass  (Q): pass the input straight through, as if this node were not there",
+             "display": "Display  (R): show this node in the viewport",
+             "template": "Template  (W): also show this node as a faint wireframe"}
+
+
 class NodeItem(QGraphicsItem):
     def __init__(self, node: dict):
         super().__init__()
         self.node = node
+        self.status: dict = {}  # from get_node_status: error, upstream_error, time_dependent, cooked, cached
         self.edges: list[EdgeItem] = []
         self.setFlags(QGraphicsItem.ItemIsMovable | QGraphicsItem.ItemIsSelectable
                       | QGraphicsItem.ItemSendsGeometryChanges)
@@ -42,6 +49,48 @@ class NodeItem(QGraphicsItem):
         rows = max(len(node["inputs"]), len(node["outputs"]), 1)
         self.h = HEADER_H + rows * ROW_H + 8
         self.setToolTip(node.get("help") or node["title"])
+        self.setAcceptHoverEvents(True)
+        self._hover = False
+
+    @property
+    def flags(self) -> dict:
+        return self.node.get("flags", {})
+
+    def set_status(self, status: dict) -> None:
+        self.status = status or {}
+        tip = self.node.get("help") or self.node["title"]
+        if self.status.get("error"):
+            tip = f"⚠ {self.status['error']}\n\n{tip}"
+        elif self.status.get("upstream_error"):
+            tip = f"Waiting on {self.status['upstream_error']!r}, which does not cook\n\n{tip}"
+        if self.status.get("time_dependent"):
+            tip += "\n\nChanges over time (keyframes or expressions)"
+        self.setToolTip(tip)
+        self.update()
+
+    def flag_at(self, local: QPointF) -> str | None:
+        """Which flag strip a point (item coordinates) is on."""
+        if not 0 <= local.y() <= self.h:
+            return None
+        if 0 <= local.x() <= FLAG_W:
+            return "bypass"
+        if NODE_W - FLAG_W <= local.x() <= NODE_W:
+            return "display"
+        if NODE_W - 2 * FLAG_W <= local.x() < NODE_W - FLAG_W:
+            return "template"
+        return None
+
+    def hoverEnterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def hoverLeaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def hoverMoveEvent(self, e):
+        f = self.flag_at(e.pos())
+        self.setCursor(Qt.PointingHandCursor if f else Qt.ArrowCursor)
 
     def socket_type(self, name: str) -> str:
         return self.node.get("socket_types", {}).get(name, "objects")
@@ -82,7 +131,9 @@ class NodeItem(QGraphicsItem):
         f.setBold(True)
         p.setFont(f)
         p.setPen(QColor(t["text"]))
-        p.drawText(QRectF(10, 0, NODE_W - 20, HEADER_H), Qt.AlignVCenter | Qt.AlignLeft, self.node["title"])
+        title_w = NODE_W - 20 - (2 * FLAG_W if self.node.get("flags") is not None else 0) - 18
+        p.drawText(QRectF(10 + (FLAG_W - 4 if "flags" in self.node else 0), 0, title_w, HEADER_H),
+                   Qt.AlignVCenter | Qt.AlignLeft, self.node["title"])
         f.setBold(False)
         f.setPixelSize(t["size.xs"])
         p.setFont(f)
@@ -96,6 +147,69 @@ class NodeItem(QGraphicsItem):
                 p.setPen(QColor(t["text.dim"]))
                 r = QRectF(12, y - ROW_H / 2, NODE_W - 24, ROW_H)
                 p.drawText(r, Qt.AlignVCenter | (Qt.AlignLeft if is_input else Qt.AlignRight), n.capitalize())
+        if "flags" in self.node:
+            self._paint_flags(p)
+        self._paint_badges(p)
+
+    def _paint_flags(self, p: QPainter) -> None:
+        """Flag strips on the node's edges (Houdini's flag buttons): bypass on the left in the warning colour,
+        display and template on the right in the accent colour. Off flags show faintly on hover."""
+        t = TOKENS
+        f = self.flags
+        strips = (("bypass", QRectF(0, 0, FLAG_W, self.h), t["state.warning"]),
+                  ("template", QRectF(NODE_W - 2 * FLAG_W, 0, FLAG_W, self.h), t["accent"]),
+                  ("display", QRectF(NODE_W - FLAG_W, 0, FLAG_W, self.h), t["accent"]))
+        for name, r, colour in strips:
+            on = bool(f.get(name))
+            if not on and not self._hover:
+                continue
+            c = QColor(colour)
+            if name == "template" and on:
+                c.setAlphaF(0.55)
+            elif not on:
+                c.setAlphaF(0.16)
+            path = QPainterPath()
+            path.addRoundedRect(r, 4, 4)
+            if name == "bypass":
+                path.addRect(QRectF(r.center().x(), 0, FLAG_W / 2, self.h))
+            else:
+                path.addRect(QRectF(r.left(), 0, FLAG_W / 2, self.h))
+            body = QPainterPath()
+            body.addRoundedRect(QRectF(0, 0, NODE_W, self.h), 5, 5)
+            p.fillPath(path.simplified().intersected(body), c)
+        if f.get("bypass"):  # a bypassed node fades, like Houdini's yellow, dimmed nodes
+            dim = QPainterPath()
+            dim.addRoundedRect(QRectF(FLAG_W, 0, NODE_W - FLAG_W, self.h), 5, 5)
+            p.fillPath(dim, QColor(20, 20, 20, 110))
+
+    def _paint_badges(self, p: QPainter) -> None:
+        """Status badges in the header: error, waiting on a broken input, changes over time."""
+        st = self.status
+        x = NODE_W - (2 * FLAG_W if "flags" in self.node else 0) - 14
+        y = HEADER_H / 2
+        p.setRenderHint(QPainter.Antialiasing)
+        if st.get("error") or st.get("upstream_error"):
+            c = QColor(TOKENS["state.error"])
+            if not st.get("error"):
+                c.setAlphaF(0.55)
+            p.setPen(Qt.NoPen)
+            p.setBrush(c)
+            p.drawEllipse(QPointF(x, y), 7, 7)
+            p.setPen(QPen(QColor("#1d1d1d"), 2))
+            p.drawLine(QPointF(x, y - 3.5), QPointF(x, y + 1))
+            p.drawPoint(QPointF(x, y + 3.5))
+            x -= 17
+            if st.get("error"):  # a red outline round the whole node, too
+                p.setPen(QPen(QColor(TOKENS["state.error"]), 2))
+                p.setBrush(Qt.NoBrush)
+                p.drawRoundedRect(QRectF(0, 0, NODE_W, self.h), 5, 5)
+        if st.get("time_dependent"):
+            c = QColor(TOKENS["state.cooking"])
+            p.setPen(QPen(c, 1.6))
+            p.setBrush(Qt.NoBrush)
+            p.drawEllipse(QPointF(x, y), 6, 6)
+            p.drawLine(QPointF(x, y), QPointF(x, y - 3.8))
+            p.drawLine(QPointF(x, y), QPointF(x + 2.8, y + 1.2))
 
     def itemChange(self, change, value):
         if change == QGraphicsItem.ItemPositionHasChanged:
@@ -152,6 +266,7 @@ class NodeView(QGraphicsView):
     nodeSelected = Signal(object)  # node id, or None
     linkAdded = Signal(str, str, str, str)  # source node, output, target node, input
     addRequested = Signal(str, list)  # node type, [x, y] in the graph
+    flagToggled = Signal(str, str)  # node id, flag: display, bypass or template
     message = Signal(str)
 
     def __init__(self, parent=None):
@@ -173,6 +288,7 @@ class NodeView(QGraphicsView):
         self._press_pos: dict[str, QPointF] = {}
         self._syncing = False
         self.user_view = False  # until the user zooms or pans, the view keeps everything framed
+        self.status: dict[str, dict] = {}  # node id -> status (error, time_dependent, ...)
         self.scene().selectionChanged.connect(self._on_selection)
 
     # -- model --------------------------------------------------------------------------------
@@ -183,6 +299,7 @@ class NodeView(QGraphicsView):
         self.items_by_id, self.edges = {}, []
         for n in graph["nodes"]:
             item = NodeItem(n)
+            item.set_status(self.status.get(n["id"], {}))
             self.scene().addItem(item)
             item.setSelected(n["id"] in selected)
             self.items_by_id[n["id"]] = item
@@ -202,6 +319,12 @@ class NodeView(QGraphicsView):
         super().resizeEvent(e)
         if not self.user_view:
             self.frame_all()
+
+    def set_status(self, status: dict[str, dict]) -> None:
+        """Badges for every node, from get_node_status()["nodes"]."""
+        self.status = dict(status)
+        for k, item in self.items_by_id.items():
+            item.set_status(self.status.get(k, {}))
 
     def select_object(self, name: str | None) -> None:
         self._syncing = True
@@ -263,6 +386,11 @@ class NodeView(QGraphicsView):
         if e.button() == Qt.LeftButton:
             sp = self.mapToScene(e.position().toPoint())
             for item in self.items_by_id.values():
+                if "flags" in item.node:
+                    flag = item.flag_at(item.mapFromScene(sp))
+                    if flag is not None and item.socket_at(sp) is None:
+                        self.flagToggled.emit(item.node["id"], flag)
+                        return
                 hit = item.socket_at(sp)
                 if hit:
                     name, is_input = hit
@@ -331,10 +459,22 @@ class NodeView(QGraphicsView):
         if e.key() in (Qt.Key_Home, Qt.Key_F):
             self.user_view = False
             self.frame_all()
+        elif e.key() in (Qt.Key_Q, Qt.Key_W, Qt.Key_R) and not e.modifiers() and self.selected_nodes():
+            flag = {Qt.Key_Q: "bypass", Qt.Key_W: "template", Qt.Key_R: "display"}[e.key()]
+            for k in self.selected_nodes()[:1] if flag == "display" else self.selected_nodes():
+                self.flagToggled.emit(k, flag)
         elif e.key() == Qt.Key_Tab or (e.key() == Qt.Key_A and e.modifiers() & Qt.ShiftModifier):
             self.add_menu(self.mapToScene(self.mapFromGlobal(self.cursor().pos()))).popup(self.cursor().pos())
         else:
             super().keyPressEvent(e)
+
+    def event(self, e):
+        # the window's W (select tool) shortcut must not steal the editor's flag keys while nodes are selected
+        if (e.type() == QEvent.ShortcutOverride and e.key() in (Qt.Key_Q, Qt.Key_W, Qt.Key_R)
+                and not e.modifiers() and self.selected_nodes()):
+            e.accept()
+            return True
+        return super().event(e)
 
     def focusNextPrevChild(self, _next: bool) -> bool:
         return False  # Tab opens the add menu instead of moving focus

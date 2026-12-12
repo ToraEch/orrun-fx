@@ -304,3 +304,14 @@ def test_a_breakable_wall_from_the_node_menu_shows_its_panels_and_pieces(app, wi
     wait(app, lambda: not window.busy and window.engine.sim is not None and window.engine.sim.frame >= 1)
     app.processEvents()
     assert "pieces" in window.status_left.text()
+
+
+def test_params_without_a_spec_show_text_and_toggles_not_number_boxes(window):
+    # A node removed by the worker mid-refresh has no spec; its text value went into a number box and
+    # crashed the window (ui-stress seed 7415 on main, issue 96).
+    from orrunfx.app.main_window import NODE_OWNER
+    from orrunfx.app.widgets import PropPanel
+
+    panel = PropPanel("Parameters")
+    window._rows(panel, "group", NODE_OWNER + "gone", {"class": "point", "on": True, "size": 2.0},
+                 ["class", "on", "size"])

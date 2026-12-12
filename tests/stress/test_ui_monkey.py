@@ -367,7 +367,7 @@ def a_timeline(r, w):
 def a_window(r, w):
     op = r.choice(["resize", "workspace", "workspace_key", "show", "character", "view", "display", "maximize",
                    "maximize_dock", "pin", "palette", "dock", "repeatable", "components", "shading",
-                   "create"])
+                   "create", "start"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
@@ -376,6 +376,20 @@ def a_window(r, w):
         w.setFocus()
         QTest.keyClick(w, r.choice([Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_6]),
                        Qt.ControlModifier)
+    elif op == "start":  # the start screen: open it, then pick something or close it
+        from orrunfx.app.start_screen import Check
+
+        scr = w.show_start_screen(checks=[Check("ok", "GPU: test")])
+        pick = r.choice(["esc", "outside", "focus", "preset"])
+        if pick == "esc":
+            QTest.keyClick(scr, Qt.Key_Escape)
+        elif pick == "outside":
+            QTest.mouseClick(scr, Qt.LeftButton, pos=scr.card.geometry().topLeft() / 2)
+        elif pick == "focus":
+            scr.focus_buttons[r.choice(list(scr.focus_buttons))].click()
+            scr.close_screen()
+        else:
+            scr.new_buttons[r.choice(["fluid_tank_gate", "dam_break"])].click()
     elif op == "shading":  # Solid, Lit (film look) or Debug
         w.shading_buttons[r.choice(list(w.shading_buttons))].click()
     elif op == "show":  # mesh, surfels or compare, in any workspace
@@ -513,11 +527,32 @@ def a_agent(r, w):
         w._agent_request(*call, Future())
 
 
+def a_flags(r, w):
+    """Toggle display, bypass and template flags by strip, hotkey and command, then scrub, as a TD would."""
+    nodes = list(w.engine.scene.graph["nodes"])
+    if not nodes:
+        return
+    k = r.choice(nodes)
+    flag = r.choice(["display", "bypass", "template"])
+    op = r.choice(["toggle", "toggle", "hotkey", "scrub", "status"])
+    if op == "toggle":
+        w.toggle_flag(k, flag)
+    elif op == "hotkey":
+        w.node_view.select_node(k)
+        w._on_graph_node(k)
+        w.node_view.setFocus()
+        QTest.keyClick(w.node_view, {"bypass": Qt.Key_Q, "template": Qt.Key_W, "display": Qt.Key_R}[flag])
+    elif op == "scrub":
+        w.go_to(r.randint(0, 48))
+    else:
+        w._refresh_flags()
+
+
 ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
     (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
-    (a_agent, 4), (a_spreadsheet, 4), (a_geometry_chain, 3), (a_animate, 5),
+    (a_agent, 4), (a_spreadsheet, 4), (a_geometry_chain, 3), (a_animate, 5), (a_flags, 4),
 ]  # fmt: skip
 
 

@@ -45,6 +45,7 @@ import statistics
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections import Counter, defaultdict
 from typing import Any, Callable, Iterable
@@ -285,10 +286,27 @@ def report_markdown(h: dict, quarantined: list[str], broken: dict | None) -> str
 
 
 # ---------------------------------------------------------------------------------------------- GitHub I/O
+class _NoAuthOffHost(urllib.request.HTTPRedirectHandler):
+    """Job logs answer with a redirect to a signed blob-storage URL. urllib would send our token along, and
+    blob storage rejects a request that carries one, so every log came back empty (December 2026: the
+    ci-broken issue listed no failing tests and log-based retry causes never matched)."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        new = super().redirect_request(req, fp, code, msg, headers, newurl)
+        if new is not None and urllib.parse.urlsplit(newurl).netloc != urllib.parse.urlsplit(req.full_url).netloc:
+            for k in [k for k in new.headers if k.lower() == "authorization"]:
+                del new.headers[k]
+            new.unredirected_hdrs.pop("Authorization", None)
+        return new
+
+
+_OPENER = urllib.request.build_opener(_NoAuthOffHost)
+
+
 def _urllib_transport(method: str, url: str, headers: dict, body: bytes | None) -> tuple[int, bytes]:
     req = urllib.request.Request(url, data=body, method=method, headers=headers)
     try:
-        with urllib.request.urlopen(req, timeout=60) as resp:
+        with _OPENER.open(req, timeout=60) as resp:
             return resp.status, resp.read()
     except urllib.error.HTTPError as e:
         return e.code, e.read()
