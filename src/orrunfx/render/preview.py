@@ -56,6 +56,10 @@ def ensure_qt():
 def out_path(path: str | os.PathLike | None, stem: str) -> Path:
     """Where a picture goes: the caller's path, or a fresh file in the temp folder."""
     if path:
+        if not isinstance(path, (str, os.PathLike)) or "\0" in str(path):
+            from ..core.commands import CommandError
+
+            raise CommandError("path must be a file path (text), or left out for a temp file")
         p = Path(path).expanduser()
         if p.suffix.lower() != ".png":
             p = p.with_suffix(".png")

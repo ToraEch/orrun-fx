@@ -12,7 +12,7 @@ import asyncio
 from hypothesis import given, settings
 from hypothesis import strategies as st
 from mcp import Client
-from orrunfx_strategies import command_call, garbage, nasty_text
+from orrunfx_strategies import SIM_RUNNING, command_call, garbage, nasty_text
 
 from orrunfx_testing import examples
 from orrunfx.core.commands import COMMANDS, Engine
@@ -56,7 +56,7 @@ def test_mcp_server_survives_anything(data):
                     name, args = data.draw(calls, label="raw call")
                 else:
                     name, kw = data.draw(command_call(engine, allow_files=False), label="call")
-                    if name in ("step", "build"):
+                    if name in SIM_RUNNING:
                         continue
                     args = _as_mcp(kw, name)
                 try:
