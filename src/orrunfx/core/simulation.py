@@ -103,6 +103,10 @@ class Simulation:
             from ..solvers.character import CharacterSolver
 
             solvers["character"] = CharacterSolver()
+        if getattr(scene, "metal_sheets", None):
+            from ..solvers.metal_shell import MetalSheetSolver
+
+            solvers["metal"] = MetalSheetSolver()
         if scene.gas_domains:
             from ..solvers.gas import GasDomainSolver
 
@@ -114,6 +118,11 @@ class Simulation:
         for s in solvers.values():
             s.build(scene, self.device)
         rules = [CouplingRule.from_dict(r) for r in scene.coupling if r["source"] in solvers and r["target"] in solvers]
+        if "metal" in solvers and not any(r.target == "metal" for r in rules):
+            # metal sheets are hit by whatever moves unless the scene says otherwise
+            for src, mode in (("rigid", "lagged"), ("anim", "one_way")):
+                if src in solvers:
+                    rules.append(CouplingRule.from_dict({"source": src, "target": "metal", "mode": mode}))
         self.solvers = solvers
         self.coupler = Coupler(solvers, rules)
         # Frame graphs replay a recorded frame in one launch. Repeatable CUDA runs read counts back to the

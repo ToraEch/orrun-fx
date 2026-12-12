@@ -72,18 +72,48 @@ def destruction_sound(scene, seconds: float, out_dir: str | Path, sound_settings
     from ..core.simulation import Simulation
 
     sim = Simulation(scene)
-    if "rigid" not in sim.solvers:
-        raise ValueError("the scene has no rigid boxes or breakables to make sound")
-    r = sim.solvers["rigid"]
-    frames = [r.body_transforms().copy()]
+    r = sim.solvers.get("rigid")
+    m = sim.solvers.get("metal")
+    if r is None and m is None:
+        raise ValueError("the scene has no rigid boxes, breakables or metal sheets to make sound")
+    frames = [r.body_transforms().copy()] if r is not None else []
+    sheets = {sh.name: [m.positions(sh.name)] for sh in m.sheets} if m is not None else {}
     n = max(1, int(round(seconds * scene.settings.fps)))
     for _ in range(n):
         sim.step()
-        frames.append(r.body_transforms().copy())
-    baked = bake(scene, frames, scene.settings.fps, floor, floor_material, materials)
-    report = render_bake(baked, out_dir, sound_settings, BridgeSettings(motion=MotionSettings(surface_samples=600), max_modes=max_modes, voxels=8, max_voxels=256))
-    stats = r.stats()
-    report["breakables"] = stats.get("breakables", {})
-    if r.glue is not None:
-        report["breaks"] = len(r.glue.break_events())
+        if r is not None:
+            frames.append(r.body_transforms().copy())
+        for name in sheets:
+            sheets[name].append(m.positions(name))
+    report: dict = {"files": []}
+    if r is not None:
+        baked = bake(scene, frames, scene.settings.fps, floor, floor_material, materials)
+        report = render_bake(baked, out_dir, sound_settings, BridgeSettings(motion=MotionSettings(surface_samples=600), max_modes=max_modes, voxels=8, max_voxels=256))
+        stats = r.stats()
+        report["breakables"] = stats.get("breakables", {})
+        if r.glue is not None:
+            report["breaks"] = len(r.glue.break_events())
+    if sheets:
+        report["sheets"] = metal_sound(scene, m, sheets, out_dir, max_modes=max(max_modes, 48))
     return report
+
+
+SHEET_SOUND = {"sheet_steel": "steel", "aluminium": "aluminium", "titanium": "titanium"}
+
+
+def metal_sound(scene, solver, frames: dict, out_dir: str | Path, max_modes: int = 48) -> dict:
+    """The crumple of each metal sheet: its snapping folds ringing its own modes (audio/modal/metal.py),
+    one folder per sheet under ``out_dir``. Sheets that stayed flat make no file."""
+    from ..audio.modal.metal import crumple_sheet
+
+    out = {}
+    for sh in solver.sheets:
+        dent = solver.core.dent(sh.name)
+        if dent["total_fold"] <= 1e-3:
+            out[sh.name] = {"files": [], "silent": True}
+            continue
+        mat = sh.sound_material if sh.sound_material != "auto" else SHEET_SOUND.get(sh.material, "steel")
+        rep = crumple_sheet(np.stack(frames[sh.name]), solver.triangles(sh.name), scene.settings.fps, mat,
+                            sh.thickness, Path(out_dir) / f"sheet_{sh.name}", max_modes=max_modes)
+        out[sh.name] = rep
+    return out

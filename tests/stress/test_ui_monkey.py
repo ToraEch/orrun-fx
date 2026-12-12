@@ -179,7 +179,9 @@ def a_edit_param(r, w):
     value = r.uniform(spec.soft_min, spec.soft_max)
     if r.random() < 0.1:
         value = spec.max * 10 if spec.max != float("inf") else 1e9  # past the limit: must be refused, not crash
-    w._edit(name, key, r.choice("xyz") if spec.vector else None, value)
+    if spec.text:
+        value = r.choice(["all", "none", "left,top", "middle"]) if obj["kind"] == "metal_sheet" else str(value)
+    w._edit(name, key, r.choice("xyz"[: len(obj[key])]) if spec.vector else None, value)
 
 
 def a_add_node(r, w):
@@ -560,11 +562,22 @@ def a_flags(r, w):
         w._refresh_flags()
 
 
+def a_metal_sheet(r, w):
+    """Add a metal sheet (the "metal" solver), or select and delete one."""
+    sheets = [m.name for m in w.engine.scene.metal_sheets]
+    if sheets and r.random() < 0.5:
+        w.node_view.select_node(None)
+        w.select(r.choice(sheets))
+        w.delete_selected()
+    else:
+        w.add_object("metal_sheet")
+
+
 ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
     (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
-    (a_agent, 4), (a_spreadsheet, 4), (a_geometry_chain, 3), (a_animate, 5), (a_flags, 4),
+    (a_agent, 4), (a_spreadsheet, 4), (a_geometry_chain, 3), (a_animate, 5), (a_flags, 4), (a_metal_sheet, 1),
 ]  # fmt: skip
 
 
