@@ -16,7 +16,6 @@ Home frames the pattern.
 from __future__ import annotations
 
 import math
-import zlib
 
 import numpy as np
 from PySide6.QtCore import QEvent, QPointF, QRectF, Qt, Signal
@@ -25,6 +24,7 @@ from PySide6.QtWidgets import QWidget
 
 from ..cloth import pattern as PT
 from ..cloth.edit import layouts
+from .cloth_view import fabric_rgb
 from .theme import TOKENS
 
 # tool id, icon, label, key, hint
@@ -52,9 +52,7 @@ PICK_PX = 7.0  # how close the cursor must be to an edge or point to pick it
 
 def fabric_colour(material: str) -> QColor:
     """A steady, muted fill colour per fabric, so panels of one fabric match at a glance."""
-    hue = (zlib.crc32(material.encode()) % 360) / 360.0
-    c = QColor.fromHslF(hue, 0.28, 0.36)
-    return c
+    return QColor.fromRgbF(*fabric_rgb(material))
 
 
 def _seg_dist(p: np.ndarray, a: np.ndarray, b: np.ndarray) -> tuple[float, float]:
@@ -421,7 +419,7 @@ class PatternEditor(QWidget):
         g = self.current()
         if d is None:
             return
-        r4 = lambda arr: [round(float(x), 5) for x in arr]  # noqa: E731
+        r4 = lambda arr: [round(float(x), 5) for x in arr]
         if d["kind"] == "draw":
             self._finish_draw(d)
         elif g is None or not d.get("moved"):
@@ -712,7 +710,7 @@ class PatternEditor(QWidget):
         f = QFont(self.font())
         f.setPointSizeF(8.0)
         p.setFont(f)
-        centre = poly.mean(0)
+        centre = (poly.min(0) + poly.max(0)) / 2  # the box's middle: curved edges' many samples would pull a mean
         if self.show_edge_numbers and self.scale > 120:
             p.setPen(QColor(TOKENS["text.faint"]))
             for e in range(n):

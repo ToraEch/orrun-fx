@@ -195,6 +195,7 @@ class MainWindow(QMainWindow):
         self.worker.moveToThread(self.thread)
         self.command.connect(self.worker.run_command)
         self.worker.frameReady.connect(self._on_frame)
+        self.worker.previewReady.connect(self._on_preview)
         self.worker.commandDone.connect(self._on_done)
         self.worker.failed.connect(self._on_failed)
         self.thread.start()
@@ -586,6 +587,8 @@ class MainWindow(QMainWindow):
         self.pattern_dock.hide()  # the Cloth workspace shows it
 
     def _on_pattern_panel(self, garment: str, panel: str) -> None:
+        self.viewport.cloth_highlight = (garment, panel) if panel else None
+        self.viewport.update()
         g = next((x for x in self.engine.scene.garments if x.name == garment), None)
         p = next((x for x in g.panels if x.name == panel), None) if g is not None else None
         self.pattern_fabric.setEnabled(p is not None)
@@ -1653,6 +1656,15 @@ class MainWindow(QMainWindow):
             self.cook_bar.setValue(snap.frame)
             self.cook_label.setText(f"Cooking {snap.frame} / {self.cooking['target']}")
         self._show(snap)
+
+    def _on_preview(self, snap: Snapshot) -> None:
+        """The scene was edited and is not simulated: draw where everything starts (a garment fresh from the
+        pattern window), unless cooked frames are on show."""
+        if not self.frames:
+            first = not (self.viewport.snapshot is not None and getattr(self.viewport.snapshot, "cloth", None))
+            self.viewport.set_snapshot(snap)
+            if first and snap.cloth:
+                self.viewport.frame_all()
 
     def _scrub(self, frame: int) -> None:
         # scrub through cached frames instantly; nothing is re-simulated

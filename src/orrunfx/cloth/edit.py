@@ -23,6 +23,7 @@ import numpy as np
 
 from . import pattern as PT
 
+
 # A segment of an old edge mapped onto a new one: old shares [lo, hi] go to new shares [new_lo, new_hi].
 @dataclass(frozen=True)
 class _Seg:

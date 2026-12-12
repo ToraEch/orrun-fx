@@ -13,8 +13,9 @@ from dataclasses import dataclass, field
 import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
 
+from ..cloth.commands import PATTERN_COMMANDS
 from ..core.commands import Engine
-from . import character_view
+from . import character_view, cloth_view
 
 
 @dataclass
@@ -27,12 +28,13 @@ class Snapshot:
     stats: dict = field(default_factory=dict)
     step_ms: float = 0.0
     characters: dict = field(default_factory=dict)  # name -> posed mesh and surfels (character_view.gather)
+    cloth: dict = field(default_factory=dict)  # name -> cloth mesh by panel (cloth_view.gather)
 
 
 def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
     sim = engine.sim
     if sim is None:
-        return Snapshot(0, 0.0, characters=character_view.gather(engine))
+        return Snapshot(0, 0.0, characters=character_view.gather(engine), cloth=cloth_view.gather(engine))
     s = Snapshot(sim.frame, sim.time, stats=sim.stats(), step_ms=step_ms)
     if "fluid" in sim.solvers:
         f = sim.solvers["fluid"]
@@ -41,11 +43,18 @@ def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
     if "rigid" in sim.solvers:
         s.bodies = sim.solvers["rigid"].body_transforms().copy()
     s.characters = character_view.gather(engine)
+    s.cloth = cloth_view.gather(engine)
     return s
+
+
+# edits after which an unsimulated scene is drawn again, so the 3D view shows the change at once
+PREVIEW_AFTER = {"new_scene", "load_scene", "create_object", "delete_object", "set_param", "undo", "redo",
+                 "translate_object", *PATTERN_COMMANDS}
 
 
 class SimWorker(QObject):
     frameReady = Signal(object)  # Snapshot
+    previewReady = Signal(object)  # Snapshot of an unsimulated scene after an edit (what will start)
     commandDone = Signal(str, object)  # command name, result
     failed = Signal(str)
 
@@ -80,5 +89,7 @@ class SimWorker(QObject):
             self.commandDone.emit(name, result)
             if self.engine.sim is not None and name in ("build", "reset"):
                 self.frameReady.emit(snapshot(self.engine))
+            elif self.engine.sim is None and name in PREVIEW_AFTER:
+                self.previewReady.emit(snapshot(self.engine))
         except Exception as e:  # report to the UI instead of killing the thread
             self.failed.emit(f"{name}: {e}")

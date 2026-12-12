@@ -233,3 +233,33 @@ def test_editor_stands_alone_and_ignores_stray_input(app):
     assert ed.tool == TOOLS[-1][0]
     ed.grab()
     assert ed.pick(QPointF(10, 10)) is None
+
+
+def test_3d_view_shows_the_edited_pattern_before_simulating(app, window):
+    """Every pattern edit reaches the 3D view at once, panel by panel, and the picked panel lights up there."""
+    w = window
+    w.send("add_dart", garment="tunic", panel="front", edge=0, at=0.5, width=0.03, depth=0.1)
+    settle(app, w)
+    end = time.time() + 10
+    while not (w.viewport.snapshot is not None and w.viewport.snapshot.cloth):
+        assert time.time() < end
+        app.processEvents()
+    c = w.viewport.snapshot.cloth["tunic"]
+    assert [p[0] for p in c["panels"]] == ["front", "back"] and not c["simulated"]
+    assert sum(len(p[2]) for p in c["panels"]) == len(c["triangles"])
+    QTest.mouseClick(w.pattern, Qt.LeftButton, Qt.NoModifier, panel_point(w, "back", 0.3, 0.3))
+    assert w.viewport.cloth_highlight == ("tunic", "back")
+    w.viewport.grab()  # draws the cloth (software viewport in tests)
+
+
+def test_cloth_view_falls_back_and_never_raises():
+    from orrunfx.app import cloth_view as CLV
+
+    e = Engine()
+    e.new_scene("cloth_gate")
+    out = CLV.gather(e)
+    assert set(out) == {"tunic"} and out["tunic"]["points"].shape[1] == 3
+    lo, hi = CLV.bounds(out)
+    assert (hi - lo).min() > 0.1
+    assert CLV.fabric_rgb("denim") == CLV.fabric_rgb("denim") != CLV.fabric_rgb("silk")
+    assert CLV.bounds({}) is None

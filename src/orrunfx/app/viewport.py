@@ -19,6 +19,7 @@ from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen, QPoly
 from PySide6.QtWidgets import QLabel, QWidget
 
 from . import character_view as CV
+from . import cloth_view as ClothV
 from .theme import TOKENS
 
 # Unit cube corners and faces (outward normals), for drawing boxes.
@@ -114,6 +115,7 @@ class ViewportControls:
         self.show_particles = True
         self.show_bodies = True
         self.hidden: set[str] = set()  # object names hidden from the outliner's eye toggle
+        self.cloth_highlight: tuple[str, str] | None = None  # (garment, panel) picked in the pattern window
         self.character_show = "mesh"  # mesh, surfels or compare (two views side by side, one camera)
         self._compare_labels: list[QLabel] = []
 
@@ -181,6 +183,11 @@ class ViewportControls:
     def character_bounds(self):
         return CV.bounds(self.characters())
 
+    def cloth(self) -> dict:
+        snap = self.snapshot
+        cloth = snap.cloth if snap is not None and getattr(snap, "cloth", None) else {}
+        return {n: c for n, c in cloth.items() if n not in self.hidden}
+
     def set_display(self, what: str, on: bool) -> None:
         setattr(self, f"show_{what}", bool(on))
         self.update()
@@ -199,6 +206,10 @@ class ViewportControls:
             lo.append(np.min(pts, 0) - 0.1)
             hi.append(np.max(pts, 0) + 0.1)
         cb = self.character_bounds()
+        clb = ClothV.bounds(self.cloth())
+        if clb is not None:
+            lo.append(np.asarray(clb[0], float) - 0.1)
+            hi.append(np.asarray(clb[1], float) + 0.1)
         if cb is not None:
             lo.append(np.asarray(cb[0], float) - 0.05)
             hi.append(np.asarray(cb[1], float) + 0.05)
@@ -391,6 +402,23 @@ class Viewport(ViewportControls, QWidget):
         snap = self.snapshot
         eye = self.camera.eye()
         fwd = self.camera.basis()[0]
+        for name, c in self.cloth().items():  # cloth: both sides lit, each panel in its fabric's colour (kind 4)
+            pts3, tris = c["points"], c["triangles"]
+            xy, z = self.camera.project(pts3, w, h)
+            a, b, cc = pts3[tris[:, 0]], pts3[tris[:, 1]], pts3[tris[:, 2]]
+            n = np.cross(b - a, cc - a)
+            nn = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+            centre = (a + b + cc) / 3
+            flip = np.einsum("ij,ij->i", nn, eye - centre) < 0
+            nn[flip] *= -1
+            shade = 0.35 + 0.65 * np.clip(nn @ _LIGHT, 0, 1)
+            depth = (centre - eye) @ fwd
+            visible = (z[tris] > 0.01).all(1)
+            for panel, fabric, ids in c["panels"]:
+                rgb = ClothV.shade_rgb(fabric)
+                hi = self.cloth_highlight == (name, panel) or (name == self.selected and not panel)
+                for t in ids[visible[ids]]:
+                    items.append((depth[t], 4, (xy[tris[t]], shade[t], rgb, hi)))
         for name, c in self.characters().items():  # characters: triangles (kind 2) or surfels (kind 3)
             ghost = "surfels" in what and not c.get("surfels")  # no surfels yet: a dim mesh stands in
             if ("mesh" in what or ghost) and c.get("mesh"):
@@ -461,6 +489,15 @@ class Viewport(ViewportControls, QWidget):
                 )
                 p.setBrush(col)
                 p.drawEllipse(QPointF(*xy), r, r)
+            elif kind == 4:  # a cloth triangle in its fabric's colour
+                poly, shade, rgb, hi = payload
+                if hi:
+                    rgb = tuple(0.72 * c + 0.28 * a for c, a in zip(rgb, QColor(TOKENS["active"]).getRgbF()[:3], strict=True))
+                col = QColor.fromRgbF(*(min(1.0, c * shade) for c in rgb), 1.0)
+                p.setBrush(col)
+                p.setPen(QPen(col, 0.6))
+                p.drawPolygon(QPolygonF([QPointF(*v) for v in poly]))
+                p.setPen(Qt.NoPen)
             elif kind == 2:  # a character triangle, clay shaded
                 poly, shade, sel = payload
                 col = QColor(TOKENS["char.clay"])

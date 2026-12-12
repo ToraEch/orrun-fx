@@ -87,3 +87,33 @@ def test_renders_character_mesh_and_surfels_side_by_side(gl_app):
     assert abs(left.red() - left.blue()) < 40 and left.red() > 60
     assert right.red() > right.green() + 40
     vp.close()
+
+
+def test_renders_cloth_in_fabric_colours_from_both_sides(gl_app):
+    from orrunfx.app import cloth_view as CLV
+    from orrunfx.app.gl_viewport import GLViewport
+    from orrunfx.app.worker import Snapshot
+    from orrunfx.core.commands import Engine
+
+    e = Engine()
+    e.new_scene("cloth_gate")
+    e.set_panel("tunic", "front", material="denim")
+    cloth = CLV.gather(e)
+    vp = GLViewport()
+    vp.resize(400, 300)
+    vp.show()
+    vp.set_scene(e.scene)
+    vp.set_snapshot(Snapshot(0, 0.0, cloth=cloth))
+    vp.frame_all()
+    for view in ("front", "side"):  # the front panel faces you, then the cloth is seen edge on from the side
+        vp.set_view(view)
+        gl_app.processEvents()
+        img = vp.grabFramebuffer()
+        assert vp.ready and vp.error is None
+    vp.set_view("front")
+    vp.camera.yaw += np.pi  # from behind: back faces must still be lit, never black
+    gl_app.processEvents()
+    img = vp.grabFramebuffer()
+    c = img.pixelColor(img.width() // 2, img.height() // 2)
+    assert max(c.red(), c.green(), c.blue()) > 60
+    vp.close()

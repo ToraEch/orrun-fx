@@ -25,6 +25,7 @@ from PySide6.QtGui import QColor, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from . import character_view as CV
+from . import cloth_view as ClothV
 from .theme import TOKENS
 from .viewport import OrbitCamera, ViewportControls, quat_to_matrix
 
@@ -97,9 +98,10 @@ void main() {
 }"""
 _MESH_FS = """#version 330 core
 in vec3 n; in vec3 wpos; out vec4 color;
-uniform vec3 base; uniform vec3 eye; uniform vec3 light;
+uniform vec3 base; uniform vec3 eye; uniform vec3 light; uniform int twoSided;
 void main() {
     vec3 N = normalize(n), V = normalize(eye - wpos), L = normalize(light);
+    if (twoSided == 1 && dot(N, V) < 0.0) N = -N;  // cloth: lit from whichever side you see
     float diff = max(dot(N, L), 0.0);
     float hemi = 0.5 + 0.5 * N.z;
     vec3 H = normalize(L + V);
@@ -396,6 +398,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         if self.show_particles:
             self._draw_particles(view, proj, light)
         self._draw_characters(vp, eye, light, what)
+        self._draw_cloth(vp, eye, light)
 
         GL.glEnable(GL.GL_BLEND)
         GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
@@ -417,6 +420,40 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         if self.show_bodies:
             self._draw_selection(vp)
         GL.glDisable(GL.GL_BLEND)
+
+    def _draw_cloth(self, vp, eye, light):
+        cloth = self.cloth()
+        if not cloth:
+            return
+        GL.glUseProgram(self.p_mesh)
+        self._mat(self.p_mesh, "viewProj", vp)
+        self._mat(self.p_mesh, "model", np.eye(4))
+        GL.glUniform3f(self._u(self.p_mesh, "eye"), *eye)
+        GL.glUniform3f(self._u(self.p_mesh, "light"), *light)
+        GL.glUniform1i(self._u(self.p_mesh, "twoSided"), 1)
+        GL.glBindVertexArray(self.vao_char)
+        for name, c in cloth.items():
+            pts = np.ascontiguousarray(c["points"], np.float32)
+            key = id(c["points"])
+            cached = self._normals_cache.get("cloth:" + name)
+            if cached is None or cached[0] != key:
+                cached = (key, CV.vertex_normals(pts, c["triangles"]))
+                self._normals_cache["cloth:" + name] = cached
+            for loc, data in ((0, pts), (1, cached[1])):
+                GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_char[loc])
+                GL.glBufferData(GL.GL_ARRAY_BUFFER, data.nbytes, data, GL.GL_STREAM_DRAW)
+            for panel, fabric, ids in c["panels"]:
+                tris = np.ascontiguousarray(c["triangles"][ids], np.uint32)
+                if not tris.size:
+                    continue
+                GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, self.buf_char_idx)
+                GL.glBufferData(GL.GL_ELEMENT_ARRAY_BUFFER, tris.nbytes, tris, GL.GL_STREAM_DRAW)
+                base = ClothV.shade_rgb(fabric)
+                if self.cloth_highlight == (name, panel) or (name == self.selected and not panel):
+                    base = tuple(0.72 * b + 0.28 * a for b, a in zip(base, _rgb("active"), strict=True))
+                GL.glUniform3f(self._u(self.p_mesh, "base"), *base)
+                GL.glDrawElements(GL.GL_TRIANGLES, tris.size, GL.GL_UNSIGNED_INT, None)
+        GL.glUniform1i(self._u(self.p_mesh, "twoSided"), 0)
 
     def _draw_characters(self, vp, eye, light, what):
         chars = self.characters()
