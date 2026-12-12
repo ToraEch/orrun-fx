@@ -344,3 +344,40 @@ modules = ["orrunfx.audio.foley.render"]
 "orrunfx.components.fetch" = "the component downloader itself"
 "orrunfx.components.hf" = "the component downloader's Hugging Face side (file lists and model files)"
 "orrunfx.components.store" = "resolves GitHub release assets for components"
+
+# ---------------------------------------------------------------------------------------------------
+# Blender renders Orrun FX caches (orrunfx-blender) and hosts the InsideOut add-on. A Blender the user
+# installed themselves is found (locate) and used as it is; setup only downloads Blender when there is none.
+
+[[component]]
+id = "blender"
+name = "Blender"
+purpose = "Renders Orrun FX caches in Cycles and runs the InsideOut character add-on. Found if you already have it."
+group = "Tools"
+product = "orrun-fx"
+required = false
+version = "5.3.1"
+licence = "GPL-3.0-or-later"
+licence_url = "https://www.blender.org/about/license/"
+homepage = "https://www.blender.org"
+redistribute = true
+# about 400 MB, and most users already have Blender, so setup fetches it only when asked
+bundle = false
+platforms = ["windows", "linux"]
+source = "url"
+approx_size = 400_000_000
+locate = "orrunfx.render.blender:installed"
+dest = "{components}/blender/5.3.1"
+env = { ORRUNFX_BLENDER = "{file:blender{exe}}" }
+
+[[component.files]]
+url = "https://download.blender.org/release/Blender5.3/blender-5.3.1-windows-x64.zip"
+checksums = "https://download.blender.org/release/Blender5.3/blender-5.3.1.sha256"
+platforms = ["windows"]
+extract = { strip = "blender-5.3.1-windows-x64/", keep = ["*"] }
+
+[[component.files]]
+url = "https://download.blender.org/release/Blender5.3/blender-5.3.1-linux-x64.tar.xz"
+checksums = "https://download.blender.org/release/Blender5.3/blender-5.3.1.sha256"
+platforms = ["linux"]
+extract = { strip = "blender-5.3.1-linux-x64/", keep = ["*"] }

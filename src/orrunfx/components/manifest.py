@@ -30,6 +30,11 @@ class FileSpec:
     size: int
     path: str = ""  # file name under dest (archives: unused, they are unpacked)
     extract: dict | None = None  # {"strip": "prefix/", "keep": ["glob", ...]} for zip and tar archives
+    checksums: str = ""  # instead of sha256: the publisher's sha256sum list, read at install time
+    platforms: tuple[str, ...] = PLATFORMS  # machines this file is for (one file per platform is fine)
+
+    def supported(self, plat: str | None = None) -> bool:
+        return (plat or this_platform()) in self.platforms
 
 
 @dataclass(frozen=True)
@@ -69,11 +74,12 @@ class Component:
     env: dict = field(default_factory=dict)
     modules: tuple[str, ...] = ()
     pins: dict = field(default_factory=dict)
+    locate: str = ""  # module:function returning the path of a copy the user installed themselves, or None
 
     @property
     def size(self) -> int:
         """Bytes to download: exact for url components, an estimate for GitHub releases."""
-        return sum(f.size for f in self.files) if self.files else self.approx_size
+        return sum(f.size for f in self.files if f.supported()) or self.approx_size
 
     def supported(self, plat: str | None = None) -> bool:
         return (plat or this_platform()) in self.platforms
@@ -114,27 +120,38 @@ def platform_tokens() -> dict[str, str]:
     plat = this_platform()
     arm = platform.machine().lower() in ("arm64", "aarch64")
     steam = {"windows": "windows-x64", "macos": "osx", "linux": "linux-arm64" if arm else "linux-x64"}[plat]
-    return {"platform": plat, "steam_platform": steam}
+    return {"platform": plat, "steam_platform": steam, "exe": ".exe" if plat == "windows" else ""}
 
 
 def _file(c: str, d: dict) -> FileSpec:
-    unknown = set(d) - {"url", "sha256", "size", "path", "extract"}
+    unknown = set(d) - {"url", "sha256", "size", "path", "extract", "checksums", "platforms"}
     if unknown:
         raise ManifestError(f"{c}: unknown file fields {sorted(unknown)}")
-    for k in ("url", "sha256", "size"):
+    listed = bool(d.get("checksums"))
+    for k in ("url",) if listed else ("url", "sha256", "size"):
         if k not in d:
             raise ManifestError(f"{c}: a file needs {k}")
     if not str(d["url"]).startswith("https://"):
         raise ManifestError(f"{c}: {d['url']} is not https")
-    if not _SHA.match(str(d["sha256"])):
+    if listed:
+        if "sha256" in d:
+            raise ManifestError(f"{c}: give sha256 or checksums for {d['url']}, not both")
+        if not str(d["checksums"]).startswith("https://"):
+            raise ManifestError(f"{c}: checksums for {d['url']} must be an https link")
+    elif not _SHA.match(str(d["sha256"])):
         raise ManifestError(f"{c}: sha256 of {d['url']} must be 64 lower-case hex digits")
-    if not isinstance(d["size"], int) or d["size"] <= 0:
+    size = d.get("size", 0)
+    if not isinstance(size, int) or size < 0 or (size == 0 and not listed):
         raise ManifestError(f"{c}: size of {d['url']} must be a positive whole number of bytes")
+    plats = tuple(d.get("platforms", PLATFORMS))
+    if set(plats) - set(PLATFORMS):
+        raise ManifestError(f"{c}: file platforms must be among {PLATFORMS}")
     if "extract" not in d and not d.get("path"):
         raise ManifestError(f"{c}: {d['url']} needs a path (its file name) or extract rules")
     if d.get("path") and (os.path.isabs(d["path"]) or ".." in Path(d["path"]).parts):
         raise ManifestError(f"{c}: path {d['path']!r} must stay inside dest")
-    return FileSpec(url=d["url"], sha256=d["sha256"], size=d["size"], path=d.get("path", ""), extract=d.get("extract"))
+    return FileSpec(url=d["url"], sha256=d.get("sha256", ""), size=size, path=d.get("path", ""),
+                    extract=d.get("extract"), checksums=d.get("checksums", ""), platforms=plats)
 
 
 _FIELDS = {f for f in Component.__dataclass_fields__}  # noqa: C416
@@ -180,6 +197,8 @@ def _component(d: dict) -> Component:
                 raise ManifestError(f"{cid}: each manual file needs name, an https url and into")
         if not (d.get("packages") or t or d.get("hf")):
             raise ManifestError(f"{cid}: a python-tool needs packages, a tree or hf models")
+    if d.get("locate") and ":" not in d["locate"]:
+        raise ManifestError(f"{cid}: locate must name a finder as module:function")
     if d["source"] == "github-commit":
         if files or not d.get("repo") or not re.fullmatch(r"[0-9a-f]{40}", str(d.get("commit", ""))):
             raise ManifestError(f"{cid}: a github-commit component needs repo and a 40-digit commit, no files")

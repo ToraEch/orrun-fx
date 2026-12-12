@@ -120,3 +120,24 @@ dest = "{comfyui}/custom_nodes/n"
 """
     with pytest.raises(manifest.ManifestError, match="40-digit"):
         manifest.parse(text)
+
+
+def test_start_comfyui_uses_the_portable_python(comfy, home):
+    c, _ = comfy
+    store.install(c)
+    calls = []
+    assert store.start_comfyui(popen=lambda cmd, **kw: calls.append((cmd, kw)))
+    cmd, kw = calls[0]
+    assert cmd[0].endswith("python.exe") and "python_embeded" in cmd[0]
+    assert cmd[2].endswith("main.py") and kw["cwd"] == str(home / "comfyui")
+
+
+def test_start_comfyui_without_a_python_does_nothing(tmp_path):
+    d = tmp_path / "ComfyUI"
+    d.mkdir()
+    (d / "main.py").write_text("")
+    assert store.comfyui_command(d) is None
+    assert not store.start_comfyui(d, popen=lambda *a, **k: pytest.fail("started"))
+    (d / ".venv" / "bin").mkdir(parents=True)
+    (d / ".venv" / "bin" / "python").write_text("")
+    assert store.comfyui_command(d) == ([str(d / ".venv" / "bin" / "python"), str(d / "main.py")], d)

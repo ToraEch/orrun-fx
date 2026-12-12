@@ -300,6 +300,8 @@ def a_window(r, w):
                 row.check.setChecked(not row.check.isChecked())
             if row.accept is not None and r.random() < 0.5:
                 row.accept.setChecked(not row.accept.isChecked())
+        if d.comfy_label is not None and d.comfy_start.isEnabled() and r.random() < 0.3:
+            d.start_comfyui(popen=lambda *a, **k: None)  # the button's path, without starting a server
         d.refresh()
         d.close()
     else:
