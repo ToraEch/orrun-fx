@@ -185,7 +185,11 @@ Still to come: 5. tuning by ear, last.
 `orrunfx.audio.modal.objectfolder` streams the Stanford ObjectFolder Real impact archives (100 real
 objects, struck at many points, 48 kHz microphone recordings), measures each recording's partials
 (pitch, decay, level) and fits Rayleigh damping plus a loss factor per material. The
-`sound-reference` workflow runs it on GitHub runners for PRs labelled `sound-reference` or by hand,
-and prints per material the fitted `alpha`, `beta`, `eta` and `library_decay_ratio` (above 1 means
-our library's sounds die away faster than the real objects). The recordings never leave the runner:
-only the numbers do. The dataset's licence is not stated, so it is used for private tuning only.
+`sound-reference` workflow runs it on Tora's PC runner (`pc-ci`) by hand or for PRs labelled
+`sound-reference`. Each archive (about 36 GB per ten objects; there is no audio-only download) is
+downloaded once into a dataset folder on the PC's local disk (`--keep`, default
+`C:\Datasets\ObjectFolderReal`, resumable) and read from there on later runs, so the data is paid for
+once and kept for other uses. Every struck point is measured. The workflow prints per material the
+fitted `alpha`, `beta`, `eta` and `library_decay_ratio` (above 1 means our library's sounds die away
+faster than the real objects) and the measured rows. The dataset's licence is not stated, so it is
+used for private tuning only: the recordings are never committed or redistributed.

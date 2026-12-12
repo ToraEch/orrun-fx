@@ -2,11 +2,11 @@
 # The recordings are downloaded onto the runner for the job and never stored in the repository or as artifacts:
 # only numbers (per-recording partial pitches and decays, fitted damping) leave the jobs, as notices and small JSON artifacts.
 #
-# Runs on Tora's PC (runner obelisk-2, label pc-ci) so it never holds GitHub's shared runners, by hand only
-# (Actions tab -> sound-reference -> Run workflow) or on PRs labelled "sound-reference". The recordings never
-# change, so one run is enough: it streams about 36 GB per batch (the archives also hold camera frames and
-# there is no audio-only download) and keeps only the measured rows, which the fit job prints to its log so
-# they can be kept and reused without downloading again.
+# Runs on Tora's PC (runner obelisk-2, label pc-ci) so it never holds GitHub's shared runners, by hand
+# (Actions tab -> sound-reference -> Run workflow) or on PRs labelled "sound-reference". Each archive (about
+# 36 GB per ten objects) is downloaded ONCE into the PC's dataset folder (local disk, not OneDrive; resumable)
+# and kept for later runs and other uses, so later runs read it from disk. Every struck point is measured.
+# The fit job prints the measured rows to its log so they can be saved with the project.
 name: sound-reference
 
 on:
@@ -15,8 +15,11 @@ on:
   workflow_dispatch:
     inputs:
       batches:
-        description: Object batches to fetch, e.g. "1_10 11_20" (each is 10 objects)
+        description: Object batches, e.g. "1_10 11_20" (each is 10 objects, about 36 GB)
         default: "1_10 11_20 31_40"
+      datasets:
+        description: Folder on the PC that keeps the downloaded archives (local disk, not OneDrive)
+        default: 'C:\Datasets\ObjectFolderReal'
 
 permissions:
   contents: read
@@ -44,7 +47,7 @@ jobs:
   extract:
     needs: batches
     runs-on: [self-hosted, pc-ci]
-    timeout-minutes: 90
+    timeout-minutes: 720  # first download of a batch on a home line, then reading it back
     defaults:
       run:
         shell: bash
@@ -67,7 +70,8 @@ jobs:
       - name: Measure partials of the microphone recordings
         env:
           PYTHONPATH: src
-        run: '"$VPY" -m orrunfx.audio.modal.objectfolder extract --batch ${{ matrix.batch }} --out rows_${{ matrix.batch }}.json --max-seconds 4200'
+          DATASETS: ${{ inputs.datasets || 'C:\Datasets\ObjectFolderReal' }}
+        run: '"$VPY" -m orrunfx.audio.modal.objectfolder extract --batch ${{ matrix.batch }} --keep "$DATASETS" --per-object 0 --out rows_${{ matrix.batch }}.json'
       - uses: actions/upload-artifact@v4
         with:
           name: rows-${{ matrix.batch }}
