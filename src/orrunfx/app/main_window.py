@@ -327,6 +327,7 @@ class MainWindow(QMainWindow):
         for w in self._hint_areas:
             w.installEventFilter(self)
         self.show_mouse_hints("viewport")
+        self._base_state = self.saveState(LAYOUT_VERSION)  # every workspace's default starts from this
         self._restore_settings()
 
     # -- actions (menus, shortcuts and the palette share them) ------------------------------
@@ -1705,13 +1706,19 @@ class MainWindow(QMainWindow):
         if name != self.workspace:
             self._workspace_states[self.workspace] = self.saveState(LAYOUT_VERSION)
         self.workspace = name
+        # the parameter pane may grow in FX, where it shares the right column with the network
+        self.params_dock.setMaximumWidth(16777215 if name == "FX" else 460)
         self.workspace_buttons[name].setChecked(True)
         if hasattr(self, "ws_menu_btn"):
             self.ws_menu_btn.setText(name)
         saved = self._workspace_states.get(name)
         if saved is None or not self.restoreState(saved, LAYOUT_VERSION):
+            base = getattr(self, "_base_state", None)
+            if base is not None:  # docks back to their home areas before this workspace's own arrangement
+                self.restoreState(base, LAYOUT_VERSION)
             for dock in self.docks():
                 dock.setVisible(dock.objectName() in WORKSPACE_DOCKS[name])
+            self._arrange_workspace(name)
             if "Character" in WORKSPACE_DOCKS[name]:  # outliner, character and properties share the column
                 self.resizeDocks([self.outliner_dock, self.character_dock, self.params_dock], [230, 330, 300],
                                  Qt.Vertical)
@@ -1719,11 +1726,38 @@ class MainWindow(QMainWindow):
                 self.resizeDocks([self.create_dock], [380], Qt.Horizontal)
         for dock in self.pinned_docks():  # pinned areas stay open in every workspace
             dock.show()
+        if hasattr(self, "shelf"):
+            self.shelf.setVisible(self._shelf_wanted(name))
+            if name in self.SHELF_TAB:
+                self.shelf.set_tab(self.SHELF_TAB[name])
+        if name == "Review":  # watching: the film look, looping in real time
+            self.set_shading("lit")
+            self.loop_btn.setChecked(True)
+            self.realtime_btn.setChecked(True)
         ws = WS.BY_NAME[name]
         if ws.show:
             self.set_character_show(ws.show)
         self._show_pipeline()
         self.status_left.setText(ws.hint)
+
+    def _arrange_workspace(self, name: str) -> None:
+        """A workspace's own first layout, beyond which areas are open (kept once the user changes it)."""
+        if name == "FX":  # Houdini's split: viewport left, parameters over the network on the right,
+            # the spreadsheet under the viewport
+            self.addDockWidget(Qt.RightDockWidgetArea, self.node_dock)
+            self.splitDockWidget(self.params_dock, self.node_dock, Qt.Vertical)
+            self.node_dock.show()
+            self.params_dock.show()
+            self.spreadsheet_dock.raise_()
+            QTimer.singleShot(0, self._size_fx)  # sizes stick only once the docks have moved
+
+    def _size_fx(self) -> None:
+        if self.workspace != "FX" or self.dockWidgetArea(self.node_dock) != Qt.RightDockWidgetArea:
+            return
+        self.resizeDocks([self.node_dock], [max(420, self.width() // 2)], Qt.Horizontal)  # Houdini: half and half
+        self.resizeDocks([self.params_dock, self.node_dock], [280, 520], Qt.Vertical)
+        self.resizeDocks([self.spreadsheet_dock], [max(200, self.height() // 4)], Qt.Vertical)
+        QTimer.singleShot(50, self.node_view.frame_all)
 
     @property
     def pipeline(self) -> str | None:
@@ -2500,18 +2534,37 @@ class MainWindow(QMainWindow):
         self.shelf.move(10, 10)
         self.shelf.adjustSize()
         self.viewport.on_drop = self._on_tool_drop
-        visible = self.settings is None or str(self.settings.value("shelf/visible", "true")).lower() != "false"
-        self.shelf.setVisible(visible)
+        if self.settings is not None:
+            for tab in SH.TABS:
+                keys = self.settings.value(f"shelf/order/{tab}")
+                if keys:
+                    self.shelf.set_order(tab, [str(k) for k in (keys if isinstance(keys, list) else [keys])])
+        self.shelf.orderChanged.connect(self._save_shelf_order)
+        self.shelf.setVisible(self._shelf_wanted(getattr(self, "workspace", "Layout")))
+
+    SHELF_TAB = {"Layout": "Create", "Character": "Create", "FX": "Simulate", "Review": "View"}
+    SHELF_HIDDEN_IN = ("Review",)  # the shelf starts hidden here: Review is for watching
+
+    def _shelf_wanted(self, workspace: str) -> bool:
+        default = "false" if workspace in self.SHELF_HIDDEN_IN else "true"
+        if self.settings is None:
+            return default == "true"
+        return str(self.settings.value(f"shelf/visible/{workspace}", default)).lower() != "false"
+
+    def _save_shelf_order(self, tab: str, keys: list) -> None:
+        if self.settings is not None:
+            self.settings.setValue(f"shelf/order/{tab}", list(keys))
 
     def shelf_visible(self) -> bool:
         return not self.shelf.isHidden()
 
     def set_shelf_visible(self, on: bool) -> None:
+        """Show or hide the shelf; remembered for each workspace."""
         self.shelf.setVisible(on)
         if on:
             self.shelf.raise_()
         if self.settings is not None:
-            self.settings.setValue("shelf/visible", "true" if on else "false")
+            self.settings.setValue(f"shelf/visible/{self.workspace}", "true" if on else "false")
 
     def set_shelf_floating(self, on: bool) -> None:
         """Tear the shelf off into its own small window, or put it back over the viewport."""
@@ -2615,7 +2668,7 @@ class MainWindow(QMainWindow):
         elif self.selected_node and self.selected_node in self.engine.scene.graph["nodes"]:
             self._fill_node_params(self.selected_node)
         else:
-            hint = QLabel("Select an object in the outliner to see its properties.")
+            hint = QLabel("Select an object or a node to see its properties.")
             hint.setObjectName("faint")
             hint.setWordWrap(True)
             self.params_layout.addWidget(hint)
