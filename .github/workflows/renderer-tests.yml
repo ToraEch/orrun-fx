@@ -26,8 +26,6 @@ jobs:
     defaults:
       run:
         working-directory: experimental/orrun-render
-    env:
-      WARP_CACHE_PATH: ${{ runner.temp }}/warp-cache
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -46,4 +44,6 @@ jobs:
           python -m pip install -q -U pip
           python -m pip install -q -e ".[dev,bench]"
       - name: Tests
+        env:
+          WARP_CACHE_PATH: ${{ runner.temp }}/warp-cache
         run: python -m pytest -q -p no:cacheprovider --durations=10 --timeout=600 --timeout-method=thread
