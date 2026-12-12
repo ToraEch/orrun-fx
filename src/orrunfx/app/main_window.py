@@ -17,6 +17,7 @@ from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
     QButtonGroup,
+    QCheckBox,
     QComboBox,
     QDockWidget,
     QDoubleSpinBox,
@@ -26,6 +27,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QInputDialog,
     QLabel,
+    QLineEdit,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -51,6 +53,7 @@ from .create_panel import CreatePanel, NewCharacterDialog
 from .icons import icon
 from .node_editor import NodeView
 from .palette import CommandPalette, Entry
+from .spreadsheet import Spreadsheet
 from .theme import TOKENS, stylesheet
 from .timeline import TimelineWidget
 from .viewport import Viewport
@@ -543,6 +546,11 @@ class MainWindow(QMainWindow):
         self.node_dock.header.add(icon_button("zoom_all", "Frame all nodes  (Home)", self.node_view.frame_all))
         self.node_dock.header.add(icon_button("add", "Add a node  (Tab or Shift+A in the editor)",
                                               lambda: self.node_view.add_menu().popup(QCursor.pos())))
+        # spreadsheet: attribute values of the selected node's geometry, tabbed with the node editor (Houdini)
+        self.spreadsheet = Spreadsheet(self.engine)
+        self.spreadsheet_dock = self._dock("Spreadsheet", "grid", self.spreadsheet, Qt.BottomDockWidgetArea)
+        self.tabifyDockWidget(self.node_dock, self.spreadsheet_dock)
+        self.node_dock.raise_()
         self.coupling_list = QListWidget()  # shown in Scene properties
         self.coupling_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.coupling_list.setTextElideMode(Qt.ElideRight)
@@ -716,6 +724,7 @@ class MainWindow(QMainWindow):
             self._graph_edit("create_node", type=node_type, pos=pos)
 
     def _on_graph_node(self, node_id) -> None:
+        self.spreadsheet.show_node(node_id)
         nodes = self.engine.scene.graph["nodes"]
         is_object = node_id in nodes and nodes[node_id]["type"] in ("rigid_box", "fluid_block")
         had = self.selected_node
@@ -1076,7 +1085,7 @@ class MainWindow(QMainWindow):
 
     def docks(self) -> tuple:
         return (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock, self.character_dock,
-                self.create_dock)
+                self.create_dock, self.spreadsheet_dock)
 
     def area_under_cursor(self):
         """The dock the mouse is over, or None (the viewport, timeline or outside the window)."""
@@ -1779,6 +1788,7 @@ class MainWindow(QMainWindow):
         self.outliner.blockSignals(False)
         self.node_view.set_graph(self.engine.describe_graph())
         self.node_view.select_object(self.selected)
+        self.spreadsheet.refresh()
         self.slider.lanes = [(s, f"solver.{s}") for s, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids)) if objs]
         self.slider.fps = scene.settings.fps
         self.slider.update()
@@ -1901,13 +1911,15 @@ class MainWindow(QMainWindow):
             spec = self._spec(kind, owner, key) or P.ParamSpec(
                 FALLBACK_LABELS.get(key, key.replace("_", " ").capitalize()), vector=isinstance(values[key], list),
                 help=FALLBACK_HELP.get(key, ""))
-            if spec.choices:
+            if spec.choices or spec.text or spec.toggle:
                 lab = QLabel(spec.label)
                 lab.setObjectName("fieldLabel")
                 lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 lab.setToolTip(spec.help)
                 grid.addWidget(lab, row, 0)
-                grid.addWidget(self._choice(owner, key, values[key], spec), row, 1)
+                field = (self._choice if spec.choices else self._line if spec.text else self._toggle)(
+                    owner, key, values[key], spec)
+                grid.addWidget(field, row, 1)
                 row += 1
             elif spec.vector:
                 for i, (axis, v) in enumerate(zip("XYZ", values[key], strict=False)):
@@ -2024,6 +2036,20 @@ class MainWindow(QMainWindow):
         c.setCurrentText(str(value))
         c.setToolTip(spec.help)
         c.currentTextChanged.connect(lambda text: self._edit(name, key, None, text))
+        return c
+
+    def _line(self, name, key, value, spec: P.ParamSpec) -> QLineEdit:
+        e = QLineEdit(str(value))
+        e.setMaxLength(spec.max_len)
+        e.setToolTip(spec.help)
+        e.editingFinished.connect(lambda: self._edit(name, key, None, e.text()))
+        return e
+
+    def _toggle(self, name, key, value, spec: P.ParamSpec) -> QCheckBox:
+        c = QCheckBox()
+        c.setChecked(bool(value))
+        c.setToolTip(spec.help)
+        c.toggled.connect(lambda on: self._edit(name, key, None, bool(on)))
         return c
 
     def _edit(self, name, key, axis, value) -> None:

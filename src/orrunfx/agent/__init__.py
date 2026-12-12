@@ -27,6 +27,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
               "set_coupling", "remove_coupling", "describe_params", "save_scene", "load_scene"),
     "nodes": ("describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node", "get_node",
               "set_node_param", "connect", "disconnect", "set_node_layout"),
+    "geometry": ("describe_geometry", "get_geometry"),
     "cloth": ("plan_outfit", "dress", "import_character", "attach", "detach", "list_materials"),
     "run": ("build", "step", "reset", "get_scene_stats"),
     "cache": ("start_recording", "export_cache"),
@@ -83,6 +84,10 @@ def reference() -> str:
             kind = "x, y, z" if spec.vector else ("whole number" if spec.integer else "number")
             if spec.choices:
                 kind, lim, unit = "one of " + ", ".join(spec.choices), "", ""
+            elif spec.text:
+                kind, lim, unit = "text", "", ""
+            elif spec.toggle:
+                kind, lim, unit = "true or false", "", ""
             rng = f"{kind}, {lim}{unit}" if lim else kind
             out.append(f"- `{k}` ({rng}, default {_plain(t.defaults[k])}): {spec.label}"
                        + (f". {spec.help}" if spec.help else ""))
