@@ -36,6 +36,10 @@ def _check_args(fn, a, kw) -> None:
     for k, v in list(bound.arguments.items())[1:]:
         if v is None and sig.parameters[k].default is None:  # an optional argument left out
             continue
+        if v is None and sig.parameters[k].default is inspect.Parameter.empty:
+            raise ValueError(f"{k} is required")
+        if sig.parameters[k].annotation in (str, "str") and not isinstance(v, str):
+            raise ValueError(f"{k} must be text")
         if k in _VECTORS:
             V.check_vec(v, k, 3)
         elif k in _PATHS:
