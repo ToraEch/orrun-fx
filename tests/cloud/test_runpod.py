@@ -305,3 +305,31 @@ def test_cli_pick_ci(monkeypatch, capsys):
     runpod.main(["pick-ci", "--repo", "o/r"])
     out = capsys.readouterr()
     assert json.loads(out.out) == "windows-latest" and "could not check" in out.err
+
+
+NO_4090 = (500, {"error": "There are no longer any instances available with the requested specifications."})
+
+
+def test_no_free_4090_falls_back_to_community_then_l40s(monkeypatch, capsys):
+    # Tora 2026-12-12: secure 4090, then community 4090, then an L40S only when no 4090 is free anywhere
+    monkeypatch.setenv("RUNPOD_API_KEY", "K")
+    t = FakeTransport(NO_4090, NO_4090, (201, {"id": "pod7"}))
+    monkeypatch.setattr(runpod, "RunPodClient", lambda key: RunPodClient(key, transport=t))
+    assert runpod.main(["start-runner", "--repo", "o/r", "--label", "l", "--token", "tok"]) == 0
+    out = capsys.readouterr()
+    assert out.out.strip() == "pod7" and "NVIDIA L40S" in out.err
+    tried = [(c[3]["gpu"]["id"], c[3]["cloud"]) for c in t.calls]
+    assert tried == [(runpod.DEFAULT_GPU, "SECURE"), (runpod.DEFAULT_GPU, "COMMUNITY"), ("NVIDIA L40S", "SECURE")]
+
+
+def test_fallback_never_swaps_a_card_picked_on_purpose_or_hides_other_errors():
+    assert runpod.fallback_chain(runpod.FAST_GPU) == [(runpod.FAST_GPU, "SECURE")]
+    t = FakeTransport((401, {"error": "bad key"}))
+    with pytest.raises(RunPodError, match="401"):
+        runpod.create_with_fallback(RunPodClient("K", transport=t), lambda g, c: {"gpu": {"id": g}}, runpod.DEFAULT_GPU)
+    assert len(t.calls) == 1
+    t = FakeTransport(*[NO_4090] * 4)
+    with pytest.raises(RunPodError, match="no capacity"):
+        runpod.create_with_fallback(RunPodClient("K", transport=t), lambda g, c: {"gpu": {"id": g}, "cloud": c},
+                                    runpod.DEFAULT_GPU, log=lambda m: None)
+    assert len(t.calls) == 4

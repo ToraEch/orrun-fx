@@ -80,7 +80,7 @@ def test_check_box_checks_both_corners_and_every_axis():
 
 def test_check_object_params_names_the_bad_key_and_checks_values():
     V.check_object_params("rigid_box", {"density": 500.0})
-    with pytest.raises(ValueError, match=r"rigid_box has no parameter 'mass'; valid: \['density', 'half_extents', 'position', 'velocity'\]"):
+    with pytest.raises(ValueError, match=r"rigid_box has no parameter 'mass'; valid: \['density', 'half_extents', 'position', 'sound_material', 'velocity'\]"):
         V.check_object_params("rigid_box", {"mass": 1.0})
     with pytest.raises(ValueError):
         V.check_object_params("rigid_box", {"density": 0.0})

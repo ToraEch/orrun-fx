@@ -40,6 +40,9 @@ class ModalModel:
     mass: float  # kg
     centroid: np.ndarray = field(default_factory=lambda: np.zeros(3))
     size: float = 0.0  # bounding diagonal, m
+    thickness: float = 0.0  # m; above 0 for a thin shell (its surface is the mid-surface), 0 for a solid
+    two_sided: bool = False  # a loose thin sheet: both faces meet the air and nearly cancel at low pitch
+    _cache: dict = field(default_factory=dict, repr=False, compare=False)  # derived data, e.g. radiation weights
 
     @property
     def omega(self) -> np.ndarray:
@@ -60,7 +63,7 @@ class ModalModel:
         np.savez_compressed(
             path, frequencies=self.frequencies, damping=self.damping, shapes=self.shapes,
             surface_points=self.surface_points, surface_normals=self.surface_normals, mass=self.mass,
-            centroid=self.centroid, size=self.size,
+            centroid=self.centroid, size=self.size, thickness=self.thickness, two_sided=self.two_sided,
             material=np.array([m.name, m.youngs, m.poisson, m.density, m.alpha, m.beta, m.source, m.eta], dtype=object),
         )  # fmt: skip
 
@@ -70,7 +73,9 @@ class ModalModel:
         n, E, nu, rho, a, b, src, eta = d["material"].tolist()
         mat = AcousticMaterial(n, float(E), float(nu), float(rho), float(a), float(b), src, float(eta))
         return cls(mat, d["frequencies"], d["damping"], d["shapes"], d["surface_points"], d["surface_normals"],
-                   float(d["mass"]), d["centroid"], float(d["size"]))  # fmt: skip
+                   float(d["mass"]), d["centroid"], float(d["size"]),
+                   float(d["thickness"]) if "thickness" in d else 0.0,
+                   bool(d["two_sided"]) if "two_sided" in d else False)  # fmt: skip
 
 
 def compute(mesh: TetMesh, material: AcousticMaterial, max_modes: int = 64, max_hz: float = SAMPLE_RATE / 2,

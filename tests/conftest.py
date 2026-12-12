@@ -49,6 +49,39 @@ def _on(config, opt: str, env: str) -> bool:
     return config.getoption(opt) or os.environ.get(env, "") not in ("", "0")
 
 
+def pytest_configure(config):
+    if _on(config, "--nightly", "ORRUNFX_NIGHTLY"):
+        os.environ["ORRUNFX_STRICT_TIMING"] = "1"  # speed limits fail only nightly (orrunfx_testing.check_speed)
+
+
+# Quarantine: CI passes the ids of tests with an open `flaky` issue (orrunfx.cloud.ci_doctor). They are skipped
+# on pull requests so a flaky test cannot block unrelated work, and still run nightly until the issue is closed.
+_QUARANTINE = {t.strip() for t in os.environ.get("ORRUNFX_QUARANTINE", "").splitlines() if t.strip()}
+
+# Flaky tests: CI reruns a failed test once (pytest-rerunfailures, --reruns 1). One that fails and then passes
+# is reported as a GitHub warning titled "flaky test"; the CI doctor turns it into an issue (= quarantine).
+_RERUN: set[str] = set()
+_FLAKY: set[str] = set()
+
+
+def pytest_runtest_logreport(report):
+    if report.outcome == "rerun":
+        _RERUN.add(report.nodeid)
+    elif report.when == "call" and report.passed and report.nodeid in _RERUN:
+        _FLAKY.add(report.nodeid)
+
+
+def pytest_terminal_summary(terminalreporter):
+    if not _FLAKY:
+        return
+    terminalreporter.section("flaky tests (failed, then passed on their rerun)")
+    for nodeid in sorted(_FLAKY):
+        terminalreporter.write_line(nodeid)
+        if os.environ.get("GITHUB_ACTIONS"):
+            msg = nodeid.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+            terminalreporter.write_line(f"::warning title=flaky test::{msg}")
+
+
 _ONE_WORKER_MODULES = {"test_cloth_gate.py", "test_fluid_tank_gate.py"}
 
 # Slow tests that run only on the CPU (device="cpu"). The CPU CI jobs run them on every PR; the GPU job
@@ -73,6 +106,8 @@ def pytest_collection_modifyitems(config, items):
     for item in items:
         if "nightly" in item.keywords and not nightly:
             item.add_marker(pytest.mark.skip(reason="heavy test: run with --nightly"))
+        if item.nodeid in _QUARANTINE and not nightly:
+            item.add_marker(pytest.mark.skip(reason="quarantined as flaky (open `flaky` issue); runs nightly"))
         if "gpu" in item.keywords and not gpu:
             item.add_marker(pytest.mark.skip(reason="CUDA test: run with --gpu"))
         if item.nodeid.startswith(_CPU_HEAVY):

@@ -6,6 +6,7 @@ import types
 
 import numpy as np
 import pytest
+from orrunfx_testing import assert_fast
 from scipy.io import wavfile
 
 from orrunfx.audio.foley import dataset, render, spotting, train
@@ -481,7 +482,8 @@ def test_ten_thousand_events_render_quickly(tmp_path):
     t0 = time.time()
     cues = spot(evs)
     res = render.render(cues, Fixed(), length=121.0, cache_dir=tmp_path)
-    assert time.time() - t0 < 120 and np.all(np.isfinite(res.mix)) and len(cues) > 1000
+    assert np.all(np.isfinite(res.mix)) and len(cues) > 1000
+    assert_fast(time.time() - t0, 120, "10k foley events")
 
 
 def test_cli_foley(tmp_path, capsys):

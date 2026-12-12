@@ -37,6 +37,7 @@ env:
 jobs:
   version:
     runs-on: ubuntu-latest
+    timeout-minutes: 10  # reads a version
     outputs:
       tag: ${{ steps.v.outputs.tag }}
       exists: ${{ steps.v.outputs.exists }}
@@ -172,6 +173,7 @@ jobs:
   publish:
     needs: [version, linux, windows]
     runs-on: ubuntu-latest
+    timeout-minutes: 20  # uploads release assets
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4

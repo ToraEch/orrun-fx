@@ -24,6 +24,7 @@ jobs:
     # still builds, installs and self-tests it. A skipped job counts as passed for branch protection.
     name: does this change the installer
     runs-on: ubuntu-latest
+    timeout-minutes: 10  # lists changed files
     outputs:
       installer: ${{ steps.files.outputs.installer }}
     steps:

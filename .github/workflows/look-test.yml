@@ -38,6 +38,7 @@ env:
 jobs:
   start:
     runs-on: ubuntu-latest
+    timeout-minutes: 25  # pod start + runner wait
     outputs:
       target: ${{ steps.pick.outputs.target }}
       label: ${{ steps.pick.outputs.label }}
@@ -142,7 +143,7 @@ jobs:
             BL=$(powershell -NoProfile -Command "(Get-ChildItem -Path 'C:\Program Files','C:\Users\$env:USERNAME','D:\' -Filter blender.exe -Recurse -Depth 5 -ErrorAction SilentlyContinue | Select-Object -First 1).FullName" | tr -d '\r')
           fi
           if [ -z "$BL" ] && [ "$(uname -s)" = "Linux" ]; then
-            apt-get install -y -qq xz-utils libegl1 libgl1 libxi6 libxrender1 libxkbcommon0 libxxf86vm1 libxfixes3 libsm6 libice6 libgomp1 >/dev/null
+            apt-get install -y -qq -o Acquire::Retries=3 xz-utils libegl1 libgl1 libxi6 libxrender1 libxkbcommon0 libxxf86vm1 libxfixes3 libsm6 libice6 libgomp1 >/dev/null
             ver=$(curl -fsSL https://download.blender.org/release/Blender5.3/ | grep -o 'blender-5\.3\.[0-9]*-linux-x64\.tar\.xz' | sort -uV | tail -n1)
             echo "Downloading $ver"
             curl -fsSL "https://download.blender.org/release/Blender5.3/$ver" | tar -xJ -C /opt
@@ -177,6 +178,7 @@ jobs:
     needs: [start, look]
     if: always() && needs.start.outputs.pod_id != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 10  # one API call
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

@@ -98,7 +98,7 @@ def test_bad_arguments_are_command_errors(call):
 
 def test_scene_without_rigid_boxes_is_refused():
     with pytest.raises(CommandError):
-        Engine(Scene()).render_sound(1.0)
+        Engine(Scene()).render_sound(1.0)  # empty: nothing to make sound
 
 
 def test_guess_material_and_mesh_budget():

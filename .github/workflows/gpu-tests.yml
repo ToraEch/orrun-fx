@@ -66,6 +66,7 @@ jobs:
     # Adding some other label doesn't start a second run.
     if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'gpu') && github.event.pull_request.head.repo.full_name == github.repository && (github.event.action != 'labeled' || github.event.label.name == 'gpu'))
     runs-on: ubuntu-latest
+    timeout-minutes: 25  # pod start + 15-minute runner wait
     outputs:
       target: ${{ steps.pick.outputs.target }}
       label: ${{ steps.pick.outputs.label }}
@@ -178,8 +179,9 @@ jobs:
           # parallel like the CPU jobs (one process took ~44 of the 45 minutes); at most 8 workers,
           # since each one opens its own CUDA context (~0.3 GB) on a GPU other jobs may share
           W=$("$VPY" -c "import os; print(max(1, min(8, (os.cpu_count() or 2) - 1)))")
-          "$VPY" -m pytest -q --gpu -p no:cacheprovider -n "$W" --dist loadgroup -m "not serial and not cpu_heavy" --durations=30
-          "$VPY" -m pytest -q --gpu -p no:cacheprovider -m serial --durations=10
+          # one rerun of a failed test (reported as flaky); a hung test fails after 15 minutes with its stacks
+          "$VPY" -m pytest -q --gpu -p no:cacheprovider -n "$W" --dist loadgroup -m "not serial and not cpu_heavy" --durations=30 --reruns 1 --timeout=900 --timeout-method=thread
+          "$VPY" -m pytest -q --gpu -p no:cacheprovider -m serial --durations=10 --reruns 1 --timeout=900 --timeout-method=thread
       - name: Phase-1 gate on CUDA
         run: |
           "$VPY" -m orrunfx.gate --device cuda:0
@@ -233,6 +235,7 @@ jobs:
     needs: [start, test]
     if: always() && needs.start.outputs.pod_id != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 10  # one API call
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
