@@ -289,6 +289,9 @@ def test_red_on_main_sees_every_workflow_including_files_that_never_start():
         _run(8, "mutation", "failure", 13, event="workflow_dispatch"),  # a nightly the doctor started
         _run(9, "gpu-image", "failure", 14),  # just re-run by the doctor
         _run(10, "windows-app", "startup_failure", 15),
+        _run(11, "components-clean-install", "success", 20, event="workflow_dispatch", workflow_id=55),  # fixed, run by hand
+        _run(12, ".github/workflows/components-clean-install.yml", "failure", 40, workflow_id=55),
+        _run(13, "sound-reference", "failure", 20, event="workflow_dispatch"),  # a red hand run: an experiment
     ]
     red = d.red_on_main(runs, skip_ids=[9])
     assert [r["id"] for r in red] == [1, 7, 8, 10]

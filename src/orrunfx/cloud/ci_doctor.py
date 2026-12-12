@@ -188,7 +188,9 @@ def red_on_main(runs: Iterable[dict], skip_ids: Iterable[int] = ()) -> list[dict
     for r in runs:
         if r.get("head_branch") != "main" or r.get("status") != "completed" or r["id"] in skip:
             continue
-        ok_event = r.get("event") in MAIN_EVENTS or (r.get("event") == "workflow_dispatch" and r.get("name") in NIGHTLIES)
+        # a green hand-started run on main also clears a workflow (e.g. one that only runs weekly after a fix)
+        ok_event = (r.get("event") in MAIN_EVENTS
+                    or (r.get("event") == "workflow_dispatch" and (r.get("name") in NIGHTLIES or r.get("conclusion") == "success")))
         if not ok_event or r.get("conclusion") in ("cancelled", "skipped", "neutral", None):
             continue
         newest.setdefault(r.get("workflow_id") or r.get("path") or r["name"], r)
@@ -436,7 +438,8 @@ def tick(gh: GitHub, now: _dt.datetime | None = None, wait_cancel_s: float = 180
         parts = []
         for r in red:
             jobs = gh.jobs(r["id"])
-            logs = {j["id"]: gh.log_tail(j["id"]) for j in jobs if j.get("conclusion") in ("failure", "timed_out")}
+            # the whole log: pytest's summary can sit far above the end (--durations, cleanup steps)
+            logs = {j["id"]: gh.log_tail(j["id"], 2_000_000) for j in jobs if j.get("conclusion") in ("failure", "timed_out")}
             parts.append(red_summary(r, jobs, logs))
         body = (f"{len(red)} workflow(s) are red on main (newest finished run of each; the CI doctor updates this "
                 f"list every tick and closes the issue when all are green):\n\n" + "".join(parts)
