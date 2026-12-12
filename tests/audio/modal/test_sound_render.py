@@ -128,7 +128,8 @@ def test_sound_gate_cli(tmp_path, capsys):
     assert {o[2] for o in gate.OBJECTS.values()} >= {"steel", "aluminium", "wood", "glass", "ceramic", "plastic"}
     # one object keeps the test fast; the full gate runs on the GPU job
     assert gate.main(["--out", str(tmp_path), "--seconds", "0.6", "--device", "cpu", "--objects", "steel_bar"]) == 0
-    out = json.loads(capsys.readouterr().out)
+    text = capsys.readouterr().out
+    out = json.loads(text[text.index("\n{") + 1 :] if not text.startswith("{") else text)  # skip Warp's load lines
     assert out["objects"]["steel_bar"]["impacts"] >= 1 and out["gain"] > 0
     x, rate = wav.read(tmp_path / "sequence.wav")
     assert rate == 48_000 and np.abs(x).max() == pytest.approx(10 ** (-1 / 20), rel=1e-3)

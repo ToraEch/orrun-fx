@@ -74,8 +74,11 @@ def test_pull_requests_get_a_quick_windows_check():
     win = data["jobs"]["test-windows"]
     assert win["strategy"]["matrix"]["python"] == (
         "${{ fromJSON(github.event_name == 'pull_request' && '[\"3.13\"]' || '[\"3.12\", \"3.13\"]') }}")
-    run = win["steps"][-1]["run"]
-    assert '-m "not slow"' in run and "pull_request" in run
+    tests = [st for st in win["steps"] if "pytest" in st.get("run", "")]
+    assert len(tests) == 2  # parallel, then the timing-sensitive ones alone
+    for st in tests:
+        assert st["env"]["QUICK"] == "${{ github.event_name == 'pull_request' && 'not slow and ' || '' }}"
+        assert '-m "${QUICK}' in st["run"]
 
 
 def test_installer_on_prs_only_when_its_inputs_change():
@@ -99,7 +102,23 @@ def test_docs_only_prs_skip_tests_but_still_report_required_checks():
     # jobs always run and skip their steps instead.
     for name in ("test", "test-windows"):
         assert "if" not in jobs[name] and jobs[name]["needs"] == "where"
-        assert all(st["if"].startswith(gate) for st in jobs[name]["steps"])
+        # (a failure() step only uploads golden-image diffs, which a docs-only run never has)
+        assert all(st["if"].startswith(gate) or st["if"] == "failure()" for st in jobs[name]["steps"])
     assert "'ubuntu-latest'" in jobs["test-windows"]["runs-on"]
     for name in ("zozo", "blender", "audio"):  # single-name jobs may simply be skipped
         assert jobs[name]["if"] == gate
+def test_pod_install_picks_up_new_dev_dependencies():
+    # The prebuilt image lags behind pyproject.toml until gpu-image rebuilds it; --no-deps made
+    # pods fail on a dependency added in between (pyyaml, December 2026).
+    text = next(p for p in WORKFLOWS if p.name == "gpu-tests.yml").read_text(encoding="utf-8")
+    assert "--no-deps" not in text
+    assert '/opt/venv/bin/python\n            "$VPY" -m pip install -q -e ".[dev]"' in text
+
+
+def test_gpu_tests_on_the_pc_use_python_3_13():
+    """Obelisk's system Python (3.14) lacks wheels for some deps; the PC venv must come from uv's 3.13."""
+    wf = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github/workflows/gpu-tests.yml").read_text(encoding="utf-8"))
+    steps = wf["jobs"]["test"]["steps"]
+    assert any("setup-uv" in str(s.get("uses", "")) for s in steps)
+    install = next(s for s in steps if s.get("name") == "Install")["run"]
+    assert "uv venv --seed --python 3.13" in install

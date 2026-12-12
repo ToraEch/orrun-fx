@@ -11,4 +11,7 @@ caches/
 *.blend1
 coverage.xml
 .coverage
+.hypothesis/
+tests/golden/_out/
 packaging/build/
+mutants/

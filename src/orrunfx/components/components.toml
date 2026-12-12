@@ -1,0 +1,198 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+#
+# Every outside tool, library or model that Orrun FX or InsideOut fetches, in one list.
+#
+# The setup window (orrunfx.exe --components, Help > Components) and `orrunfx-components` read this
+# file: they show each entry with its licence, download it with a progress bar, check its sha256,
+# unpack it and point the app at it. The Windows installer ships the entries marked `bundle = true`
+# inside setup.exe, so users never fetch them by hand.
+#
+# KEEP THIS UP TO DATE. When code starts to download something (a solver, a library, a model):
+#   1. add an entry here (or bump its version, URL, size and sha256),
+#   2. list the module that uses it under `modules`,
+#   3. run `pytest tests/components`. tests/components/test_drift.py fails when a module downloads
+#      something that no entry lists, or when a pinned constant in the code disagrees with this file.
+# docs/COMPONENTS.md explains every field.
+#
+# Fields:
+#   id, name, purpose, group      what the setup window shows
+#   product                       "orrun-fx" or "insideout" (which app needs it)
+#   required                      the app offers it on first run; optional ones wait for the user
+#   licence, licence_url          SPDX id (or the licence's own name) and a link to its text
+#   redistribute                  the licence lets us ship it inside our installer
+#   bundle                        we do ship it inside the installer (needs redistribute = true)
+#   accept_licence                the user must tick "I accept" before it downloads
+#   platforms                     ["windows", "linux", "macos"]; absent = all
+#   version                       pinned version, shown to the user
+#   source                        "url" (files list) or "github-release" (asset picked at install time)
+#   dest                          where it goes: {components} = the components folder,
+#                                 {comfyui} = the ComfyUI folder chosen in the setup window
+#   env                           variables the app sets at start-up when the component is installed;
+#                                 {dest} = its folder, {found:REL} = the folder that holds REL inside it
+#   modules                       Orrun FX modules that use it (the drift test reads these)
+#   pins                          "module:CONSTANT" = value the code must agree with
+
+schema = 1
+
+# ---------------------------------------------------------------------------------------------------
+[[component]]
+id = "steam-audio"
+name = "Steam Audio"
+purpose = "Bakes how a set sounds (reverb and echoes) from its geometry and materials."
+group = "Sound"
+product = "orrun-fx"
+required = true
+version = "4.8.1"
+licence = "Apache-2.0"
+licence_url = "https://github.com/ValveSoftware/steam-audio/blob/master/LICENSE.md"
+homepage = "https://github.com/ValveSoftware/steam-audio"
+redistribute = true
+bundle = true
+source = "url"
+dest = "{components}/steamaudio/4.8.1"
+env = { ORRUNFX_STEAMAUDIO_HOME = "{components}/steamaudio" }
+modules = ["orrunfx.audio.acoustics.steam"]
+pins = { "orrunfx.audio.acoustics.steam:VERSION_STR" = "4.8.1", "orrunfx.audio.acoustics.steam:SHA256" = "4a0aa5ec1176f38f0b0993a37c2259d9e86f27e22d5e24f83ec4c3cb9a1d5449" }
+
+[[component.files]]
+url = "https://github.com/ValveSoftware/steam-audio/releases/download/v4.8.1/steamaudio_4.8.1.zip"
+sha256 = "4a0aa5ec1176f38f0b0993a37c2259d9e86f27e22d5e24f83ec4c3cb9a1d5449"
+size = 181171027
+# the release holds every platform; keep this machine's library and the licence files
+extract = { strip = "steamaudio/", keep = ["lib/{steam_platform}/*", "LICENSE.md", "THIRDPARTY.md"] }
+
+# ---------------------------------------------------------------------------------------------------
+[[component]]
+id = "zozo"
+name = "ZOZO contact solver"
+purpose = "The hero cloth, strap and garment solver: stiff leather, layers that never pass through."
+group = "Simulation"
+product = "orrun-fx"
+required = true
+version = "latest"
+licence = "Apache-2.0"
+licence_url = "https://github.com/st-tech/ppf-contact-solver/blob/main/LICENSING.md"
+homepage = "https://github.com/st-tech/ppf-contact-solver"
+redistribute = true
+# large (it carries its own Python and CUDA runtime), so setup fetches it instead of growing the
+# installer; approx_size is a guess until GitHub reports the real one
+bundle = false
+platforms = ["windows", "linux"]
+source = "github-release"
+repo = "st-tech/ppf-contact-solver"
+tag = "latest"
+asset = "orrunfx.solvers.cloth_zozo:pick_asset"
+skip_tags = ["addon"]
+approx_size = 1_000_000_000
+dest = "{components}/zozo"
+# ZOZO's packaged release carries a ".ppf-selfcontained" marker that makes its Python frontend add an
+# audit hook refusing every file write outside ZOZO's own folder, in whatever process imports it. Orrun FX
+# imports the frontend into its own process (and writes caches, logs and scenes elsewhere), so the marker
+# is removed: the tree then behaves like a source checkout, the way CI's ZOZO job runs it.
+drop = ["**/.ppf-selfcontained"]
+env = { ORRUNFX_ZOZO_ROOT = "{found:frontend/__init__.py}" }
+modules = ["orrunfx.solvers.cloth_zozo"]
+pins = { "orrunfx.solvers.cloth_zozo:RELEASES" = "https://api.github.com/repos/st-tech/ppf-contact-solver/releases" }
+
+# ---------------------------------------------------------------------------------------------------
+# InsideOut AI texture painting (nb_gen "sdxl_union_ipadapter" flow, the commercial-safe one).
+# They go into the ComfyUI folder the user picks; InsideOut talks to that ComfyUI on 127.0.0.1.
+
+[[component]]
+id = "realvisxl-v5"
+name = "RealVisXL V5.0 (SDXL)"
+purpose = "Image model InsideOut paints skin and clothing textures with."
+group = "InsideOut AI painting"
+product = "insideout"
+required = false
+version = "5.0 fp16"
+licence = "CreativeML Open RAIL++-M"
+licence_url = "https://huggingface.co/stabilityai/stable-diffusion-xl-base-1.0/blob/main/LICENSE.md"
+homepage = "https://huggingface.co/SG161222/RealVisXL_V5.0"
+redistribute = true
+bundle = false
+accept_licence = true
+source = "url"
+dest = "{comfyui}/models/checkpoints"
+
+[[component.files]]
+url = "https://huggingface.co/SG161222/RealVisXL_V5.0/resolve/main/RealVisXL_V5.0_fp16.safetensors"
+sha256 = "6a35a7855770ae9820a3c931d4964c3817b6d9e3c6f9c4dabb5b3a94e5643b80"
+size = 6938065488
+path = "RealVisXL_V5.0_fp16.safetensors"
+
+[[component]]
+id = "controlnet-union-sdxl"
+name = "ControlNet Union SDXL ProMax"
+purpose = "Keeps painted textures on the body's shape (depth, normal and line guides)."
+group = "InsideOut AI painting"
+product = "insideout"
+required = false
+version = "1.0 promax"
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/xinsir/controlnet-union-sdxl-1.0"
+homepage = "https://huggingface.co/xinsir/controlnet-union-sdxl-1.0"
+redistribute = true
+bundle = false
+source = "url"
+dest = "{comfyui}/models/controlnet"
+
+[[component.files]]
+url = "https://huggingface.co/xinsir/controlnet-union-sdxl-1.0/resolve/main/diffusion_pytorch_model_promax.safetensors"
+sha256 = "9fae2e50cb431bfcbe05822b59ec2228df545ef27f711dea8949e9f4ed9f7cdc"
+size = 2513342408
+path = "controlnet_union_sdxl_promax.safetensors"
+
+[[component]]
+id = "ip-adapter-plus-sdxl"
+name = "IP-Adapter Plus SDXL"
+purpose = "Carries the look of a reference image into painted textures."
+group = "InsideOut AI painting"
+product = "insideout"
+required = false
+version = "vit-h"
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/h94/IP-Adapter"
+homepage = "https://huggingface.co/h94/IP-Adapter"
+redistribute = true
+bundle = false
+source = "url"
+dest = "{comfyui}/models/ipadapter"
+
+[[component.files]]
+url = "https://huggingface.co/h94/IP-Adapter/resolve/main/sdxl_models/ip-adapter-plus_sdxl_vit-h.safetensors"
+sha256 = "3f5062b8400c94b7159665b21ba5c62acdcd7682262743d7f2aefedef00e6581"
+size = 847517512
+path = "ip-adapter-plus_sdxl_vit-h.safetensors"
+
+[[component]]
+id = "clip-vision-vit-h"
+name = "CLIP ViT-H/14 image encoder"
+purpose = "Reads reference images for IP-Adapter."
+group = "InsideOut AI painting"
+product = "insideout"
+required = false
+version = "laion2B-s32B-b79K"
+licence = "MIT"
+licence_url = "https://huggingface.co/laion/CLIP-ViT-H-14-laion2B-s32B-b79K"
+homepage = "https://huggingface.co/h94/IP-Adapter"
+redistribute = true
+bundle = false
+source = "url"
+dest = "{comfyui}/models/clip_vision"
+
+[[component.files]]
+url = "https://huggingface.co/h94/IP-Adapter/resolve/main/models/image_encoder/model.safetensors"
+sha256 = "6ca9667da1ca9e0b0f75e46bb030f7e011f44f86cbfb8d5a36590fcd7507b030"
+size = 2528373448
+path = "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
+
+# ---------------------------------------------------------------------------------------------------
+# Code that talks to the network without downloading a component. The drift test accepts these
+# modules; anything else that downloads must be listed under a component's `modules`.
+[network]
+"orrunfx.cloud.runpod" = "RunPod's REST API (starts and stops cloud GPU pods); downloads nothing"
+"orrunfx.audio.modal.objectfolder" = "developer tool: streams Stanford ObjectFolder recordings to tune sound materials; nothing is kept or shipped to users"
+"orrunfx.cloud.render" = "installs Blender on a rented cloud GPU pod for renders, never on the user's PC"
+"orrunfx.components.fetch" = "the component downloader itself"
+"orrunfx.components.store" = "resolves GitHub release assets for components"

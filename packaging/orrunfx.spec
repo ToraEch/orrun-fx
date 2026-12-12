@@ -1,6 +1,7 @@
 # -*- mode: python -*-
 # SPDX-License-Identifier: GPL-3.0-or-later
 # PyInstaller recipe for orrunfx.exe (one folder, no console).  pyinstaller packaging/orrunfx.spec
+import importlib.util
 import os
 
 from PyInstaller.utils.hooks import collect_all, collect_data_files, collect_submodules
@@ -13,13 +14,19 @@ for pkg in ("warp", "newton"):
     datas += d
     binaries += b
     hidden += h
-datas += collect_data_files("orrunfx")  # icons, themes
+datas += collect_data_files("orrunfx")  # icons, themes, components.toml
 # Warp loads its runtime (warp.dll / warp-clang.dll, or .so on Linux) from warp/bin by path, so
 # PyInstaller's import analysis never sees it: copy the folder as it is.
-import importlib.util  # noqa: E402
-
 warp_bin = os.path.join(os.path.dirname(importlib.util.find_spec("warp").origin), "bin")
 datas += [(warp_bin, os.path.join("warp", "bin"))]
+# The ZOZO cloth solver (downloaded by the setup window, not frozen in) imports these from our Python,
+# so they ship with the app when the build environment has them (pip install .[zozo]).
+for pkg in ("cbor2", "tqdm", "psutil", "PIL", "yaml", "tomli", "IPython", "ipywidgets", "pythreejs", "traitlets"):
+    if importlib.util.find_spec(pkg) is not None:
+        d, b, h = collect_all(pkg)
+        datas += d
+        binaries += b
+        hidden += h
 hidden += collect_submodules("orrunfx") + collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli")) + ["OpenGL.platform.win32", "OpenGL.arrays.numpymodule"]
 
 icon = os.path.join(here, "build", "orrunfx.ico")
@@ -30,7 +37,7 @@ a = Analysis(  # noqa: F821
     datas=datas,
     binaries=binaries,
     hiddenimports=hidden,
-    excludes=["tkinter", "matplotlib", "IPython", "pytest"],
+    excludes=["tkinter", "matplotlib", "pytest"],
     # Warp compiles kernels from their Python source, so packages that define kernels ship as .py files
     module_collection_mode={"warp": "py", "newton": "py", "orrunfx": "py"},
 )

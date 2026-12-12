@@ -246,6 +246,8 @@ class MainWindow(QMainWindow):
         self.act_max = A("Toggle Maximize Area", lambda: self.toggle_maximize(self.area_under_cursor() or "viewport"),
                          "Ctrl+Space", "fullscreen_enter")  # fmt: skip
         self.act_about = A("About orrun-fx", self.about)
+        self.act_components = A("Components…", self.show_components, None, "file_refresh",
+                                tip="Download and check the outside tools and models orrun-fx uses")
         A("Select Tool", lambda: self.set_tool("select"), "W")
         A("Move Tool", lambda: self.set_tool("move"), "G")
         A("Add Box Tool", lambda: self.set_tool("add"), "Shift+A")
@@ -301,7 +303,7 @@ class MainWindow(QMainWindow):
             soon.append(a)
         self.presets_menu = menu("Presets", [*self.preset_actions.values(), None, *soon])
         self.window_menu = menu("Window", [self.act_max])
-        menu("Help", [self.act_about])
+        menu("Help", [self.act_components, None, self.act_about])
         h.addSpacing(16)
 
         # workspace tabs
@@ -832,6 +834,19 @@ class MainWindow(QMainWindow):
         path, _ = QFileDialog.getSaveFileName(self, "Save Scene As", "scene.orrun", SCENE_FILTER)
         if path:
             self.send("save_scene", path=path)
+
+    def show_components(self, first_run: bool = False):
+        """The setup window (downloads with a progress bar per tool). Not modal: the app stays usable."""
+        from .components_dialog import ComponentsDialog
+
+        d = getattr(self, "components_dialog", None)
+        if d is None or not d.isVisible():
+            d = ComponentsDialog(self, first_run=first_run)
+            self.components_dialog = d
+        d.show()
+        d.raise_()
+        d.activateWindow()
+        return d
 
     def about(self) -> None:
         QMessageBox.about(

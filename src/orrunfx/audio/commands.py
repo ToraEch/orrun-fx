@@ -13,6 +13,55 @@ from pathlib import Path
 from typing import Any
 
 
+_VECTORS = ("lo", "hi", "position", "ahead", "up")
+_PATHS = ("path", "blend", "out", "out_dir", "dry", "ir")
+_TEXT = ("kind", "name", "label", "listener")
+_INTS = {"frame": (0, 10**7), "rays": (1, 10**7), "bounces": (1, 10**5), "order": (0, 3),
+         "sample_rate": (8000, 192000)}
+_NUMBERS = ("duration", "wet", "dry_mix")
+_NAME_LISTS = ("sources", "listeners", "formats")
+
+
+def _check_args(fn, a, kw) -> None:
+    """Refuse malformed arguments with a reason before the acoustics code sees them (the fuzzer's contract)."""
+    import inspect
+
+    from ..core import validate as V
+
+    sig = inspect.signature(fn)
+    try:
+        bound = sig.bind(None, *a, **kw)
+    except TypeError as e:
+        raise ValueError(f"bad arguments: {e}") from None
+    for k, v in list(bound.arguments.items())[1:]:
+        if v is None and sig.parameters[k].default is None:  # an optional argument left out
+            continue
+        if sig.parameters[k].annotation in ("str", str) and not isinstance(v, str):
+            raise ValueError(f"{k} must be text")  # e.g. a missing file or folder path
+        if k in _VECTORS:
+            V.check_vec(v, k, 3)
+        elif k in _PATHS:
+            if not isinstance(v, str) or not v.strip() or "\x00" in v:
+                raise ValueError(f"{k} must be a file path")
+        elif k in _TEXT:
+            if not isinstance(v, str):
+                raise ValueError(f"{k} must be text")
+        elif k in _INTS:
+            V.check_int(v, k, *_INTS[k])
+        elif k in _NUMBERS:
+            if not V.is_number(v):
+                raise ValueError(f"{k} must be a finite number")
+        elif k in _NAME_LISTS:
+            if not isinstance(v, list | tuple) or not all(isinstance(x, str) for x in v):
+                raise ValueError(f"{k} must be a list of names")
+        elif k == "material":
+            if not isinstance(v, str | dict) or (isinstance(v, dict) and not all(
+                    isinstance(x, str) and isinstance(y, str) for x, y in v.items())):
+                raise ValueError("material is a material name, or a dict of surface -> material name")
+        elif k in ("load", "normalise") and not isinstance(v, bool):
+            raise ValueError(f"{k} is true or false")
+
+
 def _guard(fn):
     """Turn the audio package's own errors into CommandError, the one error agents see."""
 
@@ -30,6 +79,10 @@ def _guard(fn):
         from .voice.lines import LineError
         from .voice.tts import TTSError
 
+        try:
+            _check_args(fn, a, kw)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
         try:
             return fn(self, *a, **kw)
         except (SceneError, SteamAudioError, SpottingError, RenderError, DatasetError, ConvertError, FxError,
@@ -297,6 +350,16 @@ class AudioCommands:
 
     # -- film sound assembly ------------------------------------------------------------------------------------------
     @_guard
+    def assembly_new(self, folder: str, generator: str = "sa3", library: str | None = None, fps: float = 24.0,
+                     overwrite: bool = False) -> dict:
+        """Start a shot's assembly from what is in its folder: sim events (foley), sound engine reports (stems), a
+        line sheet + voices/ (dialogue), timelines, music, and a baked room IR. Writes <folder>/<name>.json and
+        lists what it found; then assembly_render."""
+        from .assembly.autospot import new
+
+        return new(folder, generator=generator, library=library, fps=fps, overwrite=overwrite)
+
+    @_guard
     def assembly_elements(self, assembly: str) -> dict:
         """Gather an assembly's elements (dialogue lines, foley cues, sim sounds, music cues) with their bus, start,
         gain and what a change can match; renders lines/events inputs that are out of date."""
@@ -397,4 +460,4 @@ ACOUSTICS_COMMANDS = (
 )  # fmt: skip
 FOLEY_COMMANDS = ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan")
 VOICE_COMMANDS = ("voice_fx", "voice_profiles", "voice_lines", "voice_design_reference", "voice_a2f_importer")
-ASSEMBLY_COMMANDS = ("assembly_elements", "assembly_render", "assembly_change", "assembly_edit", "assembly_undo")
+ASSEMBLY_COMMANDS = ("assembly_new", "assembly_elements", "assembly_render", "assembly_change", "assembly_edit", "assembly_undo")

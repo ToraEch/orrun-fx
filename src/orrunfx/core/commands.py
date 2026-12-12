@@ -9,6 +9,12 @@ data, so the MCP server can expose them one-to-one.
 from __future__ import annotations
 
 import copy
+import functools
+import inspect
+import json
+import os
+import time
+import zlib
 from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
@@ -38,10 +44,12 @@ from ..scene.scene import (
     animated_box_from_dict,
     garment_from_dict,
     hardware_from_dict,
+    retry_sharing,
     mesh_collider_from_dict,
 )
 from . import nodegraph as G
 from . import params as P
+from . import validate as V
 from .cache import CacheRecorder
 from .simulation import Simulation
 
@@ -65,9 +73,149 @@ PRESETS = presets.PRESETS
 UNDO_LIMIT = 200
 
 
+MAX_SCENE_BYTES = 64 * 1024 * 1024
+AUTOSAVE_SIM_SECONDS = 5.0
+
 
 class CommandError(ValueError):
     pass
+
+
+class InternalError(CommandError):
+    """An unexpected failure inside a command (a bug). The scene is left as it was."""
+
+
+_HINTS: dict = {}
+
+
+def _type_ok(v, t) -> bool:
+    """Whether ``v`` fits the annotation ``t`` (the plain types JSON and MCP can carry)."""
+    import types
+    import typing
+
+    if t is typing.Any or t is inspect.Parameter.empty:
+        return True
+    origin = typing.get_origin(t)
+    if origin in (typing.Union, types.UnionType):
+        return any(_type_ok(v, a) for a in typing.get_args(t))
+    if t is type(None):
+        return v is None
+    if t is float:
+        return V.is_number(v)
+    if t is int:
+        return isinstance(v, int) and not isinstance(v, bool)
+    if t is bool:
+        return isinstance(v, bool)
+    if t is Path or t is str:  # file arguments may be Path objects when called from Python
+        return isinstance(v, str | os.PathLike)
+    if origin in (list, tuple):
+        if not isinstance(v, list | tuple):
+            return False
+        args = [a for a in typing.get_args(t) if a is not Ellipsis]
+        return not args or all(_type_ok(x, args[0]) for x in v)
+    if origin is dict:
+        if not isinstance(v, dict):
+            return False
+        args = typing.get_args(t)
+        return not args or all(_type_ok(k, args[0]) and _type_ok(x, args[1]) for k, x in v.items())
+    if isinstance(t, type):
+        return isinstance(v, t)
+    return True
+
+
+def _check_types(method, args, kwargs) -> None:
+    """Refuse arguments of the wrong type before the command runs, naming the argument and what it takes."""
+    import typing
+
+    hints = _HINTS.get(method)
+    if hints is None:
+        try:
+            hints = typing.get_type_hints(method)
+        except Exception:  # noqa: BLE001 - an annotation that cannot be resolved is simply not checked
+            hints = {}
+        hints.pop("return", None)
+        _HINTS[method] = hints
+    sig = inspect.signature(method)
+    try:
+        bound = sig.bind(None, *args, **kwargs)
+    except TypeError as e:
+        raise CommandError(f"bad arguments for {method.__name__}: {e}") from None
+    for name, value in bound.arguments.items():
+        p = sig.parameters[name]
+        if p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL) or name not in hints:
+            continue
+        if not _type_ok(value, hints[name]):
+            t = hints[name]
+            want = t.__name__ if isinstance(t, type) else str(t).replace("typing.", "")
+            raise CommandError(f"{method.__name__}: {name} must be {want}, got {value!r:.80}")
+
+
+def _guarded(mutates: bool):
+    """Make a command all-or-nothing.
+
+    Bad arguments become CommandError. If the command fails half way (a bug),
+    the scene and undo history are put back exactly as they were and the
+    failure is reported as InternalError instead of crashing the caller.
+    After a change the whole scene is validated, so no command can leave an
+    out-of-limit or unsaveable scene behind.
+    """
+
+    def wrap(method):
+        @functools.wraps(method)
+        def run(self, *args, **kwargs):
+            if self._before is None:  # only at the outer call: commands calling commands are trusted
+                _check_types(method, args, kwargs)
+            if not mutates:
+                try:
+                    return method(self, *args, **kwargs)
+                except CommandError:
+                    raise
+                except Exception as e:
+                    raise InternalError(f"internal error in {method.__name__}: {type(e).__name__}: {e}") from e
+            if self._before is not None:  # a command calling another command
+                return method(self, *args, **kwargs)
+            before = self._before = _freeze(self.scene)
+            state = (self.scene, self.sim, self.recorder, list(self._undo), list(self._redo), self._report)
+            try:
+                result = method(self, *args, **kwargs)
+                V.validate_scene(self.scene, self._valid)
+                self._after_change()
+                return result
+            except Exception as e:
+                scene, self.sim, self.recorder, self._undo, self._redo, self._report = state
+                # the old scene object may have been changed in place: rebuild it from the snapshot
+                self.scene = Scene.from_dict(_thaw(before))
+                if self.sim is not None:
+                    self.sim.scene = self.scene
+                if isinstance(e, CommandError):
+                    raise
+                if isinstance(e, ValueError):  # a limit caught by the final scene check
+                    raise CommandError(str(e)) from None
+                raise InternalError(f"internal error in {method.__name__}: {type(e).__name__}: {e}") from e
+            finally:
+                self._before = None
+
+        return run
+
+    return wrap
+
+
+def _check(fn, *args):
+    """Run a validate.* check, turning its ValueError into CommandError."""
+    try:
+        return fn(*args)
+    except ValueError as e:
+        raise CommandError(str(e)) from None
+
+
+def _freeze(scene: Scene) -> bytes:
+    """Compact snapshot of a scene for the undo stack (a 10k-object scene is ~200 KB, not ~20 MB)."""
+    # the C JSON encoder walks the dataclasses directly (vars), much faster than to_dict first
+    return zlib.compress(json.dumps(scene, default=vars, separators=(",", ":"), allow_nan=False).encode(), 1)
+
+
+def _thaw(snap: bytes) -> dict:
+    return json.loads(zlib.decompress(snap))
 
 
 def _coerce(value: Any) -> Any:
@@ -75,7 +223,7 @@ def _coerce(value: Any) -> Any:
 
 
 def _validate_box(kind: str, values: dict) -> None:
-    for k, v in values.items():
+    for k, v in values.items() if kind in P.SPECS else ():
         try:
             P.validate(kind, k, v)
         except ValueError as e:
@@ -99,12 +247,16 @@ class Engine(SoundCommands, AudioCommands):
         self._adopt(self.scene)
         self.sim: Simulation | None = None
         self.recorder: CacheRecorder | None = None
-        self._undo: list[tuple[str, dict]] = []
-        self._redo: list[tuple[str, dict]] = []
+        self._undo: list[tuple[str, bytes]] = []  # (label, frozen scene before the change)
+        self._redo: list[tuple[str, bytes]] = []
+        self._before: bytes | None = None  # frozen scene at the start of the running command
+        self._valid: set = set()  # objects already validated (see validate.validate_scene)
+        self.autosave_path: Path | None = None
+        self._autosaved_at = 0.0
 
     # -- undo -----------------------------------------------------------------------
     def _checkpoint(self, label: str) -> None:
-        self._undo.append((label, self.scene.to_dict()))
+        self._undo.append((label, self._before if self._before is not None else _freeze(self.scene)))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
 
@@ -113,11 +265,11 @@ class Engine(SoundCommands, AudioCommands):
         """Make a scene's graph its source of truth, building one for scenes that have none."""
         if scene.graph is None:
             scene.graph = G.graph_from_scene(scene)
-        g = G.Graph(scene.graph)
         try:
+            g = G.Graph(scene.graph)
             g.validate()
             cooked = g.cook(self._cook_cache)
-        except G.GraphError as e:
+        except (G.GraphError, KeyError, TypeError, AttributeError, ValueError) as e:
             raise CommandError(f"the scene's node graph does not cook: {e}") from None
         cooked.apply(scene)
         self._note(cooked)
@@ -133,7 +285,7 @@ class Engine(SoundCommands, AudioCommands):
         kept when the cooked scene is the same as before (for example after moving a node).
         """
         before = self.scene.to_dict()
-        g = G.Graph(copy.deepcopy(before["graph"]))  # edit a copy; the live scene stays untouched
+        g = G.Graph(before["graph"])  # to_dict made a fresh copy: the live scene stays untouched
         try:
             result = change(g)
             cooked = g.cook(self._cook_cache)
@@ -141,7 +293,7 @@ class Engine(SoundCommands, AudioCommands):
                 verify(cooked)
         except G.GraphError as e:
             raise CommandError(str(e)) from None
-        self._undo.append((label, before))
+        self._undo.append((label, self._before if self._before is not None else _freeze(self.scene)))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
         # Publish a new scene object instead of changing the old one in place: the UI thread may be
@@ -180,26 +332,29 @@ class Engine(SoundCommands, AudioCommands):
         maker = self._report["makers"].get(name, "?")
         raise CommandError(f"{name!r} is made by node {maker!r}; change that node (set_node_param, delete_node)")
 
+    @_guarded(mutates=True)
     def undo(self) -> dict:
         """Undo the last scene change. Returns what was undone and the scene."""
         if not self._undo:
             raise CommandError("nothing to undo")
         label, data = self._undo.pop()
-        self._redo.append((label, self.scene.to_dict()))
+        self._redo.append((label, _freeze(self.scene)))
         changed = self._restore(data)
         return {"undone": label, "resimulate": changed, "scene": self.describe_scene()}
 
+    @_guarded(mutates=True)
     def redo(self) -> dict:
         """Redo the last undone scene change."""
         if not self._redo:
             raise CommandError("nothing to redo")
         label, data = self._redo.pop()
-        self._undo.append((label, self.scene.to_dict()))
+        self._undo.append((label, _freeze(self.scene)))
         changed = self._restore(data)
         return {"redone": label, "resimulate": changed, "scene": self.describe_scene()}
 
-    def _restore(self, data: dict) -> bool:
-        changed = _sim_part(data) != _sim_part(self.scene.to_dict())  # view-only edits keep the sim
+    def _restore(self, snap: bytes) -> bool:
+        data = _thaw(snap)
+        changed = _sim_part(data) != _sim_part(_thaw(_freeze(self.scene)))  # view-only edits keep the sim
         self.scene = Scene.from_dict(data)
         self._adopt(self.scene)
         if changed:  # marker-only changes keep the cooked simulation
@@ -208,43 +363,59 @@ class Engine(SoundCommands, AudioCommands):
             self.sim.scene = self.scene
         return changed
 
+    @_guarded(mutates=False)
     def get_history(self) -> dict:
         """Labels of the undo and redo stacks, oldest first."""
         return {"undo": [lab for lab, _ in self._undo], "redo": [lab for lab, _ in reversed(self._redo)]}
 
+    @_guarded(mutates=False)
     def describe_params(self, kind: str | None = None) -> dict:
         """Labels, units, hard limits and slider ranges of every parameter (or one kind's)."""
-        kinds = [kind] if kind else list(P.SPECS)
-        for k in kinds:
-            if k not in P.SPECS:
-                raise CommandError(f"unknown kind {k!r}; choose from {sorted(P.SPECS)}")
+        kinds = [_check(V.check_choice, kind, P.SPECS, "kind")] if kind is not None else list(P.SPECS)
         return {k: {n: s.to_dict() for n, s in P.SPECS[k].items()} for k in kinds}
 
     # -- scene editing -----------------------------------------------------------
+    @_guarded(mutates=True)
     def new_scene(self, preset: str | None = None, **options) -> dict:
         """Start an empty scene, or one of the presets (see list_presets)."""
-        if preset is not None and preset not in PRESETS:
-            raise CommandError(f"unknown preset {preset!r}; choose from {sorted(PRESETS)}")
-        scene = Scene() if preset is None else PRESETS[preset].build(**options)
+        if preset is not None:
+            _check(V.check_choice, preset, PRESETS, "preset")
+        if "spacing" in options:
+            _check(P.validate, "fluid_block", "spacing", options["spacing"])
+        if "seed" in options:
+            _check(V.check_int, options["seed"], "seed", 0, V.MAX_SEED)
+        if "device" in options:
+            _check(V.check_device, options["device"])
+        try:
+            scene = Scene() if preset is None else PRESETS[preset].build(**options)
+        except TypeError as e:
+            raise CommandError(f"preset {preset!r} does not take those options: {e}") from None
+        _check(V.validate_scene, scene)
         self._adopt(scene)
         self._checkpoint(f"new scene ({preset})" if preset else "new scene")
         self.scene = scene
         self._invalidate()
         return self.describe_scene()
 
+    @_guarded(mutates=False)
     def list_presets(self) -> list[str]:
         return list(PRESETS)
 
+    @_guarded(mutates=False)
     def describe_presets(self) -> list[dict]:
         """Every preset with its display label and a one-line description."""
         return [{"name": n, "label": p.label, "description": p.description} for n, p in PRESETS.items()]
 
+    @_guarded(mutates=True)
     def set_settings(self, **values) -> dict:
         valid = {f.name for f in fields(Settings)}
-        for k, v in values.items():
-            if k not in valid:
-                raise CommandError(f"unknown setting {k!r}; valid: {sorted(valid)}")
+        for k in values:
+            _check(V.check_choice, k, valid, "setting")
         _validate_box("settings", {k: v for k, v in values.items() if k in ("fps", "gravity")})
+        if "seed" in values:
+            _check(V.check_int, values["seed"], "seed", 0, V.MAX_SEED)
+        if "device" in values:
+            _check(V.check_device, values["device"])
         if "repeatable" in values and not isinstance(values["repeatable"], bool):
             raise CommandError("repeatable is true (bit-identical re-runs) or false (fast)")
         if "cloth_backend" in values and values["cloth_backend"] not in ("auto", "vbd", "zozo", "nedo"):
@@ -257,8 +428,10 @@ class Engine(SoundCommands, AudioCommands):
         self._invalidate()
         return self.describe_scene()["settings"]
 
+    @_guarded(mutates=True)
     def set_tank(self, lo: list[float], hi: list[float]) -> dict:
-        _validate_box("tank", {"lo": lo, "hi": hi})
+        _check(V.check_box, lo, hi, "tank")
+        lo, hi = [float(v) for v in lo], [float(v) for v in hi]
 
         def change(g: G.Graph):
             tanks = g.of_type("tank")
@@ -277,6 +450,7 @@ class Engine(SoundCommands, AudioCommands):
         self._edit("change tank", change)
         return {"lo": list(lo), "hi": list(hi)}
 
+    @_guarded(mutates=True)
     def create_object(self, kind: str, name: str, **params) -> dict:
         """Add an object. kind:
         rigid_box (position, half_extents, density, velocity);
@@ -290,8 +464,8 @@ class Engine(SoundCommands, AudioCommands):
         mesh_collider (source: a USD file, prim, start, position, friction; or points and triangles) - see
         import_character for InsideOut characters.
         Materials: see list_materials. Pin parts with attach."""
-        if kind not in KINDS:
-            raise CommandError(f"unknown kind {kind!r}; choose from {sorted(KINDS)}")
+        _check(V.check_choice, kind, KINDS, "kind")
+        _check(V.check_name, name)
         if kind in CLOTH_KINDS:  # cloth objects are not graph nodes yet: they live in the scene directly
             if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
                 raise CommandError(f"object {name!r} already exists")
@@ -307,6 +481,7 @@ class Engine(SoundCommands, AudioCommands):
             self.scene.add(obj)
             self._invalidate()
             return self.get_object(name)
+        _check(V.check_object_params, kind, params)
         _validate_box(kind, {k: v for k, v in params.items() if P.spec(kind, k)})
         if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
             raise CommandError(f"object {name!r} already exists")
@@ -322,6 +497,7 @@ class Engine(SoundCommands, AudioCommands):
         self._edit(f"create {name}", change, verify)
         return self.get_object(name)
 
+    @_guarded(mutates=True)
     def delete_object(self, name: str) -> dict:
         if isinstance(self._find(name), tuple(KINDS[k] for k in CLOTH_KINDS)):
             self._checkpoint(f"delete {name}")
@@ -332,16 +508,19 @@ class Engine(SoundCommands, AudioCommands):
         self._edit(f"delete {name}", lambda g: g.remove_node(node))
         return {"deleted": name}
 
+    @_guarded(mutates=False)
     def get_object(self, name: str) -> dict:
         obj = self._find(name)
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
         return {"kind": kind, **{k: _listify(v) for k, v in asdict(obj).items()}}
 
+    @_guarded(mutates=True)
     def set_param(self, name: str, param: str, value: Any) -> dict:
         obj = self._find(name)
-        if param == "name" or param not in {f.name for f in fields(obj)}:
-            raise CommandError(f"{name!r} has no settable parameter {param!r}")
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
+        settable = P.SPECS.get(kind) or {f.name for f in fields(obj) if f.name not in ("name", "solver")}
+        if not isinstance(param, str) or param not in settable:
+            raise CommandError(f"{name!r} has no settable parameter {param!r}; valid: {sorted(settable)}")
         candidate = {param: value}
         if param in ("lo", "hi"):
             candidate = {"lo": obj.lo, "hi": obj.hi, param: value}
@@ -365,11 +544,12 @@ class Engine(SoundCommands, AudioCommands):
         self._edit(f"set {name}.{param}", lambda g: g.set_param(node, param, value))
         return self.get_object(name)
 
+    @_guarded(mutates=True)
     def translate_object(self, name: str, offset: list[float]) -> dict:
         """Move an object's start (rigid box position, or both fluid corners) by offset (x, y, z), in one undo step."""
         obj = self._find(name)
-        if len(offset) != 3 or not all(isinstance(v, (int, float)) for v in offset):
-            raise CommandError("offset needs 3 numbers (x, y, z)")
+        if not isinstance(offset, (list, tuple)) or len(offset) != 3 or not all(V.is_number(v) for v in offset):
+            raise CommandError("offset needs 3 finite numbers (x, y, z)")
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
         if kind in CLOTH_KINDS:
             keys = {"hardware": ("position",), "strap": ("start", "end")}
@@ -395,9 +575,14 @@ class Engine(SoundCommands, AudioCommands):
         self._edit(f"move {name}", change)
         return self.get_object(name)
 
+    @_guarded(mutates=False)
     def get_param(self, name: str, param: str) -> Any:
-        return self.get_object(name)[param]
+        obj = self.get_object(name)
+        if not isinstance(param, str) or param not in obj:
+            raise CommandError(f"{name!r} has no parameter {param!r}; it has {sorted(obj)}")
+        return obj[param]
 
+    @_guarded(mutates=True)
     def attach(
         self, object: str, where: str, target: str = "world", stiffness: float | None = None, length: float = 0.0
     ) -> list[dict]:
@@ -414,6 +599,7 @@ class Engine(SoundCommands, AudioCommands):
         self._invalidate()
         return [asdict(a) for a in self.scene.attachments]
 
+    @_guarded(mutates=True)
     def detach(self, object: str, where: str | None = None) -> list[dict]:
         """Remove the attachments of an object (all, or only those at ``where``)."""
         self._checkpoint(f"detach {object}")
@@ -423,6 +609,7 @@ class Engine(SoundCommands, AudioCommands):
         self._invalidate()
         return [asdict(a) for a in self.scene.attachments]
 
+    @_guarded(mutates=True)
     def import_character(self, path: str, name: str | None = None, prim: str = "", start: float | None = None,
                          position: list[float] | None = None, friction: float = 0.5) -> dict:  # fmt: skip
         """Add an InsideOut character as a body the cloth collides with. path: the character's folder (the
@@ -467,6 +654,7 @@ class Engine(SoundCommands, AudioCommands):
             "bounds": [x.min(axis=(0, 1)).tolist(), x.max(axis=(0, 1)).tolist()],
         }  # fmt: skip
 
+    @_guarded(mutates=False)
     def plan_outfit(self, description: str, name: str = "character") -> dict:
         """Turn a plain-English outfit description into an outfit spec without changing the scene.
         Returns {outfit, used, ignored, notes, schema}: edit the outfit (schema is its JSON Schema, for filling
@@ -480,6 +668,7 @@ class Engine(SoundCommands, AudioCommands):
             raise CommandError(str(e)) from None
         return {"outfit": o.to_dict(), **report, "schema": outfit_schema()}
 
+    @_guarded(mutates=True)
     def dress(self, description: str = "", outfit: dict | None = None, name: str | None = None,
               motion: str | None = None, resolution: float | None = None, replace: bool = True) -> dict:  # fmt: skip
         """Dress a box mannequin in an outfit drafted as real sewing patterns: tops (shirt, tunic, dress, robe,
@@ -519,17 +708,18 @@ class Engine(SoundCommands, AudioCommands):
         summary["notes"] = report["notes"] + summary["notes"]
         return {**summary, "used": report["used"], "ignored": report["ignored"]}
 
+    @_guarded(mutates=False)
     def list_materials(self) -> dict:
         """The physical material library: sheet materials (cloth, leather, webbing) and rigid ones (metals)."""
         return materials.library()
 
+    @_guarded(mutates=True)
     def set_coupling(self, source: str, target: str, mode: str = "lagged") -> list[dict]:
         """Couple two solvers. mode: one_way, lagged (two-way, one step late) or strong (not yet)."""
-        if mode not in ("one_way", "lagged", "strong"):
-            raise CommandError(f"unknown coupling mode {mode!r}")
+        _check(V.check_choice, mode, V.COUPLING_MODES, "coupling mode")
         known = (*G.SOLVER_KINDS, *SCENE_SOLVERS)
         for k in (source, target):
-            if k not in known:
+            if not isinstance(k, str) or k not in known:
                 raise CommandError(f"unknown solver {k!r}; choose from {list(known)}")
         if source == target:
             raise CommandError("a solver cannot be coupled to itself")
@@ -545,16 +735,17 @@ class Engine(SoundCommands, AudioCommands):
         return list(self.scene.coupling)
 
     # -- markers (timeline notes; they do not change the simulation) --------------------
+    @_guarded(mutates=True)
     def add_marker(self, frame: int, name: str = "", note: str = "") -> list[dict]:
         """Add a named marker with an optional note at a frame, or rename the one there."""
-        if not isinstance(frame, int) or isinstance(frame, bool) or frame < 0:
-            raise CommandError("frame must be a whole number, 0 or more")
+        _check(V.check_int, frame, "frame", 0, 10**9)
         self._checkpoint(f"marker at {frame}")
         self.scene.markers = [m for m in self.scene.markers if m["frame"] != frame]
         self.scene.markers.append({"frame": frame, "name": str(name), "note": str(note)})
         self.scene.markers.sort(key=lambda m: m["frame"])
         return self.list_markers()
 
+    @_guarded(mutates=True)
     def remove_marker(self, frame: int) -> list[dict]:
         if all(m["frame"] != frame for m in self.scene.markers):
             raise CommandError(f"no marker at frame {frame}")
@@ -562,9 +753,11 @@ class Engine(SoundCommands, AudioCommands):
         self.scene.markers = [m for m in self.scene.markers if m["frame"] != frame]
         return self.list_markers()
 
+    @_guarded(mutates=False)
     def list_markers(self) -> list[dict]:
         return [dict(m) for m in self.scene.markers]
 
+    @_guarded(mutates=True)
     def remove_coupling(self, source: str, target: str) -> list[dict]:
         """Remove the coupling rule from source to target."""
         if source in SCENE_SOLVERS or target in SCENE_SOLVERS:
@@ -584,10 +777,12 @@ class Engine(SoundCommands, AudioCommands):
         return list(self.scene.coupling)
 
     # -- node graph commands ------------------------------------------------------------
+    @_guarded(mutates=False)
     def describe_node_types(self) -> dict:
         """Every node type: what it does, its inputs and outputs, and its parameters with limits and defaults."""
         return {k: t.to_dict() for k, t in G.NODE_TYPES.items()}
 
+    @_guarded(mutates=False)
     def describe_graph(self) -> dict:
         """The node graph the scene is cooked from: nodes (type, sockets, parameters, position) and wires.
         Also lists which object each node made and any warnings from the last cook."""
@@ -597,10 +792,12 @@ class Engine(SoundCommands, AudioCommands):
             d["warnings"] = list(self._report["warnings"])
         return d
 
+    @_guarded(mutates=False)
     def graph_status(self) -> dict:
         """What the last cook did: nodes that ran, nodes reused from the cache, and warnings."""
         return {k: list(self._report[k]) for k in ("cooked", "reused", "warnings")}
 
+    @_guarded(mutates=True)
     def create_node(self, type: str, name: str | None = None, params: dict | None = None,
                     pos: list[float] | None = None) -> dict:
         """Add a node (see describe_node_types). name is its id, and the name of the object a source node makes.
@@ -608,40 +805,47 @@ class Engine(SoundCommands, AudioCommands):
         node = self._edit(f"add {name or type}", lambda g: g.add_node(type, name, params, pos))
         return self.get_node(node)
 
+    @_guarded(mutates=True)
     def delete_node(self, name: str) -> dict:
         """Delete a node and its wires."""
         self._edit(f"delete {name}", lambda g: g.remove_node(name))
         return {"deleted": name}
 
+    @_guarded(mutates=False)
     def get_node(self, name: str) -> dict:
         for n in G.Graph(self.scene.graph).describe()["nodes"]:
             if n["id"] == name:
                 return n
         raise CommandError(f"no node {name!r}; nodes are {sorted(self.scene.graph['nodes'])}")
 
+    @_guarded(mutates=True)
     def set_node_param(self, name: str, param: str, value: Any) -> dict:
         """Set one parameter of a node. Only the nodes downstream of it recook."""
         self._edit(f"set {name}.{param}", lambda g: g.set_param(name, param, value))
         return self.get_node(name)
 
+    @_guarded(mutates=True)
     def connect(self, source: str, output: str, target: str, input: str, mode: str | None = None) -> dict:
         """Wire source's output socket into target's input socket. A single input swaps its old wire for the
         new one. Coupling wires (coupled out → coupled in) take a mode: one_way, lagged or strong."""
         return dict(self._edit(f"wire {source} → {target}", lambda g: g.connect(source, output, target, input, mode)))
 
+    @_guarded(mutates=True)
     def disconnect(self, source: str, output: str, target: str, input: str) -> dict:
         """Remove one wire."""
         self._edit(f"unwire {source} → {target}", lambda g: g.disconnect(source, output, target, input))
         return {"disconnected": [source, output, target, input]}
 
+    @_guarded(mutates=True)
     def set_node_layout(self, positions: dict) -> dict:
         """Place nodes in the node editor: {node id: [x, y]}. Layout only; the simulation is kept."""
+        if not isinstance(positions, dict):
+            raise CommandError("positions is {node id: [x, y]}")
         nodes = self.scene.graph["nodes"]
         for k, v in positions.items():
             if k not in nodes:
                 raise CommandError(f"no node {k!r}; nodes are {sorted(nodes)}")
-            if len(v) != 2 or not all(isinstance(c, (int, float)) for c in v):
-                raise CommandError("a position is [x, y]")
+            _check(V.check_vec, v, "a node position [x, y]", 2)
 
         def change(g: G.Graph):
             for k, v in positions.items():
@@ -650,40 +854,68 @@ class Engine(SoundCommands, AudioCommands):
         self._edit("move nodes", change)
         return {k: list(n["pos"]) for k, n in self.scene.graph["nodes"].items()}
 
+    @_guarded(mutates=False)
     def describe_scene(self) -> dict:
         d = self.scene.to_dict()
         d["built"] = self.sim is not None
         return d
 
+    @_guarded(mutates=False)
     def save_scene(self, path: str) -> dict:
-        self.scene.save(path)
-        return {"saved": str(Path(path))}
+        """Save the scene as JSON. The write is atomic: a crash mid-save keeps the old file."""
+        p = _path(path)
+        try:
+            self.scene.save(p)
+        except OSError as e:
+            raise CommandError(f"could not save {p}: {e.strerror or e}") from None
+        return {"saved": str(p)}
 
+    @_guarded(mutates=True)
     def load_scene(self, path: str) -> dict:
-        scene = Scene.load(path)
+        """Load a scene saved by save_scene. A damaged or hand-edited file is refused with the reason."""
+        p = _path(path)
+        try:
+            if p.stat().st_size > MAX_SCENE_BYTES:
+                raise CommandError(f"{p.name} is larger than {MAX_SCENE_BYTES // 2**20} MB; not a scene file")
+            data = json.loads(retry_sharing(p.read_text, "utf-8"))
+        except OSError as e:
+            raise CommandError(f"could not read {p}: {e.strerror or e}") from None
+        except (ValueError, RecursionError) as e:  # bad UTF-8, bad JSON, absurd nesting
+            raise CommandError(f"{p.name} is not a valid scene file: {str(e)[:200]}") from None
+        scene = _check(scene_from_data, data)
         self._adopt(scene)
-        self._checkpoint(f"load {Path(path).name}")
+        self._checkpoint(f"load {p.name}")
         self.scene = scene
         self._invalidate()
         return self.describe_scene()
 
     # -- running -------------------------------------------------------------------
+    @_guarded(mutates=False)
     def build(self) -> dict:
         """Build the simulation from the scene without stepping (frame 0)."""
         self._ensure_sim()
         return self.get_scene_stats()
 
+    @_guarded(mutates=False)
     def step(self, frames: int = 1) -> dict:
         """Advance the simulation, building it first if the scene changed."""
-        if frames < 1:
-            raise CommandError("frames must be at least 1")
+        _check(V.check_int, frames, "frames", 1, V.MAX_STEP_FRAMES)
         sim = self._ensure_sim()
         for _ in range(frames):
             sim.step()
+            bad = sim.unstable_solvers()
+            if bad:
+                frame = sim.frame
+                self._invalidate()  # never hand out or cache a broken state; the next step rebuilds
+                raise CommandError(f"the {' and '.join(bad)} simulation became unstable (NaN) at frame {frame}; "
+                                   "check for overlapping objects or extreme settings")
             if self.recorder:
                 self.recorder.record(sim)
+            if self.autosave_path is not None and time.monotonic() - self._autosaved_at > AUTOSAVE_SIM_SECONDS:
+                self._write_autosave()
         return self.get_scene_stats()
 
+    @_guarded(mutates=False)
     def reset(self) -> dict:
         if self.sim:
             self.sim.reset()
@@ -691,12 +923,14 @@ class Engine(SoundCommands, AudioCommands):
             self.recorder.clear()
         return self.get_scene_stats()
 
+    @_guarded(mutates=False)
     def get_scene_stats(self) -> dict:
         if self.sim is None:
             return {"built": False, "objects": self.scene.object_names()}
         return {"built": True, **self.sim.stats()}
 
     # -- caches --------------------------------------------------------------------
+    @_guarded(mutates=False)
     def start_recording(self) -> dict:
         """Record every following frame so it can be exported with export_cache."""
         self.recorder = CacheRecorder()
@@ -704,11 +938,64 @@ class Engine(SoundCommands, AudioCommands):
             self.recorder.record(self.sim)
         return {"recording": True}
 
+    @_guarded(mutates=False)
     def export_cache(self, path: str) -> dict:
         """Write recorded frames as USD (.usda): rigid bodies as xforms, fluid as points."""
         if not self.recorder or not self.recorder.frames:
             raise CommandError("nothing recorded; call start_recording before step")
-        return self.recorder.write_usda(path, self.scene)
+        p = _path(path)
+        try:
+            return self.recorder.write_usda(p, self.scene)
+        except OSError as e:
+            raise CommandError(f"could not write {p}: {e.strerror or e}") from None
+
+    # -- autosave (crash recovery) ------------------------------------------------------------
+    def enable_autosave(self, path: str | Path) -> None:
+        """Keep a crash-recovery copy of the scene at ``path``.
+
+        It is rewritten atomically after every change (so a crash or a kill, even
+        mid-write, always leaves the last good copy) and, while simulating, at most
+        every AUTOSAVE_SIM_SECONDS with the cooked frame. Recover with Engine.recover.
+        """
+        self.autosave_path = Path(path)
+        self._write_autosave()
+
+    def disable_autosave(self, delete: bool = True) -> None:
+        """Stop autosaving (on a clean exit), deleting the recovery file by default."""
+        if self.autosave_path and delete:
+            self.autosave_path.unlink(missing_ok=True)
+        self.autosave_path = None
+
+    @classmethod
+    def recover(cls, path: str | Path) -> Engine:
+        """An engine holding the scene from an autosave file; ``recovered_frame`` is the frame it had cooked to."""
+        p = Path(path)
+        try:
+            data = json.loads(retry_sharing(p.read_text, "utf-8"))
+        except (OSError, ValueError, RecursionError) as e:
+            raise CommandError(f"cannot read the autosave {p}: {e}") from None
+        if not isinstance(data, dict) or data.get("orrunfx_autosave") != 1:
+            raise CommandError(f"{p.name} is not an orrun-fx autosave")
+        engine = cls(_check(scene_from_data, data.get("scene")))
+        frame = data.get("frame")
+        engine.recovered_frame = frame if isinstance(frame, int) and not isinstance(frame, bool) and frame >= 0 else 0
+        engine.enable_autosave(p)
+        return engine
+
+    def _after_change(self) -> None:
+        if self.autosave_path is not None:
+            self._write_autosave()
+
+    def _write_autosave(self) -> None:
+        from ..scene.scene import atomic_write_text
+
+        doc = {"orrunfx_autosave": 1, "saved_at": time.time(), "frame": self.sim.frame if self.sim else 0,
+               "scene": self.scene.to_dict()}
+        try:
+            atomic_write_text(self.autosave_path, json.dumps(doc, separators=(",", ":"), allow_nan=False))
+        except OSError:
+            pass  # a full disk must not stop the user working; the previous autosave stays intact
+        self._autosaved_at = time.monotonic()
 
     # -- helpers -----------------------------------------------------------------
     def _find(self, name: str):
@@ -727,7 +1014,10 @@ class Engine(SoundCommands, AudioCommands):
         if self.sim is None:
             if not self.scene.object_names():
                 raise CommandError("scene is empty")
-            self.sim = Simulation(self.scene)
+            try:
+                self.sim = Simulation(self.scene)
+            except (ValueError, TypeError, NotImplementedError) as e:  # solver refused this scene
+                raise CommandError(f"cannot build the simulation: {e}") from None
             if self.recorder:
                 self.recorder.clear()
                 self.recorder.record(self.sim)
@@ -739,6 +1029,28 @@ def _sim_part(d: dict) -> dict:
     keys = ("settings", "tank", "rigid_boxes", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
             "attachments")  # fmt: skip
     return {k: d.get(k) for k in keys}
+
+
+def _path(path: Any) -> Path:
+    if isinstance(path, os.PathLike):
+        path = os.fspath(path)
+    if not isinstance(path, str) or not path.strip() or "\x00" in path:
+        raise CommandError(f"path must be a file path, got {path!r}")
+    return Path(path)
+
+
+def scene_from_data(data: Any) -> Scene:
+    """Build a Scene from untrusted JSON data (a file, an agent). Raises ValueError with the reason."""
+    if not isinstance(data, dict):
+        raise ValueError("a scene file holds a JSON object")
+    try:
+        scene = Scene.from_dict(data)
+    except (TypeError, KeyError, AttributeError, ValueError) as e:
+        raise ValueError(f"not a valid scene: {e}") from None
+    if scene.graph is not None and not isinstance(scene.graph, dict):
+        raise ValueError("the node graph must be a JSON object")
+    V.validate_scene(scene)
+    return scene
 
 
 def _listify(v):
@@ -767,6 +1079,11 @@ def _check_materials(obj) -> None:
 
 
 # Commands exposed to front ends and agents, in display order.
+# the sound commands keep the same contract as every other command: refusals are CommandErrors and
+# anything unexpected becomes an InternalError that names the command
+for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS):
+    setattr(Engine, _name, _guarded(mutates=False)(getattr(Engine, _name)))
+
 COMMANDS = [
     "new_scene", "list_presets", "describe_presets", "set_settings", "set_tank", "create_object", "delete_object",
     "get_object", "set_param", "translate_object", "get_param", "attach", "detach", "list_materials", "import_character", "plan_outfit",
