@@ -21,7 +21,7 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov", "usd-core", "jsonschema"]
+dev = ["pytest", "pytest-cov", "usd-core", "jsonschema", "pyyaml"]
 cloud = ["boto3"]
 # what the ZOZO contact solver's Python frontend imports (the solver itself: see docs/CLOTH.md)
 # (its mesh helpers want tetgen / triangle too; Orrun FX builds its own meshes, so they are left out)
