@@ -23,6 +23,7 @@ from .anatomy import FatLayer
 from .muscles import MuscleField, PosedField, round_cone_sdf, smin
 
 BLOCK = 4096  # points per block in grid evaluation
+BRICK = 0.06  # metres, size of the spatial cells points are grouped by before blocking
 
 
 def _fold(points: np.ndarray, a, b, ra, rb, k, rows=None) -> np.ndarray:
@@ -39,24 +40,38 @@ def _fold(points: np.ndarray, a, b, ra, rb, k, rows=None) -> np.ndarray:
     kmax = float(k.max())
     cc = np.einsum("ij,ij->i", centre, centre)
     aa = np.einsum("ij,ij->i", a, a)
+    # blocks of nearby points cull far more rows than blocks in input order
+    cell = np.floor((p - p.min(0)) / BRICK).astype(np.int64) if len(p) > BLOCK else np.zeros((len(p), 3), np.int64)
+    order = np.lexsort((cell[:, 2], cell[:, 1], cell[:, 0]))
     for s in range(0, len(p), BLOCK):
-        q = p[s : s + BLOCK]
+        sel = order[s : s + BLOCK]
+        q = p[sel]
+        cand = np.arange(len(ra))
+        if len(ra) > 64:
+            # whole-block cull: bound the field over the block with the rows nearest its centre,
+            # then keep only rows that can come within that bound of some point in the block
+            bc = 0.5 * (q.min(0) + q.max(0))
+            br = float(np.linalg.norm(q - bc, axis=1).max())
+            dcb = np.linalg.norm(centre - bc, axis=1)
+            near = np.argpartition(dcb, 63)[:64]
+            ub = (np.linalg.norm(q[:, None] - a[near][None], axis=2) - ra[near][None]).min(1).max()
+            cand = np.nonzero(dcb - reach - br <= ub + 3 * kmax)[0]
+        ca, cra = a[cand], ra[cand]
         qq = np.einsum("ij,ij->i", q, q)[:, None]
-        dc = np.sqrt(np.maximum(qq - 2 * q @ centre.T + cc[None], 0.0))
-        lower = dc - reach[None]  # no point of row r is closer than this
-        da = np.sqrt(np.maximum(qq - 2 * q @ a.T + aa[None], 0.0))
-        upper = (da - ra[None]).min(1)  # some row is at least this close
+        dc = np.sqrt(np.maximum(qq - 2 * q @ centre[cand].T + cc[cand][None], 0.0))
+        lower = dc - reach[cand][None]  # no point of row r is closer than this
+        da = np.sqrt(np.maximum(qq - 2 * q @ ca.T + aa[cand][None], 0.0))
+        upper = (da - cra[None]).min(1)  # some row is at least this close
         live = lower <= (upper + 3 * kmax)[:, None]  # margin so a skipped row changes nothing
         d = np.full(len(q), np.inf)
-        for r in range(len(ra)):
-            idx = np.nonzero(live[:, r])[0]
-            if not len(idx):
-                continue
+        for c in np.nonzero(live.any(0))[0]:
+            r = cand[c]
+            idx = np.nonzero(live[:, c])[0]
             di = round_cone_sdf(q[idx], a[r], b[r], ra[r], rb[r])
             cur = d[idx]
             first = np.isinf(cur)
             d[idx] = np.where(first, di, smin(np.where(first, di, cur), di, k[r]))
-        out[s : s + BLOCK] = d
+        out[sel] = d
     return out
 
 

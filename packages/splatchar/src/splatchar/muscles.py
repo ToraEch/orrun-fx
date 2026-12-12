@@ -65,6 +65,36 @@ def round_cone_sdf(p: np.ndarray, a: np.ndarray, b: np.ndarray, ra: float, rb: f
     return np.where(np.sign(z) * a2 * z2 > k, d_b, np.where(np.sign(y) * a2 * y2 < k, d_a, d_s))
 
 
+def round_cone_rows(p: np.ndarray, a: np.ndarray, b: np.ndarray, ra: np.ndarray, rb: np.ndarray) -> np.ndarray:
+    """``round_cone_sdf`` for many rows at once: (N, M) distances from N points to M round cones."""
+    p = np.asarray(p, np.float64).reshape(-1, 1, 3)
+    a, b = np.asarray(a, np.float64)[None], np.asarray(b, np.float64)[None]
+    ra, rb = np.asarray(ra, np.float64)[None], np.asarray(rb, np.float64)[None]
+    ba = b - a
+    l2 = np.einsum("...k,...k->...", ba, ba)
+    rr = ra - rb
+    a2 = l2 - rr * rr
+    degenerate = (l2 < 1e-16) | (a2 <= 1e-16)
+    l2s = np.where(degenerate, 1.0, l2)
+    il2 = 1.0 / l2s
+    pa = p - a
+    y = np.einsum("nmk,nmk->nm", pa, np.broadcast_to(ba, pa.shape))
+    z = y - l2
+    q = pa * l2[..., None] - y[..., None] * ba
+    x2 = np.einsum("nmk,nmk->nm", q, q)
+    y2 = y * y * l2
+    z2 = z * z * l2
+    k = np.sign(rr) * rr * rr * x2
+    d_b = np.sqrt(x2 + z2) * il2 - rb
+    d_a = np.sqrt(x2 + y2) * il2 - ra
+    d_s = (np.sqrt(np.maximum(x2 * a2 * il2, 0.0)) + y * rr) * il2 - ra
+    d = np.where(np.sign(z) * a2 * z2 > k, d_b, np.where(np.sign(y) * a2 * y2 < k, d_a, d_s))
+    if degenerate.any():
+        big = np.where(ra >= rb, np.linalg.norm(p - a, axis=2) - ra, np.linalg.norm(p - b, axis=2) - rb)
+        d = np.where(degenerate, big, d)
+    return d
+
+
 def smin(d: np.ndarray, di: np.ndarray, k: float) -> np.ndarray:
     """Polynomial smooth minimum; the same formula the Warp kernel uses."""
     h = np.clip(0.5 + 0.5 * (d - di) / k, 0.0, 1.0)
@@ -171,8 +201,8 @@ def bone_radius(length: float) -> float:
     return float(np.clip(0.042 * length, 0.004, 0.025))
 
 
-def bone_segments(ch) -> list[tuple[str, int, np.ndarray, np.ndarray, float]]:
-    """(owner, joint index, rest a, rest b, radius) for every bone capsule."""
+def bone_segments(ch) -> list[tuple[str, int, np.ndarray, np.ndarray, float, float]]:
+    """(owner, joint index, rest a, rest b, radius at a, radius at b) for every bone row."""
     sk = ch.skeleton
     pos = sk.bind[:, :3, 3]
     out = []
@@ -180,13 +210,25 @@ def bone_segments(ch) -> list[tuple[str, int, np.ndarray, np.ndarray, float]]:
         if sk.parents[j] < 0:
             continue
         spec = ch.joint_spec(name)
-        children = [c for c, p in enumerate(sk.parents) if p == j]
-        segs = [(pos[j], pos[c]) for c in children if np.linalg.norm(pos[c] - pos[j]) > 1e-4]
+        segs = []
+        if spec and spec.bone_chains:
+            for pts, rad in spec.bone_chains:
+                world = pts @ sk.bind[j][:3, :3].T + sk.bind[j][:3, 3]
+                if len(world) == 1:
+                    world, rad = np.vstack([world, world]), np.r_[rad, rad]
+                segs += [(world[i], world[i + 1], rad[i], rad[i + 1]) for i in range(len(world) - 1)]
+        else:
+            children = [c for c, p in enumerate(sk.parents) if p == j]
+            sticks = [(pos[j], pos[c]) for c in children if np.linalg.norm(pos[c] - pos[j]) > 1e-4]
+            for a, b in sticks:
+                r = spec.bone_radius if spec and spec.bone_radius else bone_radius(float(np.linalg.norm(b - a)))
+                segs.append((a, b, r, r))
         for a, b in spec.extra_segments if spec else []:
-            segs.append(((sk.bind[j] @ np.r_[a, 1.0])[:3], (sk.bind[j] @ np.r_[b, 1.0])[:3]))
-        for a, b in segs:
-            r = spec.bone_radius if spec and spec.bone_radius else bone_radius(float(np.linalg.norm(b - a)))
-            out.append((f"bone:{name}", j, np.asarray(a, np.float64), np.asarray(b, np.float64), r))
+            a, b = (sk.bind[j] @ np.r_[a, 1.0])[:3], (sk.bind[j] @ np.r_[b, 1.0])[:3]
+            r = spec.bone_radius if spec.bone_radius else bone_radius(float(np.linalg.norm(b - a)))
+            segs.append((a, b, r, r))
+        for a, b, ra, rb in segs:
+            out.append((f"bone:{name}", j, np.asarray(a, np.float64), np.asarray(b, np.float64), float(ra), float(rb)))
     return out
 
 
@@ -225,11 +267,11 @@ class MuscleField:
         rows_a, rows_b, ra, rb, ks, owner = [], [], [], [], [], []
         states = {}
         skin = np.einsum("jab,jbc->jac", world, np.linalg.inv(sk.bind))
-        for _, j, a, b, r in self.bones:
+        for _, j, a, b, r0, r1 in self.bones:
             rows_a.append((skin[j] @ np.r_[a, 1.0])[:3])
             rows_b.append((skin[j] @ np.r_[b, 1.0])[:3])
-            ra.append(r)
-            rb.append(r)
+            ra.append(r0)
+            rb.append(r1)
             ks.append(BONE_K)
             owner.append(f"bone:{sk.joints[j]}")
         for o in getattr(self.ch, "organs", []):

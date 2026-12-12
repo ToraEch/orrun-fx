@@ -96,10 +96,21 @@ class JointSpec:
     bone_radius: float | None = None  # metres; None = estimated from bone length
     # extra bone segments in the joint's bind frame (scapula blade, pelvis wing), pairs of points
     extra_segments: list[tuple[tuple[float, float, float], tuple[float, float, float]]] = field(default_factory=list)
+    # bone shapes as round-cone chains in the joint's bind frame: (points (K, 3), radii (K,)). When given,
+    # they replace the default stick bones to the joint's children (real bone shapes, e.g. from Z-Anatomy).
+    bone_chains: list[tuple[np.ndarray, np.ndarray]] = field(default_factory=list)
 
     def __post_init__(self):
         if self.role not in ROLES:
             raise ValueError(f"unknown joint role {self.role!r}")
+        chains = []
+        for pts, rad in self.bone_chains:
+            pts = np.asarray(pts, np.float64).reshape(-1, 3)
+            rad = np.asarray(rad, np.float64).reshape(-1)
+            if len(pts) != len(rad) or not len(rad) or (rad <= 0).any():
+                raise ValueError(f"joint {self.joint!r}: a bone chain needs one positive radius per point")
+            chains.append((pts, rad))
+        self.bone_chains = chains
 
 
 def frustum_volume(radii: np.ndarray, length: float) -> float:
@@ -123,6 +134,7 @@ ORGAN_KINDS = (
     "spleen",
     "bladder",
     "brain",
+    "muscle",  # passive muscle that spans no moving joint (face, intercostals, short spinal muscles)
     "other",
 )
 

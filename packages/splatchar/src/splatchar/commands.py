@@ -141,19 +141,45 @@ def _republish(path: str, ch, note: str) -> dict:
 
 
 @command
-def create_anatomy_character(out_dir: str, kind: str = "arm", name: str = "", note: str = "") -> dict:
-    """Publish an anatomy test character: "arm" (human chest and left arm, 14 muscles) or "four_arms" (a creature)."""
+def create_anatomy_character(
+    out_dir: str, kind: str = "arm", name: str = "", note: str = "", fit: bool = False, check: bool = True
+) -> dict:
+    """Publish an anatomy character: "arm" (human chest and left arm, 14 muscles), "four_arms" (a creature)
+    or "full_body" (every Z-Anatomy bone, muscle and organ on Meta MHR's skeleton). With fit, muscles and
+    fat are sized to MHR's body shape first (a few minutes for the full body); check runs the anatomy
+    validator (about two minutes for the full body)."""
     from .arm import anatomy_arm, limbed_creature
     from .package import publish
 
+    fit = _flag(fit)
     if kind == "arm":
         ch = anatomy_arm(name or "AnatomyArm")
     elif kind == "four_arms":
         ch = limbed_creature(2, name=name or "FourArms")
+    elif kind == "full_body":
+        from .full_body import zanatomy_body
+
+        ch = zanatomy_body(name or "FullBody")
     else:
-        raise ValueError("kind must be 'arm' or 'four_arms'")
+        raise ValueError("kind must be 'arm', 'four_arms' or 'full_body'")
+    out: dict = {}
+    if fit:
+        from .fit import fit_body
+        from .muscles import triangles, vertex_normals
+
+        pts = np.asarray(ch.body.points, np.float64)
+        ch, res = fit_body(ch, pts, vertex_normals(pts, triangles(ch.body)), iterations=12)
+        out["fit_rms_mm"] = {"before": round(res.rms_before * 1000, 2), "after": round(res.rms_after * 1000, 2)}
     pub = publish(ch, out_dir, note=note or f"anatomy {kind}")
-    return {"path": str(pub.path), "version": pub.version, "muscles": len(ch.muscles), "anatomy": _issues(ch)}
+    out.update({"path": str(pub.path), "version": pub.version, "muscles": len(ch.muscles)})
+    if _flag(check):
+        out["anatomy"] = _issues(ch)
+    return out
+
+
+def _flag(v) -> bool:
+    """A boolean from MCP (bool) or the CLI (text)."""
+    return v if isinstance(v, bool) else str(v).lower() not in ("", "0", "false", "no")
 
 
 @command

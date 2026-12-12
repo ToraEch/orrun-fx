@@ -335,6 +335,17 @@ def _write_anatomy(ch: Character, path: Path):
         if js.extra_segments:
             flat = [Gf.Vec3f(*p) for seg in js.extra_segments for p in seg]
             _custom(prim, f"{a}:extraSegments", Sdf.ValueTypeNames.Float3Array, Vt.Vec3fArray(flat))
+        if js.bone_chains:
+            pts = np.concatenate([c[0] for c in js.bone_chains]).astype(np.float32)
+            rad = np.concatenate([c[1] for c in js.bone_chains]).astype(np.float32)
+            _custom(prim, f"{a}:boneChainPoints", Sdf.ValueTypeNames.Float3Array, Vt.Vec3fArray.FromNumpy(pts))
+            _custom(prim, f"{a}:boneChainRadii", Sdf.ValueTypeNames.FloatArray, Vt.FloatArray.FromNumpy(rad))
+            _custom(
+                prim,
+                f"{a}:boneChainCounts",
+                Sdf.ValueTypeNames.IntArray,
+                Vt.IntArray([len(c[1]) for c in js.bone_chains]),
+            )
     if ch.body.fat_thickness is not None:
         st.OverridePrim(f"/{ch.root}/{C.GEO}")
         body = st.OverridePrim(f"/{ch.root}/{C.GEO}/{C.BODY}")
@@ -731,6 +742,12 @@ def read_character(path: str | Path | Usd.Stage) -> Character:
         rest = g(j, f"{a}:dofRest", [0.0] * len(names))
         extra = [tuple(float(x) for x in p) for p in g(j, f"{a}:extraSegments", [])]
         br = g(j, f"{a}:boneRadius")
+        cpts = np.array(g(j, f"{a}:boneChainPoints", []), np.float64).reshape(-1, 3)
+        crad = np.array(g(j, f"{a}:boneChainRadii", []), np.float64)
+        chains, at = [], 0
+        for n in g(j, f"{a}:boneChainCounts", []):
+            chains.append((cpts[at : at + n], crad[at : at + n]))
+            at += n
         specs.append(
             JointSpec(
                 joint=path_to_name[g(j, f"{a}:joint")],
@@ -741,6 +758,7 @@ def read_character(path: str | Path | Usd.Stage) -> Character:
                 ],
                 bone_radius=None if br is None else float(br),
                 extra_segments=list(zip(extra[0::2], extra[1::2], strict=True)),
+                bone_chains=chains,
             )
         )
     organs = []

@@ -50,4 +50,4 @@ pytest
 | `src/splatchar/commands.py` | The one command API; `cli.py` and `mcp_server.py` wrap it |
 | `src/splatchar/cloud/runpod.py` | RunPod GPU jobs from Actions, light (4090) and heavy tiers; see [docs/CLOUD_GPU.md](docs/CLOUD_GPU.md) |
 
-Licensed GPL-3.0-or-later.
+Licensed GPL-3.0-or-later. Two data files carry their own licences: `src/splatchar/data/zanatomy_mhr.json` is CC BY-SA 4.0 (derived from Z-Anatomy and BodyParts3D) and `src/splatchar/data/mhr_neutral.json` is Apache-2.0 (Meta MHR). See [docs/anatomy/README.md](docs/anatomy/README.md#data-sources-and-licences).

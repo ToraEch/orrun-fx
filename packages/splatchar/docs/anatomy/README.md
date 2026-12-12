@@ -2,6 +2,8 @@
 
 **Update, 12 December 2026: the field is the body.** Tora approved the change on 11 December. Bones, organs, muscles and fat now make one signed distance field, and its outer surface is the skin. Splats ride on that surface through the simulated skin sheet, and no polygon mesh is needed. See [The field body](#the-field-body) below. The sections after it describe the phase 2 work it builds on.
 
+**Update, 12 December 2026: a full human.** Every Z-Anatomy bone, muscle and organ (except the non-commercial kidney and inner ear) now sits on Meta MHR's skeleton and is fitted to MHR's body shape. See [The full human body](#the-full-human-body-z-anatomy-on-mhr).
+
 ## The field body
 
 Code: `src/splatchar/body.py`, `src/splatchar/fit.py`, organs in `anatomy.py`.
@@ -20,7 +22,24 @@ Code: `src/splatchar/body.py`, `src/splatchar/fit.py`, organs in `anatomy.py`.
 
 **Commands:** `body_report`, `export_body_surface` (OBJ), `fit_body_shape` (target is an OBJ mesh or a package), `add_organ` and `render_body`.
 
-**Next:** a full human needs a full muscle and organ set on the MHR skeleton. The plan is to extract them from Z-Anatomy's meshes (CC BY-SA 4.0; see Data sources below), each as origin, insertion, via points and a radius profile, and then fit to MHR body shapes. Pelvis, legs, abdomen wall muscles and the head come with that.
+## The full human body (Z-Anatomy on MHR)
+
+Code: `src/splatchar/full_body.py`; data `src/splatchar/data/zanatomy_mhr.json` (CC BY-SA 4.0) and `src/splatchar/data/mhr_neutral.json` (Apache-2.0); build scripts in `tools/zanatomy/`.
+
+`zanatomy_body()` returns a whole human: Meta MHR's 127-joint skeleton and neutral body (LOD 4) as the skeleton and target shape, with every Z-Anatomy bone, muscle and organ inside it.
+
+- **Contents.** 451 bone chains (each bone, rib and cartilage as round cones), 710 active muscles and muscle strands (left and right), 199 pieces of passive muscle tissue that move no joint (most face and hand muscles that sit on one bone), and 50 organ pieces: brain, eyes, heart, lungs, liver, stomach, intestines, spleen, bladder and more. About 11,000 field rows in all.
+- **Left out:** the kidney and the inner ear (non-commercial licences), the suprarenal glands and renal pelvis with them, the genitalia, and hair.
+- **How it was made** (`tools/zanatomy/`). Blender's Python module reads Z-Anatomy's `Startup.blend`. Each mesh is retargeted onto MHR: landmarks from joint capsules and bone ends set a frame per body segment, with the head fitted as one rigid piece. A skin-driven correction then pulls anatomy in wherever Z-Anatomy's body is fuller than MHR's. Each muscle becomes one or more strands of round cones from its attachment meshes, with a radius profile from its cross-sections. Wide muscles split into strands, and long finger and toe tendons are routed over each joint they cross. Strands are kept under MHR's skin, and the right side is a mirror of the left.
+- **Shape fit.** Fitting muscles and fat to MHR's neutral surface takes the error from 11.7 mm to 2.4 mm RMS, about 3 minutes on a CPU. The fitter now works only on the field rows near the surface, and folds the deep ones into one fixed row. The full body uses a skin blend of 8 mm rather than 2 cm: with thousands of overlapping parts, a wide blend inflates the whole body by about a centimetre.
+- **Validator.** The rules were built for hand-made characters and are strict for a 700-muscle body. On the full body they now report about 290 errors, down from about 1,050 on the first build. What is left is mostly approximation: strands of neighbouring muscles overlapping (about 75), bellies brushing bone (about 130), and torso and hand strands whose ends sit 3 to 9 cm from the bone surface (30, such as the serratus anterior and the rectus abdominis). Hand and calf strands still poke through the skin in 40 places, mostly by 4 to 15 mm, with a few up to 5 cm. The check takes about two minutes. These are the next things to clean up.
+- **Commands:** `create_anatomy_character --kind full_body` (add `--fit true` to fit muscles and fat to MHR's shape first, and `--check false` to skip the two-minute validator).
+
+| Full body after the shape fit: inside (bones white, muscles red, organs pink), field skin, MHR target; front, side and back |
+| --- |
+| ![Full body](full_body.png) |
+
+The skin is recognisably MHR's body but still lumpy: thin strands show through at the chest and armpits, the head is rough, and the per-row fat fit leaves bumps on the belly and buttocks between the sampled points. Next: a stronger fat smoothness prior, fitting with more target points, and merging thin strands near the skin.
 
 Status, 11 December 2026: distance-field muscles, the anatomy validator, MCP commands and a CPU preview renderer (`preview.py`) are in. Tested on a stand-in chest and left arm until the MHR body lands. The validator gate is met. The bulge gate is met for the muscles, and only partly for the skin, because the skin is still a stand-in (see Gate below).
 
@@ -68,8 +87,8 @@ Every rule measures geometry instead of trusting labels. A muscle's action comes
 ## Data sources and licences
 
 - **Attachments and actions** (`src/splatchar/data/muscle_atlas.json`) are standard anatomical facts written out by us, not copied geometry. Names follow Terminologia Anatomica 2, as listed in Z-Anatomy's `TA2.csv`.
-- **Z-Anatomy** ([models repository](https://github.com/Z-Anatomy/Models-of-human-anatomy)) is CC BY-SA 4.0 and is based on BodyParts3D (CC BY-SA 2.1 Japan). Only two models in it are non-commercial: the inner ear (CC BY-NC-SA 4.0) and the kidney (CC BY-NC 4.0). Neither is a muscle, and we exclude both. CC BY-SA 4.0 material may be adapted into GPLv3 work (Creative Commons lists GPLv3 as a compatible licence), so we can ship Z-Anatomy-derived muscle data. We will keep it in separate data files with its attribution and CC BY-SA 4.0 notice. No Z-Anatomy geometry is in the repository yet.
-- **Next data step**, once the MHR body exists: extract each muscle's origin and insertion landmarks and rest radius profile from the Z-Anatomy meshes, fit them to the MHR skeleton, and store them as a CC BY-SA data file. That needs Blender in a pod, or an FBX reader.
+- **Z-Anatomy** ([models repository](https://github.com/Z-Anatomy/Models-of-human-anatomy)) is CC BY-SA 4.0 and is based on BodyParts3D (CC BY-SA 2.1 Japan). Only two models in it are non-commercial: the inner ear (CC BY-NC-SA 4.0) and the kidney (CC BY-NC 4.0). We exclude both. CC BY-SA 4.0 material may be adapted into GPLv3 work (Creative Commons lists GPLv3 as a compatible licence). The derived data lives in its own file, `src/splatchar/data/zanatomy_mhr.json`, which carries its CC BY-SA 4.0 licence and attribution: "Derived from Z-Anatomy, CC BY-SA 4.0, itself based on BodyParts3D, (c) The Database Center for Life Science, CC BY-SA 2.1 JP. Changes: retargeted to MHR's skeleton and reduced to round-cone chains." Anyone who changes that file must share it under the same licence.
+- **Meta MHR** ([repository](https://github.com/facebookresearch/MHR)) is Apache-2.0. `src/splatchar/data/mhr_neutral.json` holds its neutral body at LOD 4 (points, faces, skin weights) and its skeleton, with the Apache-2.0 notice.
 - **Range of motion** follows AAOS normal values (Greene and Heckman 1994). **Proportions** follow Drillis and Contini (1966). Both are rounded published numbers.
 - SKEL, SMPL and the other research-licence models are not used.
 
@@ -103,4 +122,5 @@ splatchar render-anatomy --path out/AnatomyArm/anatomy_arm_v001/anatomy_arm.usda
 - Paths are polylines through via points. There are no wrap surfaces yet, so muscles cut bone at some extreme poses; the validator warns about each one.
 - Convergent muscles (pectoralis, latissimus) are single tapered tubes, not fans.
 - The skin response is a geometric stand-in for phase 3.
-- The stand-in has no hand, so the wrist is rigid.
+- The stand-in arm has no hand, so its wrist is rigid. The full body has hands and feet.
+- Full body: the CPU mesher needs about 4 minutes at 1 cm voxels, because about 11,000 rows overlap near the skin. The GPU path (Warp) is the fast one.

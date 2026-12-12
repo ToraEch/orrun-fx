@@ -216,11 +216,19 @@ ORGAN = np.array([0.72, 0.42, 0.55])
 
 def _owner_colors(f, pts, tris):
     """Colour each triangle by the field row nearest its centre."""
-    from .muscles import round_cone_sdf
+    from .muscles import round_cone_rows
 
     c = pts[tris].mean(1)
-    d = np.stack([round_cone_sdf(c, f.a[r], f.b[r], f.ra[r], f.rb[r]) for r in range(len(f.ra))])
-    owner = np.array(f.owner)[d.argmin(0)]
+    best = np.full(len(c), np.inf)
+    arg = np.zeros(len(c), np.int64)
+    for r0 in range(0, len(f.ra), 256):  # chunks of rows keep memory small for a full body
+        sl = slice(r0, r0 + 256)
+        d = round_cone_rows(c, f.a[sl], f.b[sl], f.ra[sl], f.rb[sl])
+        j = d.argmin(1)
+        dj = d[np.arange(len(c)), j]
+        better = dj < best
+        best[better], arg[better] = dj[better], j[better] + r0
+    owner = np.array(f.owner)[arg]
     cols = np.empty((len(tris), 3))
     for name in set(owner):
         sel = owner == name

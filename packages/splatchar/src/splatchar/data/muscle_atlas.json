@@ -1,5 +1,5 @@
 {
- "about": "Human muscle atlas for the anatomy validator: attachments and primary actions. Actions are signed degrees of freedom of the joint role the muscle crosses (+flexion flexes, -flexion extends). Only primary actions are listed; the validator requires a muscle's measured moment arm to agree with each one. Attachments and actions are standard anatomical facts (any anatomy text); names follow Terminologia Anatomica 2 as listed by Z-Anatomy (TA2.csv, CC BY-SA 4.0, https://github.com/Z-Anatomy/Models-of-human-anatomy). No Z-Anatomy geometry is included in this file.",
+ "about": "Human muscle atlas for the anatomy validator: attachments and primary actions. Actions are signed degrees of freedom of the joint role the muscle crosses (+flexion flexes, -flexion extends). Only primary actions are listed; the validator requires a muscle's measured moment arm to agree with each one. Attachments and actions are standard anatomical facts (any anatomy text); names follow Terminologia Anatomica 2 as listed by Z-Anatomy (TA2.csv, CC BY-SA 4.0, https://github.com/Z-Anatomy/Models-of-human-anatomy). No Z-Anatomy geometry is included in this file. 'aliases' maps the names of Z-Anatomy muscle parts used by the full body (splatchar.full_body) to the atlas entry whose actions they share.",
  "license": "GPL-3.0-or-later (facts compiled by splatchar contributors)",
  "muscles": {
   "deltoid_anterior": {
@@ -158,5 +158,22 @@
    "insertion": "first metatarsal and medial cuneiform",
    "actions": {"ankle": {"inversion": -1}}
   }
+ },
+ "aliases": {
+  "clavicular_part_of_deltoid": "deltoid_anterior",
+  "acromial_part_of_deltoid": "deltoid_middle",
+  "scapular_spinal_part_of_deltoid": "deltoid_posterior",
+  "sternocostal_head_of_pectoralis_major": "pectoralis_major",
+  "long_head_of_biceps_brachii": "biceps_brachii",
+  "short_head_of_biceps_brachii": "biceps_brachii",
+  "long_head_of_triceps_brachii": "triceps_brachii",
+  "superficial_head_of_pronator_teres": "pronator_teres",
+  "deep_head_of_pronator_teres": "pronator_teres",
+  "iliacus": "iliopsoas",
+  "psoas_major": "iliopsoas",
+  "long_head_of_biceps_femoris": "biceps_femoris",
+  "short_head_of_biceps_femoris": "biceps_femoris",
+  "medial_head_of_gastrocnemius": "gastrocnemius",
+  "lateral_head_of_gastrocnemius": "gastrocnemius"
  }
 }

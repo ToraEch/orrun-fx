@@ -89,6 +89,7 @@ Optional, one `Scope` per joint that moves or that needs bone geometry. Angles a
 | `splatchar:joint:dofRest` | float[] | Anatomical-position angle of the rest pose per dof (A-pose shoulder abduction is 45) |
 | `splatchar:joint:boneRadius` | float | Optional, metres; otherwise estimated from bone length |
 | `splatchar:joint:extraSegments` | float3[] | Optional pairs of points (joint bind frame) for bone that is not a joint-to-child line, such as a scapula blade or sternum |
+| `splatchar:joint:boneChainPoints`, `:boneChainRadii`, `:boneChainCounts` | float3[], float[], int[] | Optional real bone shapes: round-cone chains in the joint's bind frame, metres, with the number of points in each chain. When present they replace the joint-to-child bone (the full Z-Anatomy body uses them for every bone, rib and cartilage) |
 
 ## Organs
 
@@ -100,7 +101,7 @@ Each organ is a chain of round cones (one point = a sphere) fixed in one joint's
 | `splatchar:organ:joint` | token | Joint path the organ rides on |
 | `splatchar:organ:points` | float3[] | Chain points, metres, in the joint's bind frame |
 | `splatchar:organ:radii` | float[] | Radius at each point, metres |
-| `splatchar:organ:kind` | token | `cavity` (the body wall under the ribs), `lung`, `heart`, `liver`, `stomach`, `intestine`, `kidney`, `spleen`, `bladder`, `brain`, `other` |
+| `splatchar:organ:kind` | token | `cavity` (the body wall under the ribs), `lung`, `heart`, `liver`, `stomach`, `intestine`, `kidney`, `spleen`, `bladder`, `brain`, `muscle` (passive muscle tissue that moves no joint, such as face and hand muscles that sit on one bone), `other` |
 | `splatchar:organ:density`, `:softness` | float | kg/m3, and 0 (rigid) to 1 (very soft): hints for the fat and skin simulation |
 | `splatchar:organ:blendRadius` | float | Smooth-union radius with what came before, metres |
 

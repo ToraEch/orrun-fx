@@ -30,13 +30,22 @@ Extra rules for the human body plan (population data):
 from __future__ import annotations
 
 import json
+import re
 from functools import cache
 from importlib import resources
 
 import numpy as np
 
 from .issues import Issue
-from .muscles import MuscleField, path_points, pose_world, resample_path, triangles, vertex_normals
+from .muscles import (
+    MuscleField,
+    path_points,
+    pose_world,
+    resample_path,
+    round_cone_sdf,
+    triangles,
+    vertex_normals,
+)
 from .skeleton import mirror_name
 
 # Normal adult active range of motion, degrees from the anatomical position, (min, max).
@@ -66,6 +75,7 @@ ROLE_GROUPS = {"elbow": {"elbow", "forearm"}, "forearm": {"elbow", "forearm"}}
 
 MOMENT_ARM_MIN = 0.002  # metres; below this a muscle barely turns the joint
 FIBRE_RANGE = (0.45, 1.8)  # belly length / rest belly length a muscle can reach
+INSIDE_TOLERANCE = 0.002  # metres a belly's axis may dip into a bone or another muscle (shapes are approximate)
 ANCHOR_TOLERANCE = 0.03  # metres beyond the bone surface an attachment may sit (tendon, aponeurosis)
 DELTA = np.radians(2.0)
 
@@ -76,7 +86,15 @@ def muscle_atlas() -> dict:
 
 
 def base_name(name: str) -> str:
-    return name[:-2] if name.endswith((".L", ".R")) else name
+    """Atlas key of a muscle: side suffix and strand number dropped (``deltoid__s2.L`` -> ``deltoid``)."""
+    name = name[:-2] if name.endswith((".L", ".R")) else name
+    name = re.sub(r"__s\d+$", "", name)
+    return muscle_aliases().get(name, name)
+
+
+@cache
+def muscle_aliases() -> dict:
+    return json.loads(resources.files("splatchar").joinpath("data/muscle_atlas.json").read_text()).get("aliases", {})
 
 
 # ---------------------------------------------------------------- geometry helpers
@@ -236,10 +254,10 @@ def check_character(ch) -> list[Issue]:
     for m in muscles:
         p = path_points(sk, m, sk.bind)
         for end, joint, point in (("origin", m.origin_joint, p[0]), ("insertion", m.insertion_joint, p[-1])):
-            segs = [(a, b, r) for owner, ji, a, b, r in bones if sk.joints[ji] == joint]
+            segs = [(a, b, r0, r1) for owner, ji, a, b, r0, r1 in bones if sk.joints[ji] == joint]
             if not segs:
                 continue
-            gap = min(float(_segment_distance(point[None], a, b)[0]) - r for a, b, r in segs)
+            gap = min(float(round_cone_sdf(point[None], a, b, r0, r1)[0]) for a, b, r0, r1 in segs)
             if gap > ANCHOR_TOLERANCE:
                 err(
                     "muscle_unanchored",
@@ -254,16 +272,30 @@ def check_character(ch) -> list[Issue]:
     axes = {m.name: resample_path(path_points(sk, m, sk.bind), t_belly) for m in muscles}
     if bone_rows:
         for m in muscles:
-            d = np.stack([_rows(rest, [r], axes[m.name]) for r in bone_rows]).min(0)
-            if (d < 0).any():
+            if (_rows(rest, bone_rows, axes[m.name]) < -INSIDE_TOLERANCE).any():
                 err("muscle_through_bone", m.name, f"{m.name} runs through bone at rest")
-    for m in muscles:
-        for n in muscles:
-            if n.name == m.name:
-                continue
-            rows = [r for r, o in enumerate(owners) if o == n.name]
-            if (_rows(rest, rows, axes[m.name]) < 0).sum() >= 3:
-                err("muscle_overlap", m.name, f"the belly of {m.name} runs inside {n.name}")
+    if muscles:
+        # every belly point against every other muscle's rows at once; strands of one muscle may touch
+        pts = np.concatenate([axes[m.name] for m in muscles])
+        who = np.repeat(np.arange(len(muscles)), len(t_belly))
+        index = {m.name: i for i, m in enumerate(muscles)}
+        mrows = np.array([r for r, o in enumerate(owners) if o in index])
+        row_m = np.array([index[owners[r]] for r in mrows])
+        family = [strand_family(m.name) for m in muscles]
+        inside = _inside_rows(rest, mrows, pts)  # (points, rows) bool
+        for i, m in enumerate(muscles):
+            sel = who == i
+            hits = inside[sel]  # (7, rows)
+            others = {}
+            for rr in np.nonzero(hits.any(0))[0]:
+                j = row_m[rr]
+                if j == i or family[j] == family[i]:
+                    continue
+                others.setdefault(j, np.zeros(sel.sum(), bool))
+                others[j] |= hits[:, rr]
+            for j, mask in others.items():
+                if mask.sum() >= 3:
+                    err("muscle_overlap", m.name, f"the belly of {m.name} runs inside {muscles[j].name}")
     if len(ch.body.points) > 3 and muscles:
         fat = ch.body.fat_thickness
         min_fat = float(np.min(fat)) if fat is not None and len(fat) else 0.0
@@ -324,8 +356,8 @@ def check_character(ch) -> list[Issue]:
                         )
                     if bone_rows:
                         ax = resample_path(path_points(sk, m, pose_world(ch, {j: {d.name: angle}})), t_belly)
-                        bd = np.stack([_rows(f, [r], ax) for r in bone_rows]).min(0)
-                        if (bd < 0).sum() >= 2:
+                        bd = _rows(f, bone_rows, ax)
+                        if (bd < -INSIDE_TOLERANCE).sum() >= 2:
                             wraps.setdefault(m.name, []).append(f"{j} {d.name} {angle:.0f}")
     for name, poses in wraps.items():
         warn(
@@ -349,11 +381,13 @@ def check_character(ch) -> list[Issue]:
             continue
         o = by_name[other]
         mir = np.array([-1.0, 1.0, 1.0])
+        pm, po = path_points(sk, m, sk.bind), path_points(sk, o, sk.bind)
+        # compared in the world: joint frames need not be mirror images of each other
         ok = (
             len(m.radii) == len(o.radii)
             and np.allclose(m.radii, o.radii, rtol=0.1, atol=1e-3)
-            and np.allclose(np.asarray(m.origin_offset) * mir, o.origin_offset, atol=0.01)
-            and np.allclose(np.asarray(m.insertion_offset) * mir, o.insertion_offset, atol=0.01)
+            and len(pm) == len(po)
+            and np.allclose(pm * mir, po, atol=0.01)
         )
         if not ok:
             warn("muscle_asymmetric", m.name, f"{m.name} and {other} differ by more than 10 percent or 1 cm")
@@ -364,11 +398,52 @@ def check_character(ch) -> list[Issue]:
 
 
 def _rows(f, rows, pts) -> np.ndarray:
-    from .muscles import round_cone_sdf
+    """Distance from points to the nearest of the given rows (no smoothing)."""
+    from .muscles import round_cone_rows
 
-    if not rows:
+    pts = np.asarray(pts, np.float64).reshape(-1, 3)
+    if not len(rows):
         return np.full(len(pts), np.inf)
-    return np.min([round_cone_sdf(pts, f.a[r], f.b[r], f.ra[r], f.rb[r]) for r in rows], axis=0)
+    rows = np.asarray(rows)
+    out = np.full(len(pts), np.inf)
+    a, b, ra, rb = f.a[rows], f.b[rows], f.ra[rows], f.rb[rows]
+    lo = np.minimum(a, b) - np.maximum(ra, rb)[:, None]
+    hi = np.maximum(a, b) + np.maximum(ra, rb)[:, None]
+    near = ((pts[:, None, :] >= lo[None] - 0.05) & (pts[:, None, :] <= hi[None] + 0.05)).all(2)
+    cols = np.nonzero(near.any(0))[0]
+    for s in range(0, len(cols), 2048):
+        cc = cols[s : s + 2048]
+        d = round_cone_rows(pts, a[cc], b[cc], ra[cc], rb[cc])
+        out = np.minimum(out, np.where(near[:, cc], d, np.inf).min(1))
+    return out
+
+
+def _inside_rows(f, rows, pts) -> np.ndarray:
+    """(points, rows) bool: which points lie inside which rows."""
+    from .muscles import round_cone_rows
+
+    pts = np.asarray(pts, np.float64).reshape(-1, 3)
+    rows = np.asarray(rows)
+    out = np.zeros((len(pts), len(rows)), bool)
+    if not len(rows):
+        return out
+    a, b, ra, rb = f.a[rows], f.b[rows], f.ra[rows], f.rb[rows]
+    lo = np.minimum(a, b) - np.maximum(ra, rb)[:, None]
+    hi = np.maximum(a, b) + np.maximum(ra, rb)[:, None]
+    for s in range(0, len(pts), 256):
+        q = pts[s : s + 256]
+        box = ((q[:, None, :] >= lo[None]) & (q[:, None, :] <= hi[None])).all(2)
+        cols = np.nonzero(box.any(0))[0]
+        if not len(cols):
+            continue
+        d = round_cone_rows(q, a[cols], b[cols], ra[cols], rb[cols])
+        out[s : s + 256, cols] = (d < -INSIDE_TOLERANCE) & box[:, cols]
+    return out
+
+
+def strand_family(name: str) -> str:
+    """Strands of one muscle share a family (``pectoralis__s2.L`` -> ``pectoralis.L``)."""
+    return re.sub(r"__s\d+", "", name)
 
 
 def _surface_samples(f, name: str, around: int = 8) -> np.ndarray:
@@ -409,10 +484,20 @@ def _human_rules(ch, specs, muscles, crosses, err, warn):
                 )
     # muscle actions against the atlas
     atlas = muscle_atlas()
+    unknown = sorted({strand_family(m.name) for m in muscles if base_name(m.name) not in atlas})
+    if 0 < len(unknown) <= 3:
+        for name in unknown:
+            warn("muscle_unknown", name, f"{name} is not in the human muscle atlas; its actions are unchecked")
+    elif unknown:
+        warn(
+            "muscle_unknown",
+            "/",
+            f"{len(unknown)} muscles are not in the human muscle atlas and their actions are unchecked "
+            f"({', '.join(unknown[:4])}, ...)",
+        )
     for m in muscles:
         entry = atlas.get(base_name(m.name))
         if entry is None:
-            warn("muscle_unknown", m.name, f"{m.name} is not in the human muscle atlas; its actions are unchecked")
             continue
         for role, actions in entry["actions"].items():
             group = ROLE_GROUPS.get(role, {role})
