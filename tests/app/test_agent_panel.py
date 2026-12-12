@@ -69,7 +69,8 @@ def test_agent_edits_land_in_the_open_scene_with_shared_undo(app, window):
     assert w.agent_panel.undo_btn.isEnabled()  # the newest change is the agent's
     texts = [w.log.item(i).text() for i in range(w.log.count())]
     assert any(t.startswith("agent") and "set_param" in t for t in texts)
-    assert "set_param" in w.agent_panel.calls.item(w.agent_panel.calls.count() - 1).text()
+    calls = w.agent_panel.calls  # the row is queued from the link's thread, so it can land just after the reply
+    wait(app, lambda: calls.count() and "set_param" in calls.item(calls.count() - 1).text())
     # the artist undoes it with their own undo, from the panel
     w.agent_panel.undo_btn.click()
     wait(app, lambda: not w.busy and w.engine.get_param("heavy", "density") != 2500.0)
