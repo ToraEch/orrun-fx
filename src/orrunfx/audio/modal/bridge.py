@@ -35,7 +35,7 @@ import argparse
 import json
 import sys
 import time
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -604,10 +604,11 @@ def _liquid_top(x: np.ndarray, lo: np.ndarray, hi: np.ndarray, spacing: float) -
     return float(np.percentile(x[m, 2], 95)) + 0.5 * spacing
 
 
-def liquid_sound(scene: BakedScene, seed: int = 0, device: str = "cpu", splash_speed: float = 0.2):
+def liquid_sound(scene: BakedScene, seed: int = 0, device: str = "cpu", splash_speed: float = 0.2, settings=None):
     """Bubbles of the baked liquid, plus a plop and a splash event for each object plunging in.
 
-    Returns ``(bubbles, splash events)``. Times are seconds from the bake's first frame.
+    Returns ``(bubbles, splash events)``. Times are seconds from the bake's first frame. ``settings``
+    (EntrainmentSettings) defaults to the library's; its rate is per particle at REFERENCE_SPACING.
     """
     from .bubbles import BubbleRecorder, Bubbles, EntrainmentSettings, entry_bubbles
 
@@ -615,7 +616,7 @@ def liquid_sound(scene: BakedScene, seed: int = 0, device: str = "cpu", splash_s
     if q is None or q.counts.max(initial=0) == 0:
         return Bubbles(), []
     sp = q.measured_spacing()
-    cfg = EntrainmentSettings(seed=seed)
+    cfg = replace(settings) if settings is not None else EntrainmentSettings(seed=seed)
     # air is caught at the surface, in a layer about one particle deep: keep bubbles per unit of surface the same
     # whatever the particle size (rate per particle ~ spacing^2). Finer liquids still resolve more folding.
     cfg.rate *= (sp / REFERENCE_SPACING) ** 2

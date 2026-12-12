@@ -180,6 +180,18 @@ neighbour) unless the liquid object sets `orrun:particle_spacing`.
 The OTIO handoff to DaVinci Resolve belongs to the film sound assembly (it reads each `report.json`).
 Still to come: 5. tuning by ear, last.
 
+### Ear tuning (phase 5): the blind listening pack
+
+Some numbers are guesses no paper or recording settles. `python -m orrunfx.audio.modal.listening pack OUT`
+renders each one as the same scene with a low, the current and a high value, saved as `OUT/<guess>/A.wav`,
+`B.wav`, `C.wav` in shuffled order (the answer is in `OUT/key.json`; all clips of one guess share one gain).
+Listen, pick the letter that sounds most real, then
+`python -m orrunfx.audio.modal.listening answer OUT crumple_loudness=B bubble_rate=none ...` prints the
+values to put in the code. The guesses: crumple loudness (`CrumpleSettings.acoustic_fraction`), snap
+energy range and exponent, two-sided radiation of loose sheets, bubble rate and bubble chirp.
+Absolute levels (hull strike, rolling ball, `water_to_air`) need a real sound at a known distance beside
+them and are listed in the pack's README.
+
 ## Tuning against real recordings
 
 `orrunfx.audio.modal.objectfolder` streams the Stanford ObjectFolder Real impact archives (100 real
