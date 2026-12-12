@@ -42,6 +42,26 @@ renderer joins the app.
   since Mitsuba's area lights shine one way), and `orrunrender-bench` reports CIEDE2000 on a 24-patch
   colour chart under daylight and tungsten.
 
+## What R3 adds: subsurface scattering through splat skin
+
+- `add_material(albedo, subsurface=1, subsurface_radius=(r, g, b), subsurface_ior=1.4,
+  subsurface_roughness=1)` and, per Gaussian, `Gaussians.subsurface` / `subsurface_radius`: a random-walk
+  subsurface material written to match Cycles' "Subsurface Scattering" node, Random Walk method (van de
+  Hulst albedo mapping, rough refractive entry, Dwivedi-guided walk with MIS, diffuse exit). On a test
+  sphere it agrees with Cycles within 0.6% per channel. Spectral renders walk each hero wavelength with
+  its own mean free path.
+- **The walk's boundary is whatever `trace` accepts, splats included.** Surfels with subsurface form a
+  closed, outward-facing shell: from outside they are seen only from the front, and a walk stops only
+  where it crosses a surfel from back to front. Without that rule the skin's overlapping discs (it is
+  several discs deep) trapped walks between layers and the shell came out about 40% too dark.
+- **Light choice by distance.** Next-event estimation now picks among up to 64 emissive triangles by
+  power over squared distance at the shading point (Cycles' light tree does this and more). On the
+  backlit ear this cut noise 7.7x; a real light tree stays in R6.
+- B4 `skin` bench scene: a head-sized sphere and a thin ear lit from behind, as meshes (both renderers)
+  or as surfel shells (`kind="surfel"`). The bench scores the splat skin against the converged Cycles
+  mesh render by mean CIEDE2000 over the skin pixels (target 4: <= 2), and does the same for Cycles
+  rendering those surfels as disc meshes.
+
 ## Use
 
     pip install -e "experimental/orrun-render[dev,bench]"     # bench extra: bpy 5.3 needs Python 3.13
@@ -53,6 +73,11 @@ On a GPU, run the benchmark from the Actions tab (`renderer-bench`) or label a p
 `renderer-bench`: it uses the local 4090 when idle, else a RunPod 4090.
 
 ## Findings so far
+
+- **Splat skin scatters like the mesh it stands for.** At 8000 surfels a subsurface surfel sphere matches
+  the mesh sphere within 0.3%, 0.2% and 2.4% (R, G, B) in a white sky (CPU, 1024 spp). Cycles, given the
+  same surfels as disc meshes with its Random Walk subsurface, is off by mean CIEDE2000 8.3 on the B4 skin
+  (ours 3.5, the same as our own mesh at that low sample count; CPU, 48 px, 256 spp).
 
 - **Tungsten light shows what spectral rendering buys.** On the colour chart under a 2856 K blackbody,
   Orrun Render's spectral mode is within mean CIEDE2000 0.24 of Mitsuba 3, while RGB rendering, in both

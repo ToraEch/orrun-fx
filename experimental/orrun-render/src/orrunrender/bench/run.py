@@ -18,6 +18,12 @@ Spectral (R2), against Mitsuba 3's spectral renderer as ground truth (target 7):
   CIEDE2000 over the 24 patches for Orrun Render's spectral mode, its RGB mode and Cycles (both RGB);
 - the Cornell box in spectral mode: FLIP and brightness against Mitsuba.
 
+Subsurface (R3), the B4 skin scene (a head-sized sphere and a thin ear lit from behind):
+- the mesh version goes through the same Cycles comparison as above (Cycles' Random Walk subsurface);
+- the splat version (closed shells of 2D surfels) is scored against the converged Cycles mesh render by
+  mean CIEDE2000 over the skin pixels (target 4: <= 2), for Orrun Render and for Cycles rendering the
+  same surfels as disc meshes.
+
 Writes ``report.json``, ``report.md``, float images (.npy) and side-by-side PNGs to ``--out``.
 """
 
@@ -41,6 +47,7 @@ SPECTRAL_MAX_MEAN_DE = 1.0
 FURNACE_MAX_ERR = 0.005
 AGREE_MAX_FLIP = 0.03
 NOISE_MAX_RATIO = 2.0 / 3.0
+SSS_SPLAT_MAX_DE = 2.0
 
 
 def furnace_case(kind: str, albedo: float, res: int, spp: int, device: str | None) -> dict:
@@ -102,6 +109,52 @@ def compare_case(name: str, res: int, ref_spp: int, seconds: float, device: str 
     return row
 
 
+def skin_mask(res: int, device: str | None) -> np.ndarray:
+    """Pixels fully covered by skin in the B4 scene (edges excluded)."""
+    from ..scene import Material  # noqa: PLC0415
+
+    scene = S.skin(width=res, height=res, kind="mesh", max_bounces=0)
+    scene.materials = [Material((0, 0, 0), (1, 1, 1) if m.subsurface > 0 else (0, 0, 0)) for m in scene.materials]
+    scene.environment = (0.0, 0.0, 0.0)
+    return Renderer(scene, device=device).render(64, seed=5).mean(-1) > 0.999
+
+
+def skin_splat_case(res: int, ref_spp: int, device: str | None, with_cycles: bool, out: Path) -> dict:
+    ref_path = out / "skin_cycles.npy"
+    if not ref_path.exists():
+        raise RuntimeError("run the skin compare case first (it renders the Cycles mesh reference)")
+    ref = np.load(ref_path)
+    mask = skin_mask(res, device)
+    lab = lambda img: M.srgb_to_lab(img[mask], 1.0)  # noqa: E731  (display white = 1.0, Standard view)
+    scene = S.skin(width=res, height=res, kind="surfel")
+    r = Renderer(scene, device=device)
+    r.render(1)
+    r.reset()
+    ours = r.render(ref_spp, seed=1)
+    row = {"scene": "skin_splat", "res": res, "ref_spp": ref_spp, "surfels": len(scene.gaussians),
+           "skin_pixels": int(mask.sum()), "orrun_seconds": r.stats.seconds,
+           "orrun_spp_per_s": ref_spp / r.stats.seconds}
+    de = M.delta_e2000(lab(ours), lab(ref))
+    row["orrun_mean_de"], row["orrun_p95_de"] = float(de.mean()), float(np.percentile(de, 95))
+    mesh_path = out / "skin_orrun.npy"
+    if mesh_path.exists():
+        de_mesh = M.delta_e2000(lab(np.load(mesh_path)), lab(ref))
+        row["orrun_mesh_mean_de"] = float(de_mesh.mean())
+    if with_cycles:
+        from . import cycles  # noqa: PLC0415
+
+        cy = cycles.render(scene, spp=ref_spp, seed=1)
+        de_c = M.delta_e2000(lab(cy.image), lab(ref))
+        row["cycles_mean_de"], row["cycles_p95_de"] = float(de_c.mean()), float(np.percentile(de_c, 95))
+        row["cycles_seconds"] = cy.seconds
+        np.save(out / "skin_splat_cycles.npy", cy.image)
+        M.write_png(out / "skin_splat_orrun_vs_cycles_vs_mesh.png",
+                    M.to_srgb8(np.concatenate([ours, cy.image, ref], axis=1)))
+    row["pass"] = row["orrun_mean_de"] <= SSS_SPLAT_MAX_DE
+    np.save(out / "skin_splat_orrun.npy", ours)
+    return row
+
+
 def chart_delta_e(img: np.ndarray, ref: np.ndarray, scene) -> np.ndarray:
     """CIEDE2000 per patch; both images take their white level from the reference's white patch."""
     centres = S.chart_patch_centres(scene)
@@ -151,6 +204,16 @@ def report_md(report: dict) -> str:
         nr = f"{r['noise_ratio']:.2f}" if "noise_ratio" in r else "not run"
         lines.append(f"| {r['scene']} | {flip} | {100 * r['brightness_diff']:.2f}% | {r['orrun_spp_per_s']:.1f} | "
                      f"{r['cycles_spp_per_s']:.1f} | {nr} |")
+    if report.get("subsurface"):
+        lines += ["", "Subsurface through splats (B4 skin; CIEDE2000 over skin pixels against the converged Cycles mesh "
+                  "render, mean / 95th percentile; target mean <= 2):", "",
+                  "| Renderer | Splat skin | Mesh skin (noise floor) |", "| --- | --- | --- |"]
+        for r in report["subsurface"]:
+            mesh = f"{r['orrun_mesh_mean_de']:.2f}" if "orrun_mesh_mean_de" in r else "n/a"
+            lines.append(f"| Orrun Render | {r['orrun_mean_de']:.2f} / {r['orrun_p95_de']:.2f} "
+                         f"{'pass' if r['pass'] else 'FAIL'} | {mesh} |")
+            if "cycles_mean_de" in r:
+                lines.append(f"| Cycles (surfels as disc meshes) | {r['cycles_mean_de']:.2f} / {r['cycles_p95_de']:.2f} | 0 (reference) |")
     if report.get("spectral"):
         lines += ["", "Spectral, against Mitsuba 3 (CIEDE2000 over the 24 chart patches, mean / worst; target mean <= 1):", "",
                   "| Scene | Orrun spectral | Orrun RGB | Cycles (RGB) |", "| --- | --- | --- | --- |"]
@@ -170,7 +233,7 @@ def report_md(report: dict) -> str:
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="orrunrender-bench", description=__doc__.split("\n")[0])
-    ap.add_argument("--scenes", nargs="*", default=["cornell", "hybrid"], choices=["cornell", "hybrid"])
+    ap.add_argument("--scenes", nargs="*", default=["cornell", "hybrid", "skin"], choices=["cornell", "hybrid", "skin"])
     ap.add_argument("--res", type=int, default=256)
     ap.add_argument("--ref-spp", type=int, default=16384)
     ap.add_argument("--seconds", type=float, default=1.0, help="equal-time budget per renderer (0 skips it)")
@@ -186,7 +249,7 @@ def main(argv: list[str] | None = None) -> int:
     out.mkdir(parents=True, exist_ok=True)
     report = {"machine": f"{platform.node()} {platform.platform()} py{sys.version.split()[0]}",
               "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "compare": [], "furnace": [],
-              "spectral": []}
+              "spectral": [], "subsurface": []}
     for kind, alb in (("mesh", 0.8), ("mesh", 1.0), ("gaussian", 0.8), ("gaussian", 1.0), ("surfel", 1.0)):
         report["furnace"].append(furnace_case(kind, alb, 64, a.furnace_spp, a.device))
         print(report["furnace"][-1], flush=True)
@@ -194,6 +257,9 @@ def main(argv: list[str] | None = None) -> int:
         for name in a.scenes:
             report["compare"].append(compare_case(name, a.res, a.ref_spp, a.seconds, a.device, a.cycles_device, out))
             print(report["compare"][-1], flush=True)
+        if "skin" in a.scenes:
+            report["subsurface"].append(skin_splat_case(a.res, a.ref_spp, a.device, True, out))
+            print(report["subsurface"][-1], flush=True)
     if not a.no_spectral:
         report["spectral"] = spectral_cases(a.res // 2, a.spectral_spp, a.device, not a.no_cycles, out)
         for r in report["spectral"]:

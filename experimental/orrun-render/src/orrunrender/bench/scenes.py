@@ -7,6 +7,10 @@ Each function returns a Scene that both Orrun Render and Cycles render. R1 adds:
 - ``hybrid``   B7-lite: splat surfels in a mesh room, lit by a mesh light; the surfels and meshes
   shadow and hide each other (target 6). Cycles renders the surfels as disc meshes whose shader mixes a
   Transparent BSDF by the same Gaussian alpha, so both renderers should agree.
+R2 adds ``chart`` (B2, spectral colour). R3 adds:
+- ``skin``     B4: subsurface "skin" on a head-sized sphere and a thin ear-like ellipsoid lit from behind,
+  so light shows through the thin part. ``kind="mesh"`` is the polygon reference (both renderers);
+  ``kind="surfel"`` is the same shapes as closed shells of 2D surfels (ours; Cycles gets disc meshes).
 """
 
 from __future__ import annotations
@@ -60,6 +64,25 @@ def sphere_surfels(center, radius: float, count: int, albedo, opacity: float = 1
 
 
 CUTOFF_FOR_SPACING = 3.0
+
+
+def ellipsoid_surfels(center, radii, count: int, albedo, opacity: float = 1.0, coverage: float = 2.2) -> Gaussians:
+    """Flat surfels tangent to an axis-aligned ellipsoid, normals outward. Each disc is sized from the
+    area its Fibonacci point covers, so thin and wide parts are closed alike."""
+    a = np.asarray(radii, dtype=np.float64)
+    i = np.arange(count) + 0.5
+    phi = np.arccos(1 - 2 * i / count)
+    theta = math.pi * (1 + 5**0.5) * i
+    u = np.stack([np.cos(theta) * np.sin(phi), np.sin(theta) * np.sin(phi), np.cos(phi)], axis=1)
+    pos = np.asarray(center) + u * a
+    g = u / a  # gradient of the implicit function: the outward normal
+    gn = np.linalg.norm(g, axis=1)
+    normals = g / gn[:, None]
+    area = (4 * math.pi / count) * np.prod(a) * gn  # unit-sphere patch mapped onto the ellipsoid
+    sigma = coverage * np.sqrt(area) / CUTOFF_FOR_SPACING
+    rots = np.array([_quat_z_to(v) for v in normals])
+    scales = np.column_stack([sigma, sigma, np.zeros(count)])
+    return Gaussians(pos, scales, rots, np.full(count, opacity), np.tile(np.asarray(albedo, dtype=float), (count, 1)))
 
 
 def _quat_z_to(v) -> np.ndarray:
@@ -176,4 +199,42 @@ def chart_patch_centres(scene: Scene) -> list[tuple[int, int]]:
     return out
 
 
-SCENES = {"cornell": cornell, "furnace": furnace, "hybrid": hybrid, "chart": chart}
+# B4 skin parameters: a skin-like colour and mean free paths in proportion to a 0.5 m "head" (real skin
+# has about (1.0, 0.4, 0.2) mm mean free paths against a ~0.1 m head; the bench is 5x more translucent so
+# the thin part glows and differences show)
+SKIN_ALBEDO = (0.8, 0.5, 0.38)
+SKIN_RADIUS = (0.12, 0.05, 0.025)
+HEAD = ((-0.3, 0.0, 0.55), 0.45)
+EAR = ((0.45, 0.1, 0.6), (0.3, 0.05, 0.34))
+
+
+def skin(width: int = 128, height: int = 128, kind: str = "mesh", max_bounces: int = 8,
+         surfels: int = 24000) -> Scene:
+    s = Scene(camera=Camera(position=(0.15, -2.6, 0.75), target=(0.1, 0.0, 0.55), fov_deg=42,
+                            width=width, height=height), environment=(0.04, 0.045, 0.05), max_bounces=max_bounces)
+    floor = s.add_material((0.45, 0.45, 0.45))
+    key = s.add_material((0.0, 0.0, 0.0), emission=(6.0, 5.6, 5.2))
+    s.add_mesh("floor", *quad((-2, -2, 0), (4, 0, 0), (0, 4, 0)), floor)
+    # a back light hidden behind the ear (it shows through the thin part) and a soft key from front left
+    s.add_mesh("back", *quad((0.33, 0.55, 0.45), (0.24, 0, 0), (0, 0, 0.3)), key)
+    fill = s.add_material((0.0, 0.0, 0.0), emission=(3.0, 3.0, 3.2))
+    s.add_mesh("key", *quad((-1.4, -1.6, 0.5), (0.9, 0, 0), (0, 0, 0.9)), fill)
+    if kind == "mesh":
+        m = s.add_material(SKIN_ALBEDO, subsurface=1.0, subsurface_radius=SKIN_RADIUS)
+        s.add_mesh("head", *uv_sphere(HEAD[0], HEAD[1], 64, 128), m)
+        v, t = uv_sphere((0, 0, 0), 1.0, 64, 128)
+        s.add_mesh("ear", v * np.asarray(EAR[1]) + np.asarray(EAR[0]), t, m)
+    elif kind == "surfel":
+        n_head = int(surfels * 0.6)
+        head = ellipsoid_surfels(HEAD[0], (HEAD[1],) * 3, n_head, SKIN_ALBEDO)
+        ear = ellipsoid_surfels(EAR[0], EAR[1], surfels - n_head, SKIN_ALBEDO)
+        g = Gaussians.concat([head, ear])
+        g.subsurface[:] = 1.0
+        g.subsurface_radius[:] = SKIN_RADIUS
+        s.add_gaussians(g)
+    else:
+        raise ValueError(f"unknown skin kind {kind!r}")
+    return s
+
+
+SCENES = {"cornell": cornell, "furnace": furnace, "hybrid": hybrid, "chart": chart, "skin": skin}
