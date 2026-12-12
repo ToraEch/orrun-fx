@@ -28,7 +28,7 @@ To keep pull requests to about 10 minutes:
 
 | | Pull request | Merge to main and nightly |
 | --- | --- | --- |
-| Linux tests (Python 3.12, 3.13) | full | full |
+| Linux tests | full, Python 3.13 | full, Python 3.12 and 3.13 |
 | Windows tests | Python 3.13, `-m "not slow"` | full, Python 3.12 and 3.13 |
 | Installer build, install, self-test | only if `packaging/`, `pyproject.toml`, `src/orrunfx/app/`, `src/orrunfx/components/` or the workflow changed | always |
 

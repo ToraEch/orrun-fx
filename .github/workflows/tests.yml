@@ -79,7 +79,9 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest]
-        python: ["3.12", "3.13"]
+        # PRs: Python 3.13 only, to free GitHub runner slots (Tora 2026-12-12); main and nightly run 3.12 too.
+        # main's required checks list only "ubuntu-latest / Python 3.13" for Linux.
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.13"]' || '["3.12", "3.13"]') }}
     env:
       QT_QPA_PLATFORM: offscreen
       ORRUNFX_QUARANTINE: ${{ needs.where.outputs.quarantine }}
