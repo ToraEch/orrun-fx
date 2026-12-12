@@ -118,3 +118,7 @@ are still fine as downloads: the user fetches them from the maker's server throu
   installed app (`orrunfx.exe --install-components zozo`) and checks the frozen app can load it.
 - `components.yml` runs `orrunfx-components check-links` every Monday and whenever `components.toml`
   changes: every file must still be on its server with the same size and sha256.
+- `components-clean-install.yml` (Mondays, by hand, and when it changes) is a clean-machine run on
+  Windows and Linux: it downloads Blender (checked against blender.org's sha256 list) and a pinned ComfyUI
+  node into an empty folder, checks `ORRUNFX_BLENDER` points at it and Blender starts, that the update
+  check finds nothing, and that uninstalling leaves nothing behind.
