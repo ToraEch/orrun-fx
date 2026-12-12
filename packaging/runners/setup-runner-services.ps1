@@ -106,34 +106,63 @@ if ($needNew) {
 }
 
 # 4. Register each runner as a service.
-foreach ($r in $runners) {
-    $svc = ServiceName $r
-    Say "$($r.Name) -> service $svc"
-    if (Get-Service $svc -ErrorAction SilentlyContinue) { Write-Host "Already a service."; continue }
-
-    if (-not (Test-Path (Join-Path $r.Dir "config.cmd"))) {
-        $rel = (Invoke-RestMethod "https://api.github.com/repos/actions/runner/releases/latest").tag_name
-        $ver = $rel.TrimStart("v")
-        $zip = Join-Path $env:TEMP "actions-runner-win-x64-$ver.zip"
-        Write-Host "Downloading runner $ver"
-        Invoke-WebRequest "https://github.com/actions/runner/releases/download/v$ver/actions-runner-win-x64-$ver.zip" -OutFile $zip
-        New-Item -ItemType Directory -Force $r.Dir | Out-Null
-        Expand-Archive $zip -DestinationPath $r.Dir -Force
-        Remove-Item $zip
+# Runner v2.339.0 shipped a stub ServiceController, so "config.cmd --runasservice" crashes on it
+# (github.com/actions/runner/issues/4929). Install the service with v2.338.2; the runner may update
+# itself afterwards, which doesn't touch the already-installed service.
+$RunnerVersion = "2.338.2"
+$RunnerSha256 = "a1f17aa987fc8158bc7521d284912267a0d01b7c2c4684b33c86783b5e8221cc"
+$zip = $null
+function RunnerZip {
+    if ($script:zip) { return $script:zip }
+    $z = Join-Path $env:TEMP "actions-runner-win-x64-$RunnerVersion.zip"
+    if (-not (Test-Path $z) -or (Get-FileHash $z -Algorithm SHA256).Hash -ne $RunnerSha256) {
+        Write-Host "Downloading runner $RunnerVersion"
+        Invoke-WebRequest "https://github.com/actions/runner/releases/download/v$RunnerVersion/actions-runner-win-x64-$RunnerVersion.zip" -OutFile $z
     }
+    if ((Get-FileHash $z -Algorithm SHA256).Hash -ne $RunnerSha256) { Remove-Item $z; throw "Runner download failed its SHA-256 check." }
+    $script:zip = $z
+    return $z
+}
+function UseRunnerVersion($dir) {
+    # Swap in the pinned binaries; keeps the registration (.runner, .credentials) and _work.
+    New-Item -ItemType Directory -Force $dir | Out-Null
+    foreach ($sub in "bin", "externals") {
+        if (Test-Path (Join-Path $dir $sub)) { Remove-Item -Recurse -Force (Join-Path $dir $sub) }
+    }
+    Expand-Archive (RunnerZip) -DestinationPath $dir -Force
+}
+function RestartOldRunner {
+    # Whatever failed, put the GPU runner back the way it was (logon task) so CI isn't stuck.
+    if (-not (Get-Service (ServiceName $runners[0]) -ErrorAction SilentlyContinue) -and
+        (Test-Path "C:\actions-runner\.runner")) {
+        Start-ScheduledTask -TaskName $oldTask -ErrorAction SilentlyContinue
+        Write-Host "Restarted the old GPU runner ($oldTask)." -ForegroundColor Yellow
+    }
+}
 
-    Push-Location $r.Dir
-    try {
-        if (Test-Path ".runner") {
-            Write-Host "Removing the old (non-service) registration"
-            & .\config.cmd remove --token (Token "remove-token")
-            if ($LASTEXITCODE) { throw "config.cmd remove failed ($LASTEXITCODE)" }
-        }
-        & .\config.cmd --unattended --url "https://github.com/$Repo" --token (Token "registration-token") `
-            --name $r.Name --labels $r.Labels --work _work --replace `
-            --runasservice @logon
-        if ($LASTEXITCODE) { throw "config.cmd failed for $($r.Name) ($LASTEXITCODE)" }
-    } finally { Pop-Location }
+try {
+    foreach ($r in $runners) {
+        $svc = ServiceName $r
+        Say "$($r.Name) -> service $svc"
+        if (Get-Service $svc -ErrorAction SilentlyContinue) { Write-Host "Already a service."; continue }
+
+        UseRunnerVersion $r.Dir
+        Push-Location $r.Dir
+        try {
+            if (Test-Path ".runner") {
+                Write-Host "Removing the old (non-service) registration"
+                & .\config.cmd remove --token (Token "remove-token")
+                if ($LASTEXITCODE) { throw "config.cmd remove failed ($LASTEXITCODE)" }
+            }
+            & .\config.cmd --unattended --url "https://github.com/$Repo" --token (Token "registration-token") `
+                --name $r.Name --labels $r.Labels --work _work --replace `
+                --runasservice @logon
+            if ($LASTEXITCODE) { throw "config.cmd failed for $($r.Name) ($LASTEXITCODE). See the newest file in $($r.Dir)\_diag" }
+        } finally { Pop-Location }
+    }
+} catch {
+    RestartOldRunner
+    throw
 }
 $password = $null; $logon = $null
 

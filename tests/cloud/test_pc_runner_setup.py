@@ -87,3 +87,17 @@ def test_safe_to_run_again():
     code = "\n".join(l for l in text.splitlines() if not l.lstrip().startswith("#"))
     assert "schtasks" not in code
     assert "Unregister-ScheduledTask -TaskName $oldTask -Confirm:$false -ErrorAction SilentlyContinue" in code
+
+
+def test_pins_a_runner_that_can_install_services():
+    # v2.339.0's stub ServiceController crashes "config.cmd --runasservice" (actions/runner#4929).
+    text = _text()
+    assert '$RunnerVersion = "2.338.2"' in text
+    assert "a1f17aa987fc8158bc7521d284912267a0d01b7c2c4684b33c86783b5e8221cc" in text
+    assert "releases/latest" not in text
+    assert "Get-FileHash" in text
+
+
+def test_failure_puts_the_gpu_runner_back():
+    text = _text()
+    assert "RestartOldRunner" in text.split("} catch {", 1)[1].split("throw", 1)[0]
