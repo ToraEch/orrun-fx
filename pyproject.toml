@@ -49,7 +49,7 @@ packages = ["src/orrunfx"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
-norecursedirs = ["mutants", ".*", "build", "dist", "*.egg-info", "node_modules"]
+norecursedirs = ["mutants", ".*", "build", "dist", "*.egg-info", "node_modules", "experimental"]  # experimental/: own tests and workflows
 markers = [
   "slow: runs a simulation for several seconds (deselect with -m 'not slow')",
   "nightly: heavy test (soak, huge scene, long fuzz, AI agent); runs with --nightly",
