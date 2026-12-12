@@ -34,6 +34,7 @@ from typing import Any
 
 from ..scene.scene import FluidBlock, RigidBox, Scene, Tank
 from . import params as P
+from .geometry import GeometryError
 from .params import ParamSpec
 
 COUPLING_MODES = ("one_way", "lagged", "strong")
@@ -99,7 +100,7 @@ RELATION_TYPES = {"coupling"}  # wires of these types tie nodes together instead
 class NodeType:
     name: str
     label: str
-    category: str  # "source" | "modify" | "solver" | "output"
+    category: str  # "source" | "modify" | "geometry" | "attribute" | "solver" | "output"
     cls: str  # header colour class in the node editor
     inputs: tuple[Socket, ...]
     outputs: tuple[Socket, ...]
@@ -487,7 +488,8 @@ class Graph:
         return False
 
     def _free_spot(self, t: NodeType) -> list[float]:
-        x = {"source": 0.0, "modify": 130.0, "solver": 260.0, "output": 520.0}[t.category]
+        x = {"source": 0.0, "geometry": 0.0, "attribute": 130.0, "modify": 130.0, "solver": 260.0,
+             "output": 520.0}.get(t.category, 130.0)
         ys = [n["pos"][1] for n in self.nodes.values() if abs(n["pos"][0] - x) < 100.0]
         return [x, max(ys) + (110.0 if t.category == "solver" else 62.0) if ys else 0.0]
 
@@ -543,57 +545,27 @@ class Graph:
         """Cook the Output node and assemble the scene. ``cache`` (key -> outputs) is reused and pruned."""
         cache = cache if cache is not None else {}
         res = Cooked()
-        links = self._data_links()
-        keys: dict[str, str] = {}
-        values: dict[str, dict] = {}
-        by_input: dict[tuple[str, str], list[dict]] = {}
-        for e in links:  # index once: looking wires up per node was quadratic in big graphs
-            by_input.setdefault((e["to"], e["in"]), []).append(e)
-
-        def incoming(node_id: str, socket: str) -> list[dict]:
-            return by_input.get((node_id, socket), [])
-
-        def key(node_id: str) -> str:
-            if node_id not in keys:
-                n = self.nodes[node_id]
-                ups = [[s.name, [[key(e["from"]), e["out"]] for e in incoming(node_id, s.name)]]
-                       for s in self.type_of(node_id).inputs]
-                blob = json.dumps([n["type"], node_id, n["params"], ups], sort_keys=True)
-                keys[node_id] = hashlib.sha1(blob.encode()).hexdigest()
-            return keys[node_id]
-
-        def value(node_id: str) -> dict:
-            if node_id in values:
-                return values[node_id]
-            t, k = self.type_of(node_id), key(node_id)
-            if k in cache:
-                res.reused.append(node_id)
-                out = cache[k]
-                for s in t.inputs:  # keep upstream keys alive in the pruned cache
-                    for e in incoming(node_id, s.name):
-                        key(e["from"])
-            else:
-                inputs: dict[str, Any] = {}
-                for s in t.inputs:
-                    if s.type in RELATION_TYPES:
-                        continue
-                    got = [value(e["from"])[e["out"]] for e in incoming(node_id, s.name)]
-                    inputs[s.name] = got if s.multi else (got[0] if got else None)
-                p = {n: (tuple(v) if isinstance(v, list) else v) for n, v in self.nodes[node_id]["params"].items()}
-                out = t.cook(Ctx(node_id), inputs, p)
-                res.cooked.append(node_id)
-            values[node_id] = out
-            return out
-
+        run = _Run(self, cache, res)
         outputs = self.of_type("output")
         if outputs:
-            self._assemble(value(outputs[0])["solvers"], res)
+            self._assemble(run.value(outputs[0])["solvers"], res)
         for k in list(cache):  # keep only what this cook used; everything else is stale
-            if k not in keys.values():
+            if k not in run.keys.values():
                 del cache[k]
-        for node_id, v in values.items():
-            cache[keys[node_id]] = v
+        for node_id, v in run.values.items():
+            cache[run.keys[node_id]] = v
         return res
+
+    def evaluate(self, node_id: str, cache: dict | None = None) -> dict:
+        """Cook one node (and what feeds it) whether or not it reaches the Output: ``{output name: value}``.
+        For inspecting any node (the spreadsheet, the viewport's display flag). ``cache`` is added to, not pruned."""
+        self._node(node_id)
+        cache = cache if cache is not None else {}
+        run = _Run(self, cache, Cooked())
+        out = run.value(node_id)
+        for k, v in run.values.items():
+            cache[run.keys[k]] = v
+        return out
 
     def _assemble(self, solvers: list[dict], res: Cooked) -> None:
         by_kind: dict[str, dict] = {}
@@ -642,7 +614,7 @@ class Graph:
             t = NODE_TYPES[n["type"]]
             d = {"id": k, "type": t.name, "kind": "collider" if t.name == "tank" else
                  {"source": "object"}.get(t.category, t.category),
-                 "title": k if t.category in ("source", "modify") else t.label, "class": t.cls,
+                 "title": k if t.category in ("source", "modify", "geometry", "attribute") else t.label, "class": t.cls,
                  "inputs": [s.name for s in t.inputs], "outputs": [s.name for s in t.outputs],
                  "socket_types": {s.name: s.type for s in (*t.inputs, *t.outputs)},
                  "multi": [s.name for s in t.inputs if s.multi],
@@ -654,6 +626,57 @@ class Graph:
             nodes.append(d)
         edges = [{**e, "fixed": False} for e in self.links]
         return {"nodes": nodes, "edges": edges}
+
+
+class _Run:
+    """One cook pass: content keys and values per node, answered from ``cache`` where possible."""
+
+    def __init__(self, graph: Graph, cache: dict, res: Cooked):
+        self.g, self.cache, self.res = graph, cache, res
+        self.keys: dict[str, str] = {}
+        self.values: dict[str, dict] = {}
+        self.by_input: dict[tuple[str, str], list[dict]] = {}
+        for e in graph._data_links():  # index once: looking wires up per node was quadratic in big graphs
+            self.by_input.setdefault((e["to"], e["in"]), []).append(e)
+
+    def incoming(self, node_id: str, socket: str) -> list[dict]:
+        return self.by_input.get((node_id, socket), [])
+
+    def key(self, node_id: str) -> str:
+        keys = self.keys
+        if node_id not in keys:
+            n = self.g.nodes[node_id]
+            ups = [[s.name, [[self.key(e["from"]), e["out"]] for e in self.incoming(node_id, s.name)]]
+                   for s in self.g.type_of(node_id).inputs]
+            blob = json.dumps([n["type"], node_id, n["params"], ups], sort_keys=True)
+            keys[node_id] = hashlib.sha1(blob.encode()).hexdigest()
+        return keys[node_id]
+
+    def value(self, node_id: str) -> dict:
+        if node_id in self.values:
+            return self.values[node_id]
+        t, k = self.g.type_of(node_id), self.key(node_id)
+        if k in self.cache:
+            self.res.reused.append(node_id)
+            out = self.cache[k]
+            for s in t.inputs:  # keep upstream keys alive in the pruned cache
+                for e in self.incoming(node_id, s.name):
+                    self.key(e["from"])
+        else:
+            inputs: dict[str, Any] = {}
+            for s in t.inputs:
+                if s.type in RELATION_TYPES:
+                    continue
+                got = [self.value(e["from"])[e["out"]] for e in self.incoming(node_id, s.name)]
+                inputs[s.name] = got if s.multi else (got[0] if got else None)
+            p = {n: (tuple(v) if isinstance(v, list) else v) for n, v in self.g.nodes[node_id]["params"].items()}
+            try:
+                out = t.cook(Ctx(node_id), inputs, p)
+            except GeometryError as e:  # an attribute or group a node needs is missing, etc.
+                raise GraphError(f"node {node_id!r}: {e}") from None
+            self.res.cooked.append(node_id)
+        self.values[node_id] = out
+        return out
 
 
 def _same(a: dict, b: dict) -> bool:
@@ -729,12 +752,17 @@ def auto_layout(g: Graph) -> None:
         cols.setdefault(d(k), []).append(k)
     y_of: dict[str, float] = {}
     for c in sorted(cols):
-        last = None
+        last, last_solver = None, False
         for k in cols[c]:
-            gap = 110.0 if g.type_of(k).category == "solver" else 62.0
+            # the gap below a node fits the taller of the two (solvers have more sockets)
+            gap = 110.0 if g.type_of(k).category == "solver" or last_solver else 62.0
+            last_solver = g.type_of(k).category == "solver"
             ups = [y_of[e["from"]] for e in into.get(k, ()) if g.type_of(e["from"]).name != "tank"]
             y = sum(ups) / len(ups) if ups else (0.0 if last is None else last + gap)
             if last is not None and y - last < gap:
                 y = last + gap
             y_of[k] = last = y
             g.nodes[k]["pos"] = [c * 260.0, y]
+
+
+from . import geo_nodes  # noqa: E402,F401  (registers the geometry node types)
