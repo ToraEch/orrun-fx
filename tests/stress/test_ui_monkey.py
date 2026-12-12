@@ -300,6 +300,47 @@ def a_geometry_chain(r, w):
     w.add_node(t, [r.uniform(-100, 300), r.uniform(-100, 300)])
 
 
+def a_animate(r, w):
+    """Key, unkey, add expressions (good and bad), drag keys in Curves, and scrub, as an animator would."""
+    nodes = [k for k, n in w.engine.scene.graph["nodes"].items()
+             if any(not (s.choices or s.text or s.toggle) for s in G.NODE_TYPES[n["type"]].params.values())]
+    if not nodes:
+        return
+    k = r.choice(nodes)
+    node = w.engine.scene.graph["nodes"].get(k)
+    if node is None:
+        return
+    t = G.NODE_TYPES[node["type"]]
+    key, spec = r.choice([(n, s) for n, s in t.params.items() if not (s.choices or s.text or s.toggle)])
+    chan = f"{key}.{r.choice('xyz')}" if spec.vector else key
+    op = r.choice(["toggle", "toggle", "edit", "expr", "bad_expr", "clear", "curves", "scrub", "menu"])
+    if op == "toggle":
+        w.toggle_key(k, chan)
+    elif op == "edit":
+        w.go_to(r.randint(0, 48))
+        w._anim_edit("set_keyframe", k, chan, frame=float(w.slider.value()), value=r.uniform(spec.soft_min, spec.soft_max))
+    elif op == "expr":
+        w.edit_expression(k, chan, r.choice(["value", "value + sin(F) * 0.01", "value * 1.0", "F * 0", "value"]))
+    elif op == "bad_expr":
+        w.edit_expression(k, chan, r.choice(["nope", "1/0", "ch(\"missing.x\")", "value +", "__import__('os')"]))
+    elif op == "clear":
+        w._anim_edit("clear_animation", k, chan)
+    elif op == "curves":
+        w._on_graph_node(k)
+        ed = w.curves
+        for c, data in list(ed.channels.items()):
+            if data.get("keys"):
+                keys = [list(x) for x in data["keys"]]
+                i = r.randrange(len(keys))
+                keys[i][1] = r.uniform(spec.soft_min, spec.soft_max)
+                ed.keysEdited.emit(k, c, keys)
+                break
+    elif op == "scrub":
+        w.go_to(r.randint(0, 48))
+    else:
+        w.anim_menu(k, chan)
+
+
 def a_timeline(r, w):
     op = r.choice(["scrub", "step", "prev", "start", "end", "play", "range", "marker", "cook"])
     if op == "scrub":
@@ -458,7 +499,7 @@ ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
     (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
-    (a_spreadsheet, 4), (a_geometry_chain, 3),
+    (a_spreadsheet, 4), (a_geometry_chain, 3), (a_animate, 5),
 ]  # fmt: skip
 
 

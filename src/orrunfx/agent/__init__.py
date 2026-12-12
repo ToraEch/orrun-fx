@@ -28,6 +28,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "nodes": ("describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node", "get_node",
               "set_node_param", "connect", "disconnect", "set_node_layout"),
     "geometry": ("describe_geometry", "get_geometry"),
+    "animation": ("set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation",
+                  "get_animation", "evaluate_param", "sample_channel"),
     "cloth": ("plan_outfit", "dress", "import_character", "attach", "detach", "list_materials"),
     "run": ("build", "step", "reset", "get_scene_stats"),
     "cache": ("start_recording", "export_cache"),

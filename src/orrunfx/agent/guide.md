@@ -115,6 +115,24 @@ wired to the Output yet, and on object nodes (one point per object). Copy to Poi
 `density`, `v`, `name` and `sound_material` from the points. Group fields take a name, numbers like `0-9 20 40-60:2`,
 or `!name` for everything else.
 
+### Animate a parameter: keyframes and expressions
+
+Any number parameter can change over time. A vector is keyed one component at a time.
+
+```
+set_keyframe(node="crate", param="position", component="z", frame=0, value=1.0)
+set_keyframe(node="crate", param="position", component="z", frame=24, value=0.2, interpolation="ease")
+set_expression(node="crate", param="density", expression="800 + 200 * sin(F / 8)")
+set_expression(node="crate", param="velocity", component="x", expression='ch("crate.position.z") * 0.1')
+get_animation(node="crate")          # keys and expressions per channel
+evaluate_param(node="crate", param="density", frame=12)
+```
+
+Expressions know F (frame), T (seconds), FPS, value (the keyed value), pi, e, maths and shaping functions
+(clamp, lerp, fit, smoothstep, noise, rand) and ch("node.param[.x]"). Nothing else runs, so ask for a function
+that is missing instead of trying to import one. Simulations start from the values at frame 0; geometry nodes
+(and get_geometry with frame=) follow the frame.
+
 ### Change how two solvers interact
 
 ```

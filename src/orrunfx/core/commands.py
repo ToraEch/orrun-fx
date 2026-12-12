@@ -273,7 +273,7 @@ class Engine(SoundCommands, AudioCommands):
         try:
             g = G.Graph(scene.graph)
             g.validate()
-            cooked = g.cook(self._cook_cache)
+            cooked = g.cook(self._cook_cache, fps=scene.settings.fps)
         except (G.GraphError, KeyError, TypeError, AttributeError, ValueError) as e:
             raise CommandError(f"the scene's node graph does not cook: {e}") from None
         cooked.apply(scene)
@@ -293,7 +293,7 @@ class Engine(SoundCommands, AudioCommands):
         g = G.Graph(before["graph"])  # to_dict made a fresh copy: the live scene stays untouched
         try:
             result = change(g)
-            cooked = g.cook(self._cook_cache)
+            cooked = g.cook(self._cook_cache, fps=self.scene.settings.fps)
             if verify is not None:
                 verify(cooked)
         except G.GraphError as e:
@@ -866,8 +866,129 @@ class Engine(SoundCommands, AudioCommands):
         self._edit(f"unwire {source} → {target}", lambda g: g.disconnect(source, output, target, input))
         return {"disconnected": [source, output, target, input]}
 
+    # -- keyframes and expressions ---------------------------------------------------------------------
+    @staticmethod
+    def _chan(param: str, component: str | None) -> str:
+        from .animation import AnimationError, channel_name
+
+        try:
+            return channel_name(param, component)
+        except AnimationError as e:
+            raise CommandError(str(e)) from None
+
+    @_guarded(mutates=True)
+    def set_keyframe(self, node: str, param: str, frame: float, value: float | None = None,
+                     interpolation: str = "smooth", component: str | None = None) -> dict:
+        """Key a node parameter at a frame. A vector parameter is keyed one component at a time (component
+        x, y or z). value defaults to the parameter's current value at that frame. interpolation is how the
+        curve leaves this key: constant, linear, smooth (no overshoot) or ease. Returns the node's animation."""
+        chan = self._chan(param, component)
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+
+        def change(g: G.Graph):
+            v = value if value is not None else g.channel_value(node, chan, frame, self.scene.settings.fps) \
+                if node in g.nodes else None
+            g.set_keyframe(node, chan, frame, v, interpolation)
+
+        self._edit(f"key {node}.{chan} @ {frame:g}", change)
+        return self.get_animation(node)
+
+    @_guarded(mutates=True)
+    def delete_keyframe(self, node: str, param: str, frame: float, component: str | None = None) -> dict:
+        """Remove one keyframe. With no keys left the parameter goes back to its plain value."""
+        chan = self._chan(param, component)
+        self._edit(f"unkey {node}.{chan} @ {frame:g}", lambda g: g.delete_keyframe(node, chan, frame))
+        return self.get_animation(node)
+
+    @_guarded(mutates=True)
+    def set_keyframes(self, node: str, param: str, keys: list, component: str | None = None) -> dict:
+        """Replace all keyframes of one channel: keys is [[frame, value, interpolation], ...] (an empty list
+        removes the animation). For moving many keys at once, like a curve editor drag."""
+        chan = self._chan(param, component)
+        self._edit(f"edit keys {node}.{chan}", lambda g: g.set_keys(node, chan, keys))
+        return self.get_animation(node)
+
+    @_guarded(mutates=True)
+    def set_expression(self, node: str, param: str, expression: str, component: str | None = None) -> dict:
+        """Drive a node parameter with an expression evaluated every frame; an empty expression removes it.
+        Names: F (frame), T (seconds), FPS, value (the keyed or plain value), pi, e; functions sin, cos, tan,
+        sqrt, abs, min, max, floor, ceil, round, clamp, lerp, fit(x, a, b, c, d), smoothstep, noise(x), rand(x)
+        and more; ch("node.param") or ch("node.param.z") reads another parameter (a channel reference).
+        Examples: "sin(F * 0.2) * 0.1 + 0.5", "ch(\"box1.density\") * 2", "value + noise(T * 4) * 0.05"."""
+        chan = self._chan(param, component)
+        if not isinstance(expression, str):
+            raise CommandError("expression must be text")
+        self._edit(f"expression {node}.{chan}", lambda g: g.set_expression(node, chan, expression))
+        return self.get_animation(node)
+
+    @_guarded(mutates=True)
+    def clear_animation(self, node: str, param: str | None = None, component: str | None = None) -> dict:
+        """Remove keyframes and expressions: of one channel, of one parameter (all its components), or of the
+        whole node when param is left out."""
+        def change(g: G.Graph):
+            if param is None:
+                g.clear_animation(node)
+                return
+            n = g._node(node)
+            if component is None and g.type_of(node).params.get(param) is not None and g.type_of(node).params[param].vector:
+                for c in "xyz":
+                    g.clear_animation(node, f"{param}.{c}")
+            else:
+                g.clear_animation(node, self._chan(param, component))
+            return n
+
+        self._edit(f"clear animation {node}" + (f".{param}" if param else ""), change)
+        return self.get_animation(node)
+
+    @_guarded(mutates=False)
+    def get_animation(self, node: str) -> dict:
+        """A node's animated channels: keyframes ([frame, value, interpolation]) and expressions per channel,
+        and whether the node changes over time."""
+        g = G.Graph(self.scene.graph)
+        try:
+            n = g._node(node)
+        except G.GraphError as e:
+            raise CommandError(str(e)) from None
+        chans = sorted(set(n.get("anim", {})) | set(n.get("expr", {})))
+        return {"node": node, "time_dependent": g.time_dependent(node),
+                "channels": {c: {"keys": [list(k) for k in n.get("anim", {}).get(c, [])],
+                                 "expression": n.get("expr", {}).get(c)} for c in chans}}
+
+    @_guarded(mutates=False)
+    def evaluate_param(self, node: str, param: str, frame: float = 0.0) -> Any:
+        """A node parameter's value at a frame, with keyframes and expressions applied."""
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+        g = G.Graph(self.scene.graph)
+        try:
+            params = g.params_at(node, frame, self.scene.settings.fps)
+        except G.GraphError as e:
+            raise CommandError(str(e)) from None
+        if param not in params:
+            raise CommandError(f"node {node!r} has no parameter {param!r}; it has {sorted(params)}")
+        return params[param]
+
+    @_guarded(mutates=False)
+    def sample_channel(self, node: str, param: str, start: float, end: float, step: float = 1.0,
+                       component: str | None = None) -> list[list[float]]:
+        """[frame, value] pairs of one channel from start to end (a curve to plot or check)."""
+        chan = self._chan(param, component)
+        for v, what in ((start, "start"), (end, "end")):
+            _check(V.check_number, v, what, -1e6, 1e6)
+        _check(V.check_number, step, "step", 1e-3, 1e6)
+        if end < start or (end - start) / step > 100_000:
+            raise CommandError("sample at most 100,000 frames, with end after start")
+        g = G.Graph(self.scene.graph)
+        out, f = [], float(start)
+        try:
+            while f <= end + 1e-9:
+                out.append([f, g.channel_value(node, chan, f, self.scene.settings.fps)])
+                f += step
+        except G.GraphError as e:
+            raise CommandError(str(e)) from None
+        return out
+
     # -- geometry (attributes, groups, spreadsheet) ------------------------------------------------
-    def geometry(self, node: str, output: str | None = None):
+    def geometry(self, node: str, output: str | None = None, frame: float = 0.0):
         """The Geometry a node outputs (objects wires are shown as points with attributes). For the UI and
         scripts; agents use get_geometry. Safe to call from another thread than the command worker."""
         from .geo_nodes import bundle_to_geometry
@@ -888,7 +1009,7 @@ class Engine(SoundCommands, AudioCommands):
             if len(self._geo_cache) > 256:
                 self._geo_cache.clear()
             try:
-                value = g.evaluate(node, self._geo_cache)[outs[0].name]
+                value = g.evaluate(node, self._geo_cache, frame, self.scene.settings.fps)[outs[0].name]
             except G.GraphError as e:
                 raise CommandError(str(e)) from None
         if isinstance(value, Geometry):
@@ -896,15 +1017,16 @@ class Engine(SoundCommands, AudioCommands):
         return bundle_to_geometry(value)
 
     @_guarded(mutates=False)
-    def describe_geometry(self, node: str) -> dict:
-        """What a node's geometry holds: point, vertex, prim and detail counts, every attribute (class, name, type,
-        size), every group with its size, and the bounding box. Works on any node, wired to the Output or not;
-        an objects output is shown as one point per object."""
-        return self.geometry(node).summary()
+    def describe_geometry(self, node: str, frame: float = 0.0) -> dict:
+        """What a node's geometry holds at a frame: point, vertex, prim and detail counts, every attribute (class,
+        name, type, size), every group with its size, and the bounding box. Works on any node, wired to the Output
+        or not; an objects output is shown as one point per object."""
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+        return self.geometry(node, frame=frame).summary()
 
     @_guarded(mutates=False)
     def get_geometry(self, node: str, element: str = "point", start: int = 0, count: int = 100,
-                     group: str | None = None, attributes: list[str] | None = None) -> dict:
+                     group: str | None = None, attributes: list[str] | None = None, frame: float = 0.0) -> dict:
         """Read a node's attribute values like the Spreadsheet: one page of rows for element point, vertex, prim
         or detail, optionally only a group (name, numbers like 0-9, !name) and some attributes. Returns the
         total, the element numbers, each attribute's values and group membership."""
@@ -913,7 +1035,8 @@ class Engine(SoundCommands, AudioCommands):
         _check(V.check_choice, element, CLASSES, "element")
         _check(V.check_int, start, "start", 0, 2**40)
         _check(V.check_int, count, "count", 0, 10_000)
-        geo = self.geometry(node)
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+        geo = self.geometry(node, frame=frame)
         try:
             return {"node": node, **geo.rows(element, start, count, group, attributes)}
         except GeometryError as e:
@@ -1174,6 +1297,8 @@ COMMANDS = [
     "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout", "describe_geometry", "get_geometry",
+    "set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation", "get_animation",
+    "evaluate_param", "sample_channel",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
     *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS,
 ]  # fmt: skip

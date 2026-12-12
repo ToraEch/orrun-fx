@@ -108,6 +108,7 @@ class Spreadsheet(QWidget):
         self.node: str | None = None  # the node shown
         self.pinned: str | None = None
         self.cls = "point"
+        self.frame = 0  # the timeline frame: animated nodes are shown as they are on it
         lay = QVBoxLayout(self)
         lay.setContentsMargins(6, 4, 6, 4)
         lay.setSpacing(4)
@@ -221,7 +222,7 @@ class Spreadsheet(QWidget):
         from ..core.commands import CommandError
 
         try:
-            geo = self.engine.geometry(node)
+            geo = self.engine.geometry(node, frame=float(self.frame))
         except CommandError as e:
             self.model.set_geometry(None, self.cls)
             self.node_label.setText(node)
