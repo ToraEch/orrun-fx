@@ -4,8 +4,8 @@
 
 Orrun FX characters have two first-class pipelines on one shared core
 ([merge plan](characters/orrun-fx-merge-plan.md)): the same body (anatomy field, shape, pose, skin and fat
-sim, implants) gives a **posed mesh** (Cycles finals, Substance, cloth colliders) and **posed surfels** (the
-splat renderer, the Splat Painter, field modeling). Some artists will live in one, some in both. The app
+sim, implants) gives a **posed mesh** (Cycles finals, Paint on UDIM maps, cloth colliders) and **posed surfels** (the
+splat renderer, Paint, field modeling). Some artists will live in one, some in both. The app
 gives each pipeline its own workspace, and makes switching between them free: nothing is converted,
 copied or re-imported, because there is only one character.
 
@@ -48,7 +48,7 @@ workspace with its hint.
 | Shared by Poly and Splat | Poly only | Splat only |
 | --- | --- | --- |
 | The character object, its package, shape, pose source, skin and fat sim, implants | Mesh shading modes: solid, wire, UDIM texture, collider proxy (phase 3) | Surfel display: discs, density heat map, opacity, normals (phase 3) |
-| Character area: picker, both output cards, shared body rows | Bake to UDIM, Substance round trip, Cycles skin material (with the P track) | Splat Painter brushes and layers (with the painter work) |
+| Character area: picker, both output cards, shared body rows | Paint on UDIM maps, Cycles skin material (with the P track) | Paint on surfels: the same layers and brushes as Poly (docs/PAINTER_PARITY.md) |
 | Outliner, timeline, camera, selection, undo | Collider preview for cloth | Field-modeling cages and SDF ops (with the S track) |
 | Viewport **Show** switch: Mesh, Surfels, Compare | | |
 
