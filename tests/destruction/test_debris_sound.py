@@ -50,7 +50,10 @@ def test_debris_follows_the_material_and_its_settings():
 
 
 def test_debris_is_the_same_every_run():
-    a, b = Simulation(_wall()), Simulation(_wall())
+    # contacts sum with atomics, so on a GPU only repeatable mode (the cache/render setting) gives bit-equal runs
+    sa, sb = _wall(), _wall()
+    sa.settings.repeatable = sb.settings.repeatable = True
+    a, b = Simulation(sa), Simulation(sb)
     a.step(6)
     b.step(6)
     xa, xb = a.solvers["rigid"].debris.chunks()[0], b.solvers["rigid"].debris.chunks()[0]

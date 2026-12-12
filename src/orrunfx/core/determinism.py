@@ -22,6 +22,9 @@ SOLVER_MODULES = (
     "orrunfx.solvers.sph_fluid",
     "orrunfx.solvers.cloth_vbd",
     "orrunfx.coupling.coupler",
+    "orrunfx.destruction.glue",
+    "orrunfx.destruction.debris",
+    "orrunfx.destruction.crumple",
 )
 
 _repeatable = True
