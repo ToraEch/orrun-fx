@@ -128,3 +128,30 @@ def test_rest_pull_limits_slide_on_a_real_muscle_field():
         assert r[mode]["depth_error_p99_mm"] < 0.5
     assert r["rest_pull"]["slide_p99_mm"] < r["free_slide"]["slide_p99_mm"]
     assert r["rest_pull"]["pass"]
+
+
+class _Sphere:
+    """A field whose outer surface is a sphere of radius 0.1 m."""
+
+    def sdf(self, p):
+        return np.linalg.norm(p, axis=1) - 0.1
+
+    def gradient(self, p):
+        return p / np.linalg.norm(p, axis=1, keepdims=True)
+
+    def project(self, p):
+        return 0.1 * self.gradient(p)
+
+
+def test_seed_sheet_can_rest_on_the_field_surface():
+    # an octahedron-ish mesh 6 mm outside the field, like the neck fit residual
+    pts = np.array([[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]], float) * 0.106
+    tris = np.array([[0, 2, 4], [2, 1, 4], [1, 3, 4], [3, 0, 4], [2, 0, 5], [1, 2, 5], [3, 1, 5], [0, 3, 5]])
+    on_mesh = seed_sheet(pts, tris, 0.01)
+    assert np.abs(_Sphere().sdf(on_mesh.rest)).max() > 0.02  # flat faces sit inside, corners outside
+    on_field = seed_sheet(pts, tris, 0.01, field=_Sphere(), max_move=0.05)
+    assert np.abs(_Sphere().sdf(on_field.rest)).max() < 1e-9
+    assert np.allclose(on_field.rest_normals, _Sphere().gradient(on_field.rest))
+    part = seed_sheet(pts, tris, 0.01, field=_Sphere(), max_move=0.01)  # beyond max_move: left on the mesh
+    far = np.abs(_Sphere().sdf(on_mesh.rest)) >= 0.01
+    assert far.any() and np.allclose(part.rest[far], on_mesh.rest[far])

@@ -96,8 +96,19 @@ def seed_sheet(
     joint_indices: np.ndarray | None = None,
     joint_weights: np.ndarray | None = None,
     seed: int = 0,
+    field=None,
+    max_move: float = 0.02,
 ) -> SkinSheet:
-    """Particles over a target surface at about ``spacing`` metres. The surface is used only here."""
+    """Particles over a target surface at about ``spacing`` metres. The surface is used only here.
+
+    With ``field`` (a posed body such as ``BodyField(ch).at_pose()``, anything with ``sdf``,
+    ``gradient`` and ``project``), rest positions are moved onto the field's outer surface and
+    take its normals, so parts authored on the field (implants, projected detail) sit at the
+    skin. The mesh only says where skin exists; the field says where it is. Particles farther
+    than ``max_move`` metres from the field (fingers merged by the blend, fit misses) stay on
+    the mesh. Without ``field`` the rest is the mesh surface, offset from the field by the fit
+    residual (2.4 mm RMS on the full body, about 6 mm at the back of the neck).
+    """
     tris = np.asarray(tris, np.int64)
     n = int(round(triangle_areas(points, tris).sum() / (spacing * spacing)))
     ti, bary = sample_surface(points, tris, n, np.random.default_rng(seed))
@@ -109,6 +120,14 @@ def seed_sheet(
         ji, jw = _blend_weights(np.asarray(joint_indices), np.asarray(joint_weights, np.float64), tris, ti, bary)
     else:
         ji, jw = np.zeros((n, 1), np.int64), np.ones((n, 1))
+    if field is not None:
+        near = np.abs(field.sdf(rest)) < max_move
+        if near.any():
+            rest[near] = field.project(rest[near])
+            g = field.gradient(rest[near])
+            ok = np.einsum("ni,ni->n", g, nrm[near]) > 0  # keep the mesh normal where the field flips
+            idx = np.flatnonzero(near)
+            nrm[idx[ok]] = g[ok]
     return SkinSheet(rest, nrm, knn_edges(rest, nrm), ji, jw)
 
 
