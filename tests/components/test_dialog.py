@@ -36,6 +36,9 @@ def test_one_row_per_component_and_required_ones_ticked(app, home):
     assert set(d.rows) == {c.id for c in m}
     for c in m:
         r = d.rows[c.id]
+        if r.status.where == "system":  # this PC has its own copy (Blender on a dev machine)
+            assert not r.check.isChecked() and r.bar.value() == 1000
+            continue
         assert r.check.isChecked() == (c.required and c.supported())
         assert r.bar.value() == 0
     assert d.go.isEnabled() and d.go.text().startswith("Download ")
@@ -115,6 +118,36 @@ def test_comfyui_folder_choice_is_saved(app, home, tmp_path, monkeypatch):
     d.set_comfyui(str(tmp_path / "Comfy"))
     assert store.comfyui_dir() == tmp_path / "Comfy"
     assert str(tmp_path / "Comfy") in d.comfy_label.text()
+    d.close()
+
+
+def test_start_comfyui_button(app, home, tmp_path):
+    d = ComponentsDialog(manifest=manifest.load())
+    assert not d.comfy_start.isEnabled()  # no ComfyUI in the folder yet
+    comfy = tmp_path / "ComfyUI"
+    (comfy / ".venv" / "bin").mkdir(parents=True)
+    (comfy / "main.py").write_text("")
+    (comfy / ".venv" / "bin" / "python").write_text("")
+    d.set_comfyui(str(comfy))
+    assert d.comfy_start.isEnabled()
+    calls = []
+    assert d.start_comfyui(popen=lambda cmd, **kw: calls.append(cmd))
+    assert calls and "starting" in d.comfy_label.text()
+    d.close()
+
+
+def test_users_own_blender_shows_as_found(app, home, tmp_path, monkeypatch):
+    from orrunfx.render import blender
+
+    own = tmp_path / "Blender" / ("blender" + manifest.platform_tokens()["exe"])
+    own.parent.mkdir()
+    own.write_bytes(b"")
+    monkeypatch.setattr(blender, "candidates", lambda env=None, platform=None: [str(own)])
+    d = ComponentsDialog(manifest=manifest.load())
+    r = d.rows["blender"]
+    if r.c.supported():
+        assert "found on this PC" in r.state.text() and not r.check.isEnabled()
+        assert str(own.parent) in r.state.toolTip()
     d.close()
 
 

@@ -24,6 +24,7 @@ from pathlib import Path
 from . import fetch
 from .store import (
     Event,
+    _checked,
     activate,
     components_home,
     dest_of,
@@ -147,7 +148,7 @@ def check_file(url: str, size: int, sha256: str) -> str | None:
         if code != 200:
             return f"HTTP {code}"
         got = int(h.get("content-length", "0") or 0)
-        if got and got != size:
+        if got and size and got != size:
             return f"size is now {got}, manifest says {size}"
         return None
     return "too many redirects"
@@ -168,6 +169,11 @@ def cmd_check_links(m: Manifest) -> int:
             continue
         for f in c.files:
             why = check_file(f.url, f.size, f.sha256)
+            if not why and f.checksums:  # the publisher's list must still name this file
+                try:
+                    _checked(f)
+                except Exception as e:  # noqa: BLE001
+                    why = str(e)
             if why:
                 bad += 1
                 print(f"FAIL {c.id}: {f.url}: {why}")

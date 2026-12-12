@@ -195,8 +195,10 @@ class Row(QFrame):
         if st.installed:
             self.check.setChecked(False)
             self.check.setEnabled(False)
-            where = "in the installer" if st.where == "bundled" else "installed"
+            where = {"bundled": "in the installer", "system": "found on this PC"}.get(st.where or "", "installed")
             self.set_state(f"✓ {where} {st.version}".strip(), "done")
+            if st.where == "system":
+                self.state.setToolTip(f"Using the copy in {st.dest}")
             self.bar.setValue(1000)
             _repolish(self.bar, "done")
             self.done = self.total
@@ -401,6 +403,10 @@ class ComponentsDialog(QDialog):
         b.setToolTip("The ComfyUI folder InsideOut paints with; models go into its models folder")
         b.clicked.connect(self.pick_comfyui)
         h.addWidget(b)
+        self.comfy_start = QPushButton("Start ComfyUI")
+        self.comfy_start.setToolTip("Opens ComfyUI in its own window; InsideOut's painting talks to it")
+        self.comfy_start.clicked.connect(self.start_comfyui)
+        h.addWidget(self.comfy_start)
         self._show_comfy()
         return h
 
@@ -409,6 +415,14 @@ class ComponentsDialog(QDialog):
             d = store.comfyui_dir()
             note = "" if d.is_dir() else " (not found yet: pick your ComfyUI folder)"
             self.comfy_label.setText(f"ComfyUI folder: <b>{d}</b>{note}")
+            self.comfy_start.setEnabled(store.comfyui_command(d) is not None)
+
+    def start_comfyui(self, popen=None) -> bool:
+        ok = store.start_comfyui(popen=popen)
+        self.comfy_label.setText(self.comfy_label.text().split("<br>")[0]
+                                 + ("<br>ComfyUI is starting in its own window." if ok
+                                    else "<br>Could not find ComfyUI's Python in that folder."))
+        return ok
 
     def pick_comfyui(self) -> None:
         d = QFileDialog.getExistingDirectory(self, "Your ComfyUI folder", str(store.comfyui_dir()))

@@ -57,6 +57,8 @@ def download(url: str, target: Path, *, size: int | None = None, sha256: str | N
             progress(n, n)
         return target
     part = target.with_name(target.name + ".part")
+    if size == 0:  # an empty file (an __init__.py in a model repo): nothing to fetch, but it must exist
+        part.touch()
     last_error: Exception | None = None
     for attempt in range(retries + 1):
         if cancel is not None and cancel.is_set():

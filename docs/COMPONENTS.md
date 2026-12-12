@@ -22,9 +22,11 @@ else reads that list:
 | `zozo` | ZOZO contact solver (st-tech): the hero cloth solver | Orrun FX cloth | Apache-2.0 | setup downloads it (newest release for this PC) | large; it carries its own Python and CUDA runtime |
 | `comfyui` | ComfyUI portable for NVIDIA (newest release), with its own Python and PyTorch | InsideOut AI texture painting | GPL-3.0 | optional download (Windows); models then go into it, and updates keep your models | about 2 GB |
 | `comfyui-ipadapter-plus` | IPAdapter Plus nodes for ComfyUI (pinned commit) | InsideOut AI texture painting | GPL-3.0 | optional download into ComfyUI's custom_nodes | small |
+| `blender` | Blender 5.3.1 (official build from blender.org) | `orrunfx-blender` renders, the InsideOut add-on | GPL-3.0-or-later | a Blender you already have is found and used (shown as "found on this PC"); otherwise an optional download (Windows, Linux) | about 400 MB |
 | `uv` | uv (Astral): makes the audio tools' private Python environments | Orrun FX film audio | MIT or Apache-2.0 | inside the installer | about 25 MB |
 | `qwen3-tts` | Qwen3-TTS 1.7B VoiceDesign + Base, in its own environment | Orrun FX film audio (background voices) | Apache-2.0 | optional download | about 12 GB with PyTorch |
-| `meanvc` | MeanVC voice conversion (pinned commit) with its checkpoints | Orrun FX film audio (creature voices) | Apache-2.0 | optional download; one file (`wavlm_large_finetune.pth`) you fetch from Google Drive and add with "Add file…" | about 6 GB with PyTorch |
+| `humaneness-vc` | LAION Humaneness Voice Converter (0.3B), in its own Python 3.13 environment | Orrun FX film audio (the default voice converter) | CC-BY-4.0 (credit LAION), Chatterbox parts MIT | optional download | about 5 GB with PyTorch |
+| `meanvc` | MeanVC voice conversion (pinned commit) with its checkpoints | Orrun FX film audio (optional, for non-English lines) | Apache-2.0 | optional download; one file (`wavlm_large_finetune.pth`) you fetch from Google Drive and add with "Add file…" | about 6 GB with PyTorch |
 | `stable-audio-3-sfx` | Stable Audio 3 Small SFX, in its own environment | Orrun FX film audio (foley) | Stability AI Community License (free under US$1M revenue; you tick "I accept") | optional download; gated, so it needs a Hugging Face token from an account that accepted the licence | about 8 GB with PyTorch |
 | `realvisxl-v5` | RealVisXL V5.0 SDXL image model | InsideOut AI texture painting | CreativeML Open RAIL++-M (you tick "I accept") | optional download into your ComfyUI folder | 6.9 GB |
 | `controlnet-union-sdxl` | xinsir ControlNet Union SDXL ProMax | InsideOut AI texture painting | Apache-2.0 | optional download into ComfyUI | 2.5 GB |
@@ -57,6 +59,7 @@ models go straight into it.
 | Downloads | `%LOCALAPPDATA%\orrun-fx\components` on Windows, `~/.local/share/orrun-fx/components` on Linux (`ORRUNFX_COMPONENTS_HOME` overrides) |
 | Shipped by the installer | `components` beside `orrunfx.exe` (read only) |
 | ComfyUI models | the ComfyUI folder picked in the setup window (default `~/ComfyUI`; `ORRUNFX_COMFYUI` overrides), under `models/<kind>` |
+| Starting ComfyUI | the "Start ComfyUI" button beside the ComfyUI folder runs it with its own Python (portable `python_embeded`, or a `.venv`/`venv` in the folder) in its own window |
 | Settings | `settings.json` in the downloads folder |
 
 Every install writes a marker (`.markers/<id>.json`) only after the files are checked and unpacked, so
@@ -68,6 +71,10 @@ deletes the files setup put there; your own ComfyUI models are never touched.
 - Each file has a pinned size and sha256 in the list. A file that does not match is deleted, never used.
   GitHub releases (ZOZO, ComfyUI) are checked against the sha256 GitHub publishes for the asset. Source
   from a GitHub repo (ComfyUI nodes) is pinned to a full commit id instead.
+  Blender is checked against the sha256 list blender.org publishes beside each release (`checksums`
+  instead of `sha256`); a file the list does not name is refused.
+- A component with `locate` (Blender) first looks for a copy the user installed; when one is found the
+  window shows it as found, `ORRUNFX_BLENDER` points at it, and setup never downloads or removes it.
 - Files arrive as `name.part` and are renamed only when complete. Stopping (the Stop button, closing the
   window, a dropped connection) keeps the `.part`; the next try asks the server for the rest.
 - Network errors are retried four times with a growing wait. A missing file (404) fails at once with a
