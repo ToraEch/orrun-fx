@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field, fields
+from dataclasses import replace as dc_replace
 
 import numpy as np
 
@@ -1041,9 +1042,7 @@ def character_frame(scene: Scene, o: Outfit) -> Frame | None:
     mc = next((m for m in scene.mesh_colliders if m.name == o.character), None)
     if mc is None:
         raise OutfitError(f"no mesh body {o.character!r} in the scene; add it with import_character")
-    times, frames, tris, _ = body_frames(mc)
-    if len(times) > 1:
-        raise OutfitError(f"{o.character!r} moves; dress the character still (its package), then animate it")
+    times, frames, tris, _ = body_frames(dc_replace(mc, hold=0.0))
     if o.motion != "still":
         raise OutfitError("an outfit on a real character is dressed still; the character's own animation moves it")
     try:
@@ -1057,12 +1056,50 @@ def character_frame(scene: Scene, o: Outfit) -> Frame | None:
                 raise OutfitError(f"{o.character!r}: its arms could not be followed, so {p.sleeves} sleeves cannot be laid; use short or none")
     m.pop("levels")
     o.body = Body(**{**m, "position": tuple(m["position"])})
+    f.motion = (mc, times, frames) if len(times) > 1 else None
     return f
+
+
+def follow_body(boxes: list[AnimatedBox], mc, times: np.ndarray, frames: np.ndarray, hold: float) -> None:
+    """Key the anchor boxes to ride an animated body: hold the first pose for ``hold`` seconds (the
+    outfit is sewn on then), then follow the shot.
+
+    Each box takes the rigid motion that best fits the body's points around it (the torso's for the
+    torso box, the hips' for the pelvis box), so a waistband slid onto the waist anchor, or a cape
+    pinned to the torso anchor, goes where that part of the body goes.
+    """
+    from ..solvers.cloth_zozo import _best_fit
+
+    mc.hold = float(hold)
+    t = np.concatenate([[0.0], np.asarray(times, float) + hold])
+    rest = frames[0]
+    for b in boxes:
+        c = np.asarray(b.keys[0].position, float)
+        he = np.asarray(b.half_extents, float)
+        reach = 2.5 * max(he[0], he[1]) + 0.05
+        near = (np.abs(rest[:, 2] - c[2]) <= he[2] + 0.01) & (np.hypot(rest[:, 0] - c[0], rest[:, 1] - c[1]) < reach)
+        if near.sum() < 4:
+            raise OutfitError(f"cannot follow the body around {b.name!r}: too few of its points are near it")
+        r0 = rest[near]
+        m0 = r0.mean(axis=0)
+        keys = [Keyframe(0.0, b.keys[0].position, b.keys[0].rotation)]
+        for tk, fk in zip(t[1:], frames, strict=True):
+            r, ctr = _best_fit(r0 - m0, fk[near])
+            pos = r @ (c - m0) + ctr
+            rot = euler_from_matrix(r @ euler_matrix(b.keys[0].rotation))
+            keys.append(Keyframe(round(float(tk), 6), tuple(round(float(v), 6) for v in pos), tuple(round(float(v), 4) for v in rot)))
+        b.keys = keys
 
 
 def dress(scene: Scene, o: Outfit, replace: bool = True) -> dict:
     """Add the mannequin (or, on a real character, its hidden anchors) and the outfit to ``scene``."""
-    boxes, b = build(o, character_frame(scene, o))
+    f = character_frame(scene, o)
+    boxes, b = build(o, f)
+    motion = getattr(f, "motion", None)
+    if motion is not None:  # an animated character: sew the outfit on its first pose, then play the shot
+        mc, times, frames = motion
+        follow_body(boxes, mc, times, frames, max((g.sew_time for g in b.garments), default=0.0) + 0.5)
+        b.notes.append(f"{mc.name!r} holds its first pose for {mc.hold:.1f} s while the outfit is sewn on, then its shot plays")
     old = owned(scene, o.name)
     if old and not replace:
         raise OutfitError(f"the scene already holds {o.name!r}; pass replace or pick another name")

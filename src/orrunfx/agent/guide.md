@@ -116,7 +116,7 @@ create_object(kind="hardware", name="slide_buckle", params={"position": [0, 0, 1
 create_object(kind="strap", name="threaded_strap", params={"start": [0, 0, 1.24], "end": [0, 0, 0.815], "across": [1, 0, 0]})   # straight through the slot; add "path" to fold it back
 ```
 
-To dress an imported character instead of the mannequin, add `"character": "<its name>"` to the outfit spec; the body must be still (dress it on the package, then animate).
+To dress an imported character instead of the mannequin, add `"character": "<its name>"` to the outfit spec; a character imported from a shot is dressed on its first pose and the shot plays once the outfit is sewn on.
 
 To dress a character, describe the outfit; check the plan first when the wording is loose:
 

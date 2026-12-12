@@ -216,7 +216,14 @@ off the mesh itself:
 On the InsideOut base body a sleeveless top, tops with short, elbow or long sleeves (with or without a
 hood), a skirt, trousers, a cape, and a top with trousers and a belt all sew shut (seams 2 to 12 mm
 after 1.5 s on CPU; long sleeves 8 mm, where a straight sleeve tube left 5 to 9 cm open on the base
-body's bent arms). Not yet: dressing a moving body (dress it still, then animate). Zero-area triangles in a collision mesh
+body's bent arms).
+
+**An animated character** (a shot from `import_character`) is dressed on its first pose: the body holds
+that pose (`MeshCollider.hold`, the outfit's sewing time plus half a second) while the outfit is sewn on,
+then the shot plays. The anchor boxes ride the body: each is keyed to the rigid motion that best fits
+the body's points around it (`outfit.follow_body`), so a waistband slid onto the waist anchor goes where
+the waist goes. The floor goes 5 mm under the lowest point a moving body reaches, since ZOZO cannot drive
+a pinned foot along an analytic wall it touches. Zero-area triangles in a collision mesh
 are dropped, since ZOZO refuses them. Tests: `tests/cloth/test_dress_character.py`, on a figure built of
 tubes (`tests/cloth/figures.py`).
 

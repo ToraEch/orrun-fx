@@ -174,6 +174,11 @@ def body_frames(m: MeshCollider) -> tuple[np.ndarray, np.ndarray, np.ndarray, fl
         raise ValueError(f"mesh collider {m.name!r}: a triangle names a point it does not have")
     if not 0.0 <= m.friction <= 2.0:
         raise ValueError(f"mesh collider {m.name!r}: friction {m.friction} is outside 0 to 2")
+    if m.hold < 0:
+        raise ValueError(f"mesh collider {m.name!r}: hold {m.hold} is negative")
+    if m.hold > 0 and len(times) > 1:  # the first pose, held, then the shot
+        times = np.concatenate([[0.0], np.asarray(times, float) + m.hold])
+        frames = np.concatenate([frames[:1], frames])
     # scanned and sculpted bodies carry slivers: ZOZO refuses a zero-area collider triangle, and it stops nothing
     e1 = frames[:, tris[:, 1]] - frames[:, tris[:, 0]]
     e2 = frames[:, tris[:, 2]] - frames[:, tris[:, 0]]
@@ -484,11 +489,22 @@ class ZozoClothSolver:
             used[free[0]] = True
         self._perm = perm
 
+    def _floor_drop(self, z_floor: float) -> float:
+        """How far to lower the floor so no moving body is driven along it.
+
+        A character's feet stand on the floor, and ZOZO cannot move a pinned point along an analytic
+        wall it touches (an "infeasible pin"), so the floor goes 5 mm below the lowest point any moving
+        body reaches. Cloth then lands 5 mm lower than the feet, which reads as the floor's own surface.
+        """
+        low = [float(fr[:, :, 2].min()) for t, fr, _, _ in self.bodies.values() if len(t) > 1]
+        return max(0.0, z_floor - (min(low) - 0.005)) if low else 0.0
+
     def _add_statics(self, zs) -> None:
         if self.scene.tank is None:
-            zs.add.invisible.wall([0.0, 0.0, 0.0], [0.0, 0.0, 1.0])
+            zs.add.invisible.wall([0.0, 0.0, -self._floor_drop(0.0)], [0.0, 0.0, 1.0])
             return
         lo, hi = np.array(self.scene.tank.lo, float), np.array(self.scene.tank.hi, float)
+        lo[2] -= self._floor_drop(float(lo[2]))
         zs.add.invisible.wall(lo.tolist(), [0.0, 0.0, 1.0])
         zs.add.invisible.wall(lo.tolist(), [1.0, 0.0, 0.0])
         zs.add.invisible.wall(hi.tolist(), [-1.0, 0.0, 0.0])

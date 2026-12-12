@@ -234,7 +234,9 @@ class MeshCollider:
     picks the mesh; empty takes the one marked ``insideout:collider``. A skinned mesh is posed with
     UsdSkel at each time code, so the body deforms through the shot; ``start`` is the time code at
     t = 0 (default: the stage's start). Without a source, ``points`` and ``triangles`` give a still mesh.
-    ``position`` moves the whole body. Solved by the cloth solver itself (no coupling rule needed).
+    ``position`` moves the whole body. ``hold`` keeps the body at its first pose for that many seconds
+    before the shot plays (dressing sews the outfit on in that time). Solved by the cloth solver itself
+    (no coupling rule needed).
     """
 
     name: str
@@ -246,6 +248,7 @@ class MeshCollider:
     triangles: tuple[tuple[int, int, int], ...] = ()
     friction: float = 0.5
     solver: str = "cloth"
+    hold: float = 0.0
 
 
 CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes", "mesh_colliders")
