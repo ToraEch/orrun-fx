@@ -1,0 +1,25 @@
+{
+  "about": "Face and body presets for family members. Each is a list of region edits (scale per axis about the region's centre, offset in metres; X left, -Y front, Z up) and optional sliders. amount scales them: scale ** amount, offset * amount, sliders * amount.",
+  "presets": {
+    "strong_jaw": {"label": "Strong jaw", "edits": [{"region": "jaw_chin", "scale": [1.08, 1.03, 1.06]}]},
+    "soft_jaw": {"label": "Soft jaw", "edits": [{"region": "jaw_chin", "scale": [0.93, 0.98, 0.95]}]},
+    "long_face": {"label": "Long face", "edits": [{"region": "face_shape", "scale": [0.97, 1.0, 1.06]}, {"region": "jaw_chin", "offset": [0, 0, -0.004]}]},
+    "round_face": {"label": "Round face", "edits": [{"region": "face_shape", "scale": [1.05, 1.02, 0.97]}, {"region": "cheekbones", "scale": [1.05, 1.0, 1.0]}]},
+    "heavy_brow": {"label": "Heavy brow", "edits": [{"region": "brow", "scale": [1.04, 1.1, 1.05], "offset": [0, -0.002, 0]}]},
+    "wide_set_eyes": {"label": "Wide-set eyes", "edits": [{"region": "eyes", "scale": [1.1, 1.0, 1.0]}, {"region": "inner_eye_corners", "scale": [1.12, 1.0, 1.0]}]},
+    "close_set_eyes": {"label": "Close-set eyes", "edits": [{"region": "eyes", "scale": [0.92, 1.0, 1.0]}, {"region": "inner_eye_corners", "scale": [0.9, 1.0, 1.0]}]},
+    "aquiline_nose": {"label": "Aquiline nose", "edits": [{"region": "nose_bridge", "offset": [0, -0.003, 0]}, {"region": "nose_tip", "offset": [0, -0.001, -0.002]}]},
+    "button_nose": {"label": "Button nose", "edits": [{"region": "nose_tip", "scale": [0.9, 0.85, 0.9], "offset": [0, 0.002, 0.001]}, {"region": "nose_bridge", "offset": [0, 0.0015, 0]}]},
+    "broad_nose": {"label": "Broad nose", "edits": [{"region": "nose_tip", "scale": [1.15, 1.0, 1.0]}]},
+    "full_lips": {"label": "Full lips", "edits": [{"region": "lips", "scale": [1.04, 1.08, 1.15]}]},
+    "thin_lips": {"label": "Thin lips", "edits": [{"region": "lips", "scale": [0.98, 0.95, 0.85]}]},
+    "high_cheekbones": {"label": "High cheekbones", "edits": [{"region": "cheekbones", "scale": [1.06, 1.05, 1.0], "offset": [0, -0.0015, 0.002]}]},
+    "big_ears": {"label": "Big ears", "edits": [{"region": "ears", "scale": [1.12, 1.12, 1.15]}]},
+    "high_forehead": {"label": "High forehead", "edits": [{"region": "hairline", "scale": [1.0, 1.0, 1.12], "offset": [0, 0, 0.004]}]},
+    "stocky": {"label": "Stocky", "edits": [{"region": "build", "scale": [1.06, 1.05, 1.0]}], "sliders": {"weight": 0.4, "fitness": 0.3}},
+    "lanky": {"label": "Lanky", "edits": [{"region": "build", "scale": [0.95, 0.96, 1.0]}], "sliders": {"weight": -0.4}},
+    "athlete": {"label": "Athlete", "edits": [], "sliders": {"fitness": 0.9, "weight": -0.2}},
+    "heavyset": {"label": "Heavyset", "edits": [], "sliders": {"weight": 0.9, "fitness": -0.3}},
+    "frail": {"label": "Frail", "edits": [], "sliders": {"frailty": 0.8, "weight": -0.5}}
+  }
+}

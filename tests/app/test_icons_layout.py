@@ -51,9 +51,12 @@ def test_icon_set_is_credited():
 
 def test_every_icon_named_in_the_app_exists():
     used = set()
-    for f in ("main_window.py", "widgets.py"):
+    for f in ("main_window.py", "widgets.py", "character_panel.py", "workspaces.py"):
         src = (APP / f).read_text(encoding="utf-8")
-        used |= set(re.findall(r'icon(?:_button)?\(\s*"([a-z_]+)"', src))
+        used |= set(re.findall(r'(?:icon|icon_button|pixmap)\(\s*"([a-z_]+)"', src))
+        used |= set(re.findall(r'"icon": "([a-z_]+)"', src))  # workspaces.PIPELINES
+        used |= set(re.findall(r'Workspace\("[A-Za-z]+", "([a-z_]+)"', src))  # workspaces.WORKSPACES
+        used |= set(re.findall(r'\("[a-z]+", "([a-z_]+)", "[A-Z][a-z]+", "', src))  # workspaces.SHOW_MODES
         used |= set(re.findall(r'\("[a-z]+", "([a-z_]+)", "[A-Z]', src))  # VIEWS / DISPLAY tables
         used |= set(re.findall(r'(?:Area|AreaHeader|_dock)\([^)]*"([a-z_0-9]+)"', src))
     missing = used - set(icons.available())
