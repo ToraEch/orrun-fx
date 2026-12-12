@@ -76,6 +76,10 @@ class CrumpleSettings:
     # Facets rubbing past each other hiss under the snaps: energy of that rustle for each joule of clicks
     # (tinfoil crumpled by hand, 2026-12-12: 70 % of the sound above 1 kHz is rustle, 30 % clicks).
     rustle: float = 0.7  # fitted with the settings above: with it, 30 % of the energy above 1 kHz is in clicks
+    # Crumpling is intermittent (crackling noise): the sheet jams, then gives way in a rush, so the snap rate
+    # swings from one moment to the next even under a steady squeeze. Spread (log-normal sigma) of the
+    # activity per frame step; the real foil goes 30 dB quiet between rushes and bunches its clicks.
+    intermittency: float = 0.0  # off until Tora picks by ear (2026-12-12); 1.2 matches the whole real clip
     seed: int = 0
 
 
@@ -135,6 +139,7 @@ class CrumpleEvents:
     fold: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (frames,) average fold angle beyond rest, rad
     work: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (frames - 1,) plastic work per frame step, J
     fps: float = 24.0
+    activity: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (frames - 1,) how busy each step is, mean 1
     facet: float = 0.0  # m: typical width of the flat facets beside the snapping creases (sets how clicks radiate)
 
     def __len__(self) -> int:
@@ -147,7 +152,8 @@ class CrumpleEvents:
     def from_dict(cls, d: dict) -> CrumpleEvents:
         return cls(np.asarray(d["time"], float), np.asarray(d["vertex"], np.int64),
                    np.asarray(d["direction"], float).reshape(-1, 3), np.asarray(d["energy"], float),
-                   np.asarray(d["size"], float), np.asarray(d["fold"], float), np.asarray(d["work"], float), float(d["fps"]), float(d.get("facet", 0.0)))  # fmt: skip
+                   np.asarray(d["size"], float), np.asarray(d["fold"], float), np.asarray(d["work"], float), float(d["fps"]),
+                   np.asarray(d.get("activity", []), float), float(d.get("facet", 0.0)))  # fmt: skip
 
 
 def _power_law(rng, n: int, lo, hi, exponent: float) -> np.ndarray:
@@ -199,7 +205,7 @@ def crumple_events(frames: np.ndarray, faces: np.ndarray, fps: float, material: 
     if not (fps > 0 and thickness > 0):
         raise ValueError("fps and thickness must be positive")
     if not (cfg.acoustic_fraction >= 0 and cfg.energy_range > 1 and cfg.snap_angle > 0 and cfg.exponent > 0
-            and cfg.burst_size >= 1 and cfg.burst_spread >= 0):
+            and cfg.burst_size >= 1 and cfg.burst_spread >= 0 and cfg.intermittency >= 0):
         raise ValueError("crumple settings are out of range")
     rest = frames[0] if rest is None else np.asarray(rest, dtype=np.float64)
     if rest.shape != frames.shape[1:]:
@@ -248,7 +254,12 @@ def crumple_events(frames: np.ndarray, faces: np.ndarray, fps: float, material: 
         squeeze = total / cfg.max_events
         expected, e_lo, e_hi = expected / squeeze, e_lo * squeeze, e_hi * squeeze
     rng = np.random.default_rng(cfg.seed)
-    count = rng.poisson(expected)
+    sigma = cfg.intermittency
+    activity = np.ones(len(expected))
+    if sigma > 0:  # mean 1: the same energy on average
+        activity = np.exp(sigma * rng.standard_normal(len(expected)) - 0.5 * sigma**2)
+    out.activity = activity
+    count = rng.poisson(expected * activity[:, None])
     step, edge = np.nonzero(count)
     reps = count[step, edge]
     step, edge = np.repeat(step, reps), np.repeat(edge, reps)
@@ -377,9 +388,11 @@ def render_rustle(events: CrumpleEvents, clicks: np.ndarray, n_samples: int, rat
 
     if n_samples <= 0 or len(events.work) == 0 or events.work.sum() <= 0:
         return np.zeros(max(n_samples, 0), np.float32)
-    # loudness follows the work rate: power ~ work per step, smoothed between frames
+    # friction noise power grows with the square of the sliding speed, which follows the work rate and the
+    # sheet's moment-to-moment activity (the rushes of the snaps); smoothed between frames
+    busy = events.work * (events.activity if len(events.activity) == len(events.work) else 1.0)
     t_frames = (np.arange(len(events.work)) + 0.5) / events.fps
-    power = np.interp(np.arange(n_samples) / rate, t_frames, events.work, left=0.0, right=0.0)
+    power = np.interp(np.arange(n_samples) / rate, t_frames, busy**2, left=0.0, right=0.0)
     rng = np.random.default_rng(seed + 7)
     noise = rng.normal(0.0, 1.0, n_samples) * np.sqrt(power)
     # same colour as the clicks: match their long-term spectrum with a smooth filter
