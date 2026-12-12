@@ -155,3 +155,82 @@ def test_only_the_pod_is_launched_the_rock_stays_put(tmp_path):
     assert len(rock.keys) == 1 and rock.keys[0].position == pytest.approx(COARSE.rock_centre)
     bed = next(b for b in s.animated_boxes if b.name == "bed")
     assert bed.keys[-1].time == pytest.approx(hold + tl.shot0 + (len(a["q"]) - 1) / P.FPS_A)
+
+
+def _with_glass(a: dict) -> dict:
+    """The fake pass 1 with its front canopy pane as two box-shaped glass shards (halves along x)."""
+    from orrunfx.coupling.interfaces import box_planes
+
+    i = a["names"].index("canopy_front")
+    hx, hy, hz = a["half"][i]
+    shard_half = np.array([hx / 2, hy, hz])
+    corners = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]) * shard_half
+    faces = np.array([[0, 1, 3], [0, 3, 2], [4, 6, 7], [4, 7, 5], [0, 4, 5], [0, 5, 1],
+                      [2, 3, 7], [2, 7, 6], [0, 2, 6], [0, 6, 4], [1, 5, 7], [1, 7, 3]])  # fmt: skip
+    names = [n for n in a["names"] if n != "canopy_front"]
+    keep = [a["names"].index(n) for n in names]
+    q = a["q"][:, keep]
+    half = a["half"][keep]
+    shards = {}
+    for k, sx in enumerate((-1.0, 1.0)):
+        n = f"canopy_front/{k}"
+        qs = a["q"][:, i].copy()
+        qs[:, 0] += sx * hx / 2
+        q = np.concatenate([q, qs[:, None]], axis=1)
+        half = np.concatenate([half, shard_half[None]])
+        names.append(n)
+        shards[n] = {"group": "canopy_front", "vertices": corners, "faces": faces, "interior": np.zeros(12, bool),
+                     "hull": corners, "hull_faces": faces, "planes": np.array(box_planes(shard_half))}  # fmt: skip
+    return {**a, "names": names, "half": half, "q": q, "shards": shards, "glue": {"canopy_front": (1, 1)}}
+
+
+def test_shards_are_measured_by_their_own_shape():
+    a = _with_glass(_fake_hull())
+    x = np.random.default_rng(1).uniform(-2, 2, (400, 3)) + a["q"][0, 0, :3]
+    for n in ("canopy_front/0", "bed"):
+        i = a["names"].index(n)
+        lp = np.abs(P._local(x, a["q"][0, i])) - a["half"][i]
+        inside = np.all(lp < 0, axis=1)
+        o = P.outside(a, i, x, a["q"][0, i])
+        assert np.array_equal(o < 0, inside)
+        # off a face the plane distance is exact
+        face = (lp[:, 0] > 0) & (lp[:, 1] < 0) & (lp[:, 2] < 0)
+        assert o[face] == pytest.approx(lp[face, 0])
+    assert P.group_of(a, "canopy_front/1") == "canopy_front" and P.group_of(a, "bed") == "bed"
+
+
+def test_the_glass_rides_the_setup_as_one_moving_mesh(tmp_path):
+    pytest.importorskip("pxr")
+    from orrunfx.scene.usd_character import read_body
+
+    a = _with_glass(_fake_hull())
+    pts, _ = P.load_body()
+    tl = P.Timeline(COARSE, a, pts)
+    assert P.write_shards_shot(tmp_path / "glass.usda", tl, a) == 2
+    b = read_body(tmp_path / "glass.usda", prim="/Glass")
+    i = a["names"].index("canopy_front/0")
+    shard0 = b.frames[:, :8]
+    lift = dict((p.name, p.parked) for p in P.pod_pieces())["canopy_front"][2]
+    centre0 = a["q"][0, i, :3] + tl.launch_offset(0.0)
+    assert shard0[0].mean(axis=0) == pytest.approx(centre0 + (0, 0, lift), abs=1e-4)  # parked up while open
+    k = int(np.ceil(tl.shot0 * P.FPS_A))  # the first time code of the shot: on pass 1's flight
+    flown = np.array(COARSE.velocity) * (k / P.FPS_A - tl.shot0)
+    assert shard0[k].mean(axis=0) == pytest.approx(a["q"][0, i, :3] + flown, abs=1e-3)
+    assert np.abs(np.diff(shard0, axis=0)).max() < 10.0 / P.FPS_A  # no jumps (< 10 m/s)
+
+
+def test_pass_2_takes_the_glass_as_a_mesh_collider(tmp_path):
+    pytest.importorskip("pxr")
+    a = _with_glass(_fake_hull())
+    s, tl, hold, _ = P.pilot_scene(P.Shot(resolution=0.08), a, tmp_path)
+    glass = next(m for m in s.mesh_colliders if m.name == "canopy_glass")
+    assert glass.hold == pytest.approx(hold) and glass.prim == "/Glass"
+    assert not any(b.name.startswith("canopy_front") for b in s.animated_boxes)
+
+
+@pytest.mark.slow
+def test_the_canopy_shatters_into_glued_shards(hull):
+    shards = [n for n in hull["names"] if "/" in n]
+    assert len(shards) >= 10 and set(hull["glue"]) == {"canopy_front", "canopy_rear"}
+    for n in shards:  # each shard knows its pane and its shape
+        assert P.group_of(hull, n) in ("canopy_front", "canopy_rear") and len(hull["shards"][n]["planes"]) >= 4
