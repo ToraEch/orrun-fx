@@ -79,6 +79,31 @@ On a public repo the GPU workflows must stay safe: they trigger only from labels
 - **Skill docs.** The `orrunfx://skill` resource gains a character section written from our command docstrings, so an agent learns the body workflow from the same place as the rest.
 - **Undo.** Orrun FX's `Engine` snapshots the scene for undo. Characters live as a package path plus parameters in the scene, so snapshots stay small; the 30 MB package is never copied into a snapshot.
 
+## Blender add-on
+
+*Added 12 December 2026 (Tora said yes). Built after X1, as part of the polygon track.*
+
+Animators keep animating in Blender. Orrun FX is where the simulation happens, so Blender needs a
+bridge, not a second character tool. That bridge is **one thin add-on, "Orrun FX for Blender"**:
+
+- **Import:** read the character package (MHR rig and the posed mesh from P1; splats later, after
+  S3) as an armature with a bound mesh, ready to animate, in metres, Z up, A-pose.
+- **Send:** write the animation (joint curves, or a baked UsdSkel clip) and send it to Orrun FX,
+  which runs the skin and fat sim, implants, cloth and sound on it, through the same commands the
+  MCP server and CLI use. Orrun FX can run headless for this; the add-on never loads Warp or torch.
+- **Bring back:** load the results as caches on the same timeline: the simulated skin as a USD or
+  mesh cache on the character, cloth caches, and the sound mix as a sound strip. Re-sending after an
+  animation change replaces the caches.
+- **One add-on, not four:** it merges what is now spread out: the sound bridge
+  (`src/orrunfx/audio/blender/`), the Audio2Face import (`src/orrunfx/audio/voice/blender/a2f_import.py`)
+  and the Splat Painter (`packages/splatchar/blender/splat_painter`) become panels of the same
+  add-on. `orrunfx-blender` (final renders from USD caches) keeps working as it is.
+- **Licence and packaging:** GPL-3.0-or-later like the rest, shipped as a Blender extension zip
+  built in CI, with a headless Blender test the way `char-ci` tests the painter today.
+
+InsideOut stays frozen; its importer for old packages is not carried over, since Orrun FX's
+`import_character` already reads them.
+
 ## The four blockers
 
 ### 1. Cycles can't render splats
@@ -147,6 +172,7 @@ Each phase or workstream is one PR (Tora's rule), with later commits added to it
 | P1. Mesh export (was M1) | MHR mesh carried by the skin sheet, rest bake to UDIM, per-frame USD writer with collider marking, skin material script | Gate A above, on a 4090 pod |
 | P2. Look in Cycles (was M4) | Skin shader from InsideOut's measured skin model, consistent colour from one concept image through SDXL and IP-Adapter (already Orrun FX components), Substance round trip on the UDIM export | Hero rows of the scorecard: mesh-from-sheet vs InsideOut-style polygons |
 | P3. Polygon modeling in | Import a polygon sculpt or a Blender mesh as the target shape for field fitting, so polygon modelers keep their tools and still get the inside-out body | A Blender-sculpted body drives the field fit within the current fit error (2.4 mm RMS) |
+| P4. Orrun FX for Blender | One thin add-on (see "Blender add-on" below): import the character package ready to animate, send the animation to Orrun FX for skin, fat, cloth and sound sims, bring the results back as caches. Folds in the existing Blender add-ons | An animator imports a character, animates it in Blender, and gets the simulated skin, cloth and sound back on the same timeline with no other tool open |
 
 **Splat pipeline (S)**, full speed, not R&D
 
@@ -179,6 +205,7 @@ M0, P1 and S1 can start as soon as X1 lands. Rough size: X1 one day, X2 an hour,
 ## What moves where
 
 - **Into `orrun-fx/packages/splatchar`:** all of `splatchar` (body, sim, appearance, painter, field modeling, implants), its tests, tools, GPU scripts and data, with history.
+- **Into one Blender add-on (P4):** the sound bridge, the Audio2Face import and the Splat Painter, plus character import and the send-to-Orrun-FX round trip.
 - **Into `orrun-fx/src/orrunfx`:** the adapter, scene object, node, MCP group registration, render scripts in `orrunfx-blender`, collider types and installer entries. Character science stays in the package, not in the app.
 - **Into `orrun-fx/docs/characters`:** research, roadmap, format spec, merge plan, InsideOut audit, images.
 - **This repo:** frozen and archived after X1.
