@@ -43,6 +43,7 @@ import numpy as np
 import warp as wp
 
 from ..package import Character
+from ..sheet import SkinSheet
 from ..skinning import lbs
 from . import field as F
 
@@ -273,6 +274,7 @@ def solve_attachment(
     k_normal: float,
     alpha_contact: float,
     slide: wp.array(dtype=wp.vec3),
+    normal: wp.array(dtype=wp.vec3),
 ):
     i = wp.tid()
     anchor = wp.lerp(anchor0[i], anchor1[i], t)
@@ -322,6 +324,7 @@ def solve_attachment(
     v[i] = va + rel * wp.exp(-damp_n[i] * dt)
     r2 = p - tgt
     slide[i] = r2 - n * wp.dot(r2, n)
+    normal[i] = n
 
 
 # ---------------------------------------------------------------- solver
@@ -362,18 +365,39 @@ class FleshSolver:
         self._graph = None
 
     # ---- build
-    def build(self, character: Character, device: str | None = None, pinned: np.ndarray | None = None) -> None:
+    def build(
+        self,
+        character: Character,
+        device: str | None = None,
+        pinned: np.ndarray | None = None,
+        sheet: SkinSheet | None = None,
+    ) -> None:
+        """Set up on a character. The skin particles are its body mesh points, or, with
+        ``sheet``, phase 1's meshless :class:`splatchar.sheet.SkinSheet` (its own rest points,
+        neighbour edges, anchor skin weights, fat depth and pinned flags); the character
+        then only supplies the skeleton and the field."""
         wp.init()
         self.device = device or ("cuda:0" if wp.is_cuda_available() else "cpu")
         ch = character
         self.character = ch
+        self.sheet = sheet
         body = ch.body
         s = self.settings
-        rest = np.asarray(body.points, np.float64)
+        if sheet is not None:
+            rest = np.asarray(sheet.rest, np.float64)
+            self._ji, self._jw = np.asarray(sheet.joint_indices), np.asarray(sheet.joint_weights, np.float64)
+            fat = sheet.fat_depth
+            pinned = sheet.pinned if pinned is None else pinned
+            edges = np.unique(np.sort(np.asarray(sheet.edges, np.int64), axis=1), axis=0)
+        else:
+            rest = np.asarray(body.points, np.float64)
+            self._ji, self._jw = body.joint_indices, body.joint_weights
+            fat = body.fat_thickness
+            edges = mesh_edges(body.face_counts, body.face_indices)
         self.rest_points = rest
         P = len(rest)
-        fat = body.fat_thickness if body.fat_thickness is not None else np.full(P, s.ref_thickness)
-        fat = np.maximum(np.asarray(fat, np.float64), 1e-4)
+        fat = np.full(P, s.ref_thickness) if fat is None else np.asarray(fat, np.float64)
+        fat = np.maximum(fat, 1e-3)
         self.muscle_field = F.make_field(ch, s.surface)
         self.rest_prims = F.posed_primitives(self.muscle_field)
         depth0, _ = F.sdf(self.rest_prims, rest, s.normal_blend)
@@ -383,7 +407,6 @@ class FleshSolver:
         damp = 2.0 * s.damping_ratio * 2.0 * np.pi * hz
         min_depth = depth0 - s.max_compression * fat
         inv_mass = np.ones(P) if pinned is None else np.where(np.asarray(pinned, bool), 0.0, 1.0)
-        edges = mesh_edges(body.face_counts, body.face_indices)
         rest_len = np.linalg.norm(rest[edges[:, 0]] - rest[edges[:, 1]], axis=1)
         self.edge_iterations = s.edge_iterations or auto_edge_iterations(float(np.median(rest_len)))
         # positions live on the device relative to the body's centre: float32 keeps ~0.1 um
@@ -399,6 +422,9 @@ class FleshSolver:
         self.dx = v3(np.zeros((P, 3)))
         self.count = f32(np.zeros(P))
         self.slide = v3(np.zeros((P, 3)))
+        _, n0 = F.sdf(self.rest_prims, rest, s.normal_blend)
+        self.rest_normals = n0
+        self.normal = v3(n0)
         self.inv_mass = f32(inv_mass)
         self.depth0_w = f32(depth0)
         self.alpha_n = f32(alpha_n)
@@ -425,8 +451,7 @@ class FleshSolver:
     def set_pose(self, world: np.ndarray, activation: dict[str, float] | None = None) -> None:
         """Targets for the next frame from posed joint world matrices (J, 4, 4)."""
         ch = self.character
-        b = ch.body
-        anchors = lbs(self.rest_points, ch.skeleton, b.joint_indices, b.joint_weights, world)
+        anchors = lbs(self.rest_points, ch.skeleton, self._ji, self._jw, world)
         prims = F.posed_primitives(self.muscle_field, world, activation)
         self.set_targets(anchors, prims)
 
@@ -517,6 +542,7 @@ class FleshSolver:
                 s.normal_blend,
                 _alpha(s.contact_hz),
                 self.slide,
+                self.normal,
             ],
             device=dev,
         )
@@ -544,6 +570,7 @@ class FleshSolver:
         self.v.zero_()
         self.anchor0.assign(local)
         self.anchor1.assign(local)
+        self.normal.assign(np.asarray(self.rest_normals, np.float32))
         self._anchors_np = self.rest_points.copy()
         self._prims_np = self.rest_prims
         self.frame = 0
@@ -554,6 +581,11 @@ class FleshSolver:
     def points(self) -> np.ndarray:
         """Simulated body points (P, 3), metres: feed these to ``splats.pose``."""
         return self.x.numpy().astype(np.float64) + self.origin
+
+    def normals(self) -> np.ndarray:
+        """Skin normal of each particle (P, 3): the field normal at its rest point, blended
+        over ``normal_blend`` so it is smooth where rows meet. Surfels should use these."""
+        return self.normal.numpy().astype(np.float64)
 
     def velocities(self) -> np.ndarray:
         return self.v.numpy().astype(np.float64)

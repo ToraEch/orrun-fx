@@ -48,6 +48,8 @@ def main() -> None:
     for rings, segs in ((29, 16), (117, 64), (233, 128)):
         go(f"scale {rings}x{segs}", rings=rings, segments=segs)
     go("scale 233x128 hold 4s", rings=233, segments=128, hold_s=4.0)
+    for sp in (0.01, 0.006, 0.004):
+        go(f"sheet {sp * 1000:.0f} mm", sheet_spacing=sp)
     for it in (16, 24):
         go(f"edge_it {it} 233x128", FleshSettings(edge_iterations=it), rings=233, segments=128)
     if not a.quick:

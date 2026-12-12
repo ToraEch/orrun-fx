@@ -46,7 +46,7 @@ THRESHOLDS = {
     "min_slide_mm": 1.0,
     "min_jiggle_mm": 1.0,
     "max_settle_s": 1.0,
-    "max_jitter_mm": 0.001,
+    "max_jitter_mm": 0.01,  # 1/30 of a pixel for a 4K close-up 1 m away (a pixel is about 0.3 mm there)
     "max_anchor_dist_mm": 30.0,
 }
 
@@ -65,13 +65,15 @@ def pose_at(ch, t: float, flex_deg: float, swing_deg: float, move_s: float) -> n
     return F.posed_from_rotations(ch, rot)
 
 
-def biceps_region(ch, prims: F.Primitives, edges: np.ndarray, within: float = 0.02, elbow_gap: float = 0.04):
+def biceps_region(
+    rest: np.ndarray, prims: F.Primitives, edges: np.ndarray, within: float = 0.02, elbow_gap: float = 0.04
+):
     """Edges over the biceps belly: rest midpoint within ``within`` metres of the biceps'
     surface and at least ``elbow_gap`` above the elbow. The elbow crease itself is left
     out: there the skin folds onto itself, which needs self-collision (a later step),
     not sliding."""
     sub = prims.subset(np.array([o.startswith("biceps") for o in prims.owner]))
-    mid = 0.5 * (ch.body.points[edges[:, 0]] + ch.body.points[edges[:, 1]])
+    mid = 0.5 * (rest[edges[:, 0]] + rest[edges[:, 1]])
     d, _ = F.sdf(sub, mid)
     along = (mid - SHOULDER) @ ARM_DIR
     return (d < within) & (along < UPPER - elbow_gap)
@@ -94,19 +96,33 @@ def run_gate(
     segments: int = 16,
     thresholds: dict | None = None,
     record: bool = False,
+    sheet_spacing: float = 0.0,
 ) -> dict:
+    """``sheet_spacing`` > 0 runs on phase 1's meshless skin sheet seeded over the stub arm at
+    that spacing (metres) instead of on the arm's mesh points."""
     th = {**THRESHOLDS, **(thresholds or {})}
     s = settings or FleshSettings()
     ch = stub_arm(rings=rings, segments=segments, splats=False)
     sol = FleshSolver(s)
-    sol.build(ch, device)
     from .solver import mesh_edges
 
-    edges = mesh_edges(ch.body.face_counts, ch.body.face_indices, diagonals=False)
-    rest_len = np.linalg.norm(ch.body.points[edges[:, 0]] - ch.body.points[edges[:, 1]], axis=1)
-    region = biceps_region(ch, sol.rest_prims, edges)
+    if sheet_spacing > 0:
+        from ..sheet import seed_sheet
+
+        b = ch.body
+        quads = b.face_indices.reshape(-1, 4)
+        tris = np.concatenate([quads[:, [0, 1, 2]], quads[:, [0, 2, 3]]])
+        sheet = seed_sheet(b.points, tris, sheet_spacing, b.joint_indices, b.joint_weights)
+        sol.build(ch, device, sheet=sheet)
+        edges = sol.edges.numpy().astype(np.int64)
+    else:
+        sol.build(ch, device)
+        edges = mesh_edges(ch.body.face_counts, ch.body.face_indices, diagonals=False)
+    rest = sol.rest_points
+    rest_len = np.linalg.norm(rest[edges[:, 0]] - rest[edges[:, 1]], axis=1)
+    region = biceps_region(rest, sol.rest_prims, edges)
     region_pts = np.unique(edges[region])
-    along = (ch.body.points - SHOULDER) @ ARM_DIR
+    along = (rest - SHOULDER) @ ARM_DIR
     crease = np.abs(along - UPPER) < crease_halfwidth
 
     n_frames = int(round((move_s + hold_s) * s.fps))

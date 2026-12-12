@@ -565,11 +565,13 @@ def run_flesh_gate(
     hold_s: float = 2.0,
     device: str = "",
     cache_path: str = "",
+    sheet_spacing: float = 0.0,
 ) -> dict:
     """Run the phase 3 gate on the stub arm (skin slides over a flexing biceps, jiggle settles).
 
     ``settings`` overrides FleshSettings fields, for tuning. ``cache_path`` also writes the
-    run as a USD point cache. Needs the gpu extra (warp-lang; runs on CPU too)."""
+    run as a USD point cache (mesh runs only). ``sheet_spacing`` > 0 runs on a meshless skin sheet
+    seeded at that spacing in metres. Needs the gpu extra (warp-lang; runs on CPU too)."""
     import json
 
     from .flesh.gate import run_gate, write_cache
@@ -585,8 +587,9 @@ def run_flesh_gate(
         move_s=move_s,
         hold_s=hold_s,
         record=bool(cache_path),
+        sheet_spacing=sheet_spacing,
     )
-    if cache_path:
+    if cache_path and not sheet_spacing:
         r["cache_path"] = write_cache(r, cache_path)
     r.pop("frames", None)
     r.pop("kinetic_energy", None)

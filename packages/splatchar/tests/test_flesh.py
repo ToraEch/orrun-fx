@@ -124,3 +124,19 @@ def test_cli_stdout_is_pure_json():
         [sys.executable, "-m", "splatchar.cli", "flesh-settings"], capture_output=True, text=True, check=True
     ).stdout
     json.loads(out)
+
+
+def test_gate_on_meshless_skin_sheet():
+    """Phase 1's SkinSheet (particles + kNN edges, no faces) rides the field like the mesh does."""
+    r = run_gate(device="cpu", sheet_spacing=0.01)
+    assert r["passed"], r["metrics"]
+    assert r["particles"] > 1000
+
+
+def test_solver_normals_are_unit():
+    ch, sol = _solver()
+    sol.set_pose(pose_at(ch, 1.0, 90.0, 0.0, 0.5))
+    sol.step_frame()
+    n = sol.normals()
+    assert n.shape == (len(ch.body.points), 3)
+    assert np.allclose(np.linalg.norm(n, axis=1), 1.0, atol=1e-4)

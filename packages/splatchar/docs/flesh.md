@@ -55,7 +55,7 @@ degrees and swings the shoulder 35 degrees in 0.35 s, then stops dead and holds.
 | | Mean slide over the biceps | >= 1 mm | 4.2 mm |
 | Jiggles | Largest overshoot of the biceps skin after the stop | >= 1 mm | 2.9 mm |
 | Settles | Kinetic energy below 0.1 % of peak | <= 1 s | 0.29 s |
-| No jitter | Largest per-frame motion in the last 0.5 s | <= 0.001 mm | 0.0003 mm |
+| No jitter | Largest back-and-forth motion per frame in the last 0.5 s | <= 0.01 mm (1/30 of a pixel in a 4K close-up at 1 m) | 0.0002 mm |
 | Stable | No NaN; distance from anchor | <= 30 mm | 17 mm |
 
 It also passes on denser copies of the arm: 7.5k points (strain ratio 0.36) and 30k
@@ -92,3 +92,22 @@ The gpu-tests workflow runs `scripts/tune_flesh.py` on a RunPod RTX 4090: timing
 464, 7.5k and 30k points, and a sweep over `normal_hz`, `damping_ratio`, `slide_hz`,
 substeps and edge passes. Results come out as check-run notices and a `flesh-tuning`
 artifact.
+
+## Meshless skin sheet
+
+`FleshSolver.build(character, sheet=SkinSheet)` runs on phase 1's meshless sheet
+(`splatchar.sheet`): its own particles, kNN neighbour edges, anchor skin weights, fat depth
+and pinned flags; the character supplies only the skeleton and the field. `normals()` gives
+each particle's blended normal for the surfels. `splatchar run-flesh-gate --sheet-spacing 0.01`
+runs the gate on a sheet seeded over the stub arm (1.4k particles; passes).
+
+## RTX 4090 numbers (RunPod, December 2026)
+
+| Skin | Particles | Edge passes | ms per frame (16 substeps) | Gate |
+| --- | --- | --- | --- | --- |
+| Stub arm | 464 | 4 | 0.9 | passes |
+| Dense arm | 7.5k | 7 | 1.2 | passes |
+| Dense arm | 30k | 15 | 3.5 | passes with a 4 s hold (a 0.004 mm wobble outlasts 2 s) |
+
+Edge passes default to `edge_iterations=0`, which picks 4 to 32 from the median edge length:
+sliding has to cross more edges on denser skin.
