@@ -281,3 +281,37 @@ def test_sound_material_is_a_drop_down_that_edits_the_box(app, window):
     window._edit("heavy", "sound_material", None, "teapot")  # not on the list: refused, not raised
     wait(app, lambda: not window.busy)
     assert window.engine.get_param("heavy", "sound_material") == "wood"
+
+
+def test_a_breakable_wall_from_the_node_menu_shows_its_panels_and_pieces(app, window):
+    from PySide6.QtWidgets import QComboBox
+
+    window.new_scene()
+    wait(app, lambda: not window.busy)
+    window.add_node("breakable")
+    wait(app, lambda: not window.busy and window.engine.scene.breakables)
+    name = window.engine.scene.breakables[0].name
+    shown = [window.outliner.topLevelItem(i).text(0) for i in range(window.outliner.topLevelItemCount())]
+    assert "Breakables" in shown
+    window.select(name)
+    app.processEvents()
+    combos = [w for w in window.params.findChildren(QComboBox) if w.isVisibleTo(window.params)]
+    assert {c.currentText() for c in combos} >= {"concrete", "auto", "on"}
+    window._edit(name, "material", None, "glass")
+    wait(app, lambda: not window.busy and window.engine.sim is not None)
+    assert window.engine.get_object(name)["material"] == "glass"
+    window.step()
+    wait(app, lambda: not window.busy and window.engine.sim is not None and window.engine.sim.frame >= 1)
+    app.processEvents()
+    assert "pieces" in window.status_left.text()
+
+
+def test_params_without_a_spec_show_text_and_toggles_not_number_boxes(window):
+    # A node removed by the worker mid-refresh has no spec; its text value went into a number box and
+    # crashed the window (ui-stress seed 7415 on main, issue 96).
+    from orrunfx.app.main_window import NODE_OWNER
+    from orrunfx.app.widgets import PropPanel
+
+    panel = PropPanel("Parameters")
+    window._rows(panel, "group", NODE_OWNER + "gone", {"class": "point", "on": True, "size": 2.0},
+                 ["class", "on", "size"])

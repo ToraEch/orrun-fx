@@ -27,17 +27,19 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from ..scene.scene import FluidBlock, RigidBox, Scene, Tank
+from ..scene.scene import Breakable, FluidBlock, RigidBox, Scene, Tank
+from . import animation as A
 from . import params as P
 from .geometry import GeometryError
 from .params import ParamSpec
 
-COUPLING_MODES = ("one_way", "lagged", "strong")
+COUPLING_MODES = ("one_way", "lagged", "strong", "field")
 # parameters added after graphs were first saved: a file without them gets the default
 ADDED_PARAMS = {"rigid_box": ("sound_material",)}
 SOLVER_KINDS = ("rigid", "fluid")
@@ -62,16 +64,19 @@ class Bundle:
     fluids: tuple[FluidBlock, ...] = ()
     tanks: tuple[Tank, ...] = ()
     makers: tuple[tuple[str, str], ...] = ()
+    breakables: tuple[Breakable, ...] = ()  # solids that break (destruction); rigid solver
 
     def objects(self) -> tuple:
-        return (*self.rigid_boxes, *self.fluids)
+        return (*self.rigid_boxes, *self.breakables, *self.fluids)
 
-    def map(self, box: Callable | None = None, fluid: Callable | None = None, tank: Callable | None = None) -> Bundle:
+    def map(self, box: Callable | None = None, fluid: Callable | None = None, tank: Callable | None = None,
+            breakable: Callable | None = None) -> Bundle:
         return Bundle(
             tuple(box(b) for b in self.rigid_boxes) if box else self.rigid_boxes,
             tuple(fluid(f) for f in self.fluids) if fluid else self.fluids,
             tuple(tank(t) for t in self.tanks) if tank else self.tanks,
             self.makers,
+            tuple(breakable(b) for b in self.breakables) if breakable else self.breakables,
         )
 
     @staticmethod
@@ -79,7 +84,7 @@ class Bundle:
         out = Bundle()
         for b in bundles:
             out = Bundle(out.rigid_boxes + b.rigid_boxes, out.fluids + b.fluids, out.tanks + b.tanks,
-                         out.makers + b.makers)
+                         out.makers + b.makers, out.breakables + b.breakables)
         return out
 
 
@@ -141,6 +146,12 @@ class Ctx:
     """What a cook function may know besides its inputs and parameters."""
 
     node_id: str
+    frame: float = 0.0
+    fps: float = 24.0
+
+    @property
+    def time(self) -> float:
+        return self.frame / self.fps
 
 
 def node(name: str, label: str, category: str, cls: str, *, inputs=(), outputs=(), params=None, defaults=None,
@@ -205,6 +216,55 @@ def _fluid_block(ctx, inputs, p):
     return {"objects": Bundle(fluids=(f,), makers=((ctx.node_id, ctx.node_id),))}
 
 
+_BREAKABLE_DEFAULTS = {
+    "position": (0.0, 0.0, 0.5), "half_extents": (0.5, 0.1, 0.5), "rotation": (0.0, 0.0, 0.0),
+    "material": "concrete", "density": 0.0, "velocity": (0.0, 0.0, 0.0), "pieces": 40, "style": "auto", "seed": 0,
+    "impact": (0.0, 0.0, 0.5), "impact_focus": 0.0, "grain": (0.0, 0.0, 0.0), "detail": 0.05, "strength": 1.0,
+    "debris": 1.0, "dust": 1.0, "glue": "on", "anchored": "on", "sound_material": "auto",
+}  # fmt: skip
+
+
+def breakable_from_params(name: str, p: dict) -> Breakable:
+    """A box-shaped Breakable from a node's parameters (see params.SPECS["breakable"])."""
+    return Breakable(
+        name, tuple(p["position"]), tuple(p["half_extents"]), tuple(p["rotation"]), p["material"],
+        density=p["density"] or None, velocity=tuple(p["velocity"]), pieces=p["pieces"], style=p["style"],
+        seed=p["seed"], impact=tuple(p["impact"]) if p["impact_focus"] > 0 else None,
+        impact_focus=p["impact_focus"] if p["impact_focus"] > 0 else 1.0,
+        grain=tuple(p["grain"]) if any(p["grain"]) else None, detail=p["detail"], strength=p["strength"],
+        debris=p.get("debris", 1.0), dust=p.get("dust", 1.0), glue=p["glue"] == "on", anchored=p["anchored"] == "on",
+        sound_material=p["sound_material"],
+    )
+
+
+def breakable_params(b: Breakable) -> dict:
+    """The node parameters that make this (box-shaped) Breakable: the inverse of breakable_from_params."""
+    return {
+        "position": b.position, "half_extents": b.half_extents, "rotation": b.rotation, "material": b.material,
+        "density": b.density or 0.0, "velocity": b.velocity, "pieces": b.pieces, "style": b.style, "seed": b.seed,
+        "impact": b.impact if b.impact is not None else b.position,
+        "impact_focus": b.impact_focus if b.impact is not None else 0.0,
+        "grain": b.grain if b.grain is not None else (0.0, 0.0, 0.0), "detail": b.detail, "strength": b.strength,
+        "debris": b.debris, "dust": b.dust, "glue": "on" if b.glue else "off",
+        "anchored": "on" if b.anchored else "off",
+        "sound_material": b.sound_material,
+    }  # fmt: skip
+
+
+@node("breakable", "Breakable", "source", "geometry", outputs=[OBJ_OUT], makes="breakable",
+      params=P.SPECS["breakable"], defaults=_BREAKABLE_DEFAULTS)
+def _breakable(ctx, inputs, p):
+    """A solid that breaks: cut into pieces in its material's pattern, glued until forces break the glue."""
+    from ..destruction.build import check
+
+    b = breakable_from_params(ctx.node_id, p)
+    try:
+        check(b)
+    except ValueError as e:
+        raise GraphError(f"node {ctx.node_id!r}: {e}") from None
+    return {"objects": Bundle(breakables=(b,), makers=((ctx.node_id, ctx.node_id),))}
+
+
 @node("tank", "Tank", "source", "attribute", outputs=[OBJ_OUT],
       params={"lo": ParamSpec("Min corner", **_VEC, help="Lower corner of the tank"),
               "hi": ParamSpec("Max corner", **_VEC, help="Upper corner of the tank")},
@@ -241,6 +301,8 @@ def _transform(ctx, inputs, p):
         box=lambda b: replace(b, position=pt(b.position), half_extents=size(b.half_extents)),
         fluid=lambda f: replace(f, lo=pt(f.lo), hi=pt(f.hi), spacing=f.spacing * s),
         tank=lambda k: replace(k, lo=pt(k.lo), hi=pt(k.hi)),
+        breakable=lambda b: replace(b, position=pt(b.position), half_extents=size(b.half_extents),
+                                    scale=b.scale * s, impact=None if b.impact is None else pt(b.impact)),
     )}  # fmt: skip
 
 
@@ -253,7 +315,7 @@ def _array(ctx, inputs, p):
     src = _need(inputs, "objects", ctx)
     if src.tanks:
         raise GraphError(f"node {ctx.node_id!r}: a tank cannot be copied; wire it around the Array")
-    boxes, fluids, makers = [], [], list(src.makers)
+    boxes, fluids, breakables, makers = [], [], [], list(src.makers)
     used = {o.name for o in src.objects()}
 
     def name(n: str, i: int) -> str:
@@ -272,7 +334,9 @@ def _array(ctx, inputs, p):
         off = tuple(c * i for c in p["offset"])
         boxes += [replace(b, name=name(b.name, i), position=_add(b.position, off)) for b in src.rigid_boxes]
         fluids += [replace(f, name=name(f.name, i), lo=_add(f.lo, off), hi=_add(f.hi, off)) for f in src.fluids]
-    return {"objects": Bundle(tuple(boxes), tuple(fluids), (), tuple(makers))}
+        breakables += [replace(b, name=name(b.name, i), position=_add(b.position, off),
+                               impact=None if b.impact is None else _add(b.impact, off)) for b in src.breakables]
+    return {"objects": Bundle(tuple(boxes), tuple(fluids), (), tuple(makers), tuple(breakables))}
 
 
 @node("randomize", "Randomize", "modify", "attribute", inputs=[OBJ_IN], outputs=[OBJ_OUT],
@@ -300,7 +364,34 @@ def _randomize(ctx, inputs, p):
 def _set_density(ctx, inputs, p):
     """Give every object on the wire the same density."""
     return {"objects": _need(inputs, "objects", ctx).map(box=lambda b: replace(b, density=p["density"]),
-                                                         fluid=lambda f: replace(f, density=p["density"]))}
+                                                         fluid=lambda f: replace(f, density=p["density"]),
+                                                         breakable=lambda b: replace(b, density=p["density"]))}
+
+
+_FRACTURE_PARAMS = ("pieces", "style", "seed", "impact", "impact_focus", "detail")
+
+
+@node("fracture", "Fracture", "modify", "attribute", inputs=[OBJ_IN], outputs=[OBJ_OUT],
+      params={k: P.SPECS["breakable"][k] for k in _FRACTURE_PARAMS},
+      defaults={k: _BREAKABLE_DEFAULTS[k] for k in _FRACTURE_PARAMS} | {"impact_focus": 1.0})
+def _fracture(ctx, inputs, p):
+    """Set how every breakable on the wire breaks: piece count, crack pattern, impact point, rough faces."""
+
+    def f(b: Breakable) -> Breakable:
+        return replace(b, pieces=p["pieces"], style=p["style"], seed=p["seed"], detail=p["detail"],
+                       impact=tuple(p["impact"]) if p["impact_focus"] > 0 else None,
+                       impact_focus=p["impact_focus"] if p["impact_focus"] > 0 else 1.0)
+
+    return {"objects": _need(inputs, "objects", ctx).map(breakable=f)}
+
+
+@node("glue", "Glue", "modify", "attribute", inputs=[OBJ_IN], outputs=[OBJ_OUT],
+      params={k: P.SPECS["breakable"][k] for k in ("glue", "strength", "anchored")},
+      defaults={"glue": "on", "strength": 1.0, "anchored": "on"})
+def _glue(ctx, inputs, p):
+    """How strongly every breakable on the wire holds together (times its material's strength)."""
+    return {"objects": _need(inputs, "objects", ctx).map(breakable=lambda b: replace(
+        b, glue=p["glue"] == "on", strength=p["strength"], anchored=p["anchored"] == "on"))}
 
 
 @node("sound_material", "Sound Material", "modify", "attribute", inputs=[OBJ_IN], outputs=[OBJ_OUT],
@@ -308,7 +399,8 @@ def _set_density(ctx, inputs, p):
 def _sound_material(ctx, inputs, p):
     """Say what everything on the wire sounds like when it hits, slides or rolls (steel, wood, glass...).
     The sound engine reads it; the simulation does not."""
-    return {"objects": _need(inputs, "objects", ctx).map(box=lambda b: replace(b, sound_material=p["material"]))}
+    return {"objects": _need(inputs, "objects", ctx).map(box=lambda b: replace(b, sound_material=p["material"]),
+                                                         breakable=lambda b: replace(b, sound_material=p["material"]))}
 
 
 # -- solvers and output -------------------------------------------------------------------------
@@ -324,7 +416,7 @@ def _solver(kind):
 
 
 node("rigid_solver", "Rigid Solver", "solver", "filter", inputs=_SOLVER_IN, outputs=_SOLVER_OUT, solver="rigid",
-     help="Simulates the rigid bodies wired into it; tanks wired in are its colliders.")(_solver("rigid"))
+     help="Simulates the rigid bodies and breakable solids wired into it; tanks wired in are its colliders.")(_solver("rigid"))
 node("fluid_solver", "Fluid Solver", "solver", "filter", inputs=_SOLVER_IN, outputs=_SOLVER_OUT, solver="fluid",
      help="Simulates the fluids wired into it; tanks wired in are its colliders.")(_solver("fluid"))
 
@@ -345,6 +437,7 @@ class Cooked:
     tank: Tank | None = None
     rigid_boxes: list[RigidBox] = field(default_factory=list)
     fluids: list[FluidBlock] = field(default_factory=list)
+    breakables: list[Breakable] = field(default_factory=list)
     coupling: list[dict[str, str]] = field(default_factory=list)
     makers: dict[str, str] = field(default_factory=dict)  # object name -> node that made it
     cooked: list[str] = field(default_factory=list)  # nodes that ran this time
@@ -355,6 +448,10 @@ class Cooked:
         scene.tank = self.tank
         scene.rigid_boxes = list(self.rigid_boxes)
         scene.fluids = list(self.fluids)
+        # modeled solids from files live in the scene itself until meshes travel on the graph's wires
+        mine = {b.name for b in self.breakables}
+        scene.breakables = list(self.breakables) + [b for b in scene.breakables
+                                                    if b.shape == "mesh" and b.name not in mine]
         # rules between solvers the graph does not make yet (cloth, animated colliders) stay as they are
         kept = [r for r in scene.coupling if r["source"] not in SOLVER_KINDS or r["target"] not in SOLVER_KINDS]
         scene.coupling = [dict(r) for r in self.coupling] + [r for r in kept if r not in self.coupling]
@@ -429,6 +526,8 @@ class Graph:
         self._node(node_id)
         del self.nodes[node_id]
         self.data["links"] = [e for e in self.links if node_id not in (e["from"], e["to"])]
+        if self.data.get("display") == node_id:
+            self.data.pop("display")
 
     def set_param(self, node_id: str, param: str, value: Any) -> None:
         n = self._node(node_id)
@@ -442,6 +541,224 @@ class Graph:
         except (ValueError, TypeError) as e:
             raise GraphError(str(e)) from None
         return value
+
+    # -- flags (display, bypass, template) ---------------------------------------------------------------
+    FLAGS = ("display", "bypass", "template")
+
+    def set_flag(self, node_id: str, flag: str, on: bool = True) -> None:
+        """display: the one node the viewport shows (its geometry or objects); bypass: the node passes its
+        first matching input straight through, as if it were not there; template: shown in the viewport as a
+        faint wireframe for reference (any number of nodes)."""
+        if flag not in self.FLAGS:
+            raise GraphError(f"unknown flag {flag!r}; flags are {', '.join(self.FLAGS)}")
+        if not isinstance(on, bool):
+            raise GraphError("a flag is true or false")
+        n = self._node(node_id)
+        t = self.type_of(node_id)
+        if flag == "display":
+            if on and not any(s.type in ("geometry", "objects") for s in t.outputs):
+                raise GraphError(f"{t.label} has no geometry or objects to display")
+            if on:
+                self.data["display"] = node_id
+            elif self.data.get("display") == node_id:
+                self.data.pop("display")
+            return
+        if flag == "bypass" and on and t.category in ("solver", "output"):
+            raise GraphError(f"a {t.label} cannot be bypassed; disconnect it instead")
+        if flag == "template" and on and not any(s.type in ("geometry", "objects") for s in t.outputs):
+            raise GraphError(f"{t.label} has no geometry or objects to show as a template")
+        f = n.setdefault("flags", {})
+        if on:
+            f[flag] = True
+        else:
+            f.pop(flag, None)
+            if not f:
+                n.pop("flags")
+
+    def flag(self, node_id: str, flag: str) -> bool:
+        if flag == "display":
+            return self.data.get("display") == node_id
+        return bool(self._node(node_id).get("flags", {}).get(flag))
+
+    def display_node(self) -> str | None:
+        d = self.data.get("display")
+        return d if d in self.nodes else None
+
+    def templates(self) -> list[str]:
+        return [k for k, n in self.nodes.items() if n.get("flags", {}).get("template")]
+
+    # -- animation (keyframes and expressions) -----------------------------------------------------------
+    def _channel(self, node_id: str, channel: str) -> tuple[ParamSpec, int | None]:
+        """Check that a channel names an animatable number on the node: (its spec, component)."""
+        t = self.type_of(node_id)
+        try:
+            param, comp = A.split_channel(channel)
+        except A.AnimationError as e:
+            raise GraphError(str(e)) from None
+        if param not in t.params:
+            raise GraphError(f"{t.label} has no parameter {param!r}; it has {sorted(t.params)}")
+        spec = t.params[param]
+        if spec.choices or spec.text or spec.toggle:
+            raise GraphError(f"{node_id}.{param} is not a number, so it cannot be animated")
+        if spec.vector and comp is None:
+            raise GraphError(f"{node_id}.{param} is a vector: animate one component, {param}.x, {param}.y or {param}.z")
+        if not spec.vector and comp is not None:
+            raise GraphError(f"{node_id}.{param} is a single number: use the channel {param!r}")
+        return spec, comp
+
+    def _check_value(self, node_id: str, channel: str, spec: ParamSpec, value: float, frame=None) -> float:
+        at = f" at frame {frame:g}" if frame is not None else ""
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+            raise GraphError(f"{node_id}.{channel}{at}: {value!r} is not a finite number")
+        if not spec.min <= value <= spec.max:
+            raise GraphError(f"{node_id}.{channel} = {value:g}{at} is outside its limits "
+                             f"[{P._fmt(spec.min)}, {P._fmt(spec.max)}] {spec.unit}".rstrip())
+        return int(round(value)) if spec.integer else value
+
+    def set_keyframe(self, node_id: str, channel: str, frame: float, value: float, interp: str = "smooth") -> list:
+        spec, _ = self._channel(node_id, channel)
+        self._check_value(node_id, channel, spec, value, frame)
+        n = self._node(node_id)
+        try:
+            keys = A.set_key(n.get("anim", {}).get(channel, []), frame, value, interp)
+        except A.AnimationError as e:
+            raise GraphError(f"{node_id}.{channel}: {e}") from None
+        n.setdefault("anim", {})[channel] = keys
+        return keys
+
+    def delete_keyframe(self, node_id: str, channel: str, frame: float) -> list:
+        self._channel(node_id, channel)
+        n = self._node(node_id)
+        keys = n.get("anim", {}).get(channel, [])
+        if not any(k[0] == frame for k in keys):
+            raise GraphError(f"{node_id}.{channel} has no keyframe at frame {frame:g}; keys are at "
+                             f"{[k[0] for k in keys] or 'no frames'}")
+        keys = [k for k in keys if k[0] != frame]
+        self._store_keys(n, channel, keys)
+        return keys
+
+    def set_keys(self, node_id: str, channel: str, keys: list) -> list:
+        """Replace a channel's keyframes (the curve editor's drag)."""
+        spec, _ = self._channel(node_id, channel)
+        try:
+            keys = A.check_keys([list(k) for k in keys])
+        except A.AnimationError as e:
+            raise GraphError(f"{node_id}.{channel}: {e}") from None
+        for f, v, _i in keys:
+            self._check_value(node_id, channel, spec, v, f)
+        self._store_keys(self._node(node_id), channel, keys)
+        return keys
+
+    @staticmethod
+    def _store_keys(n: dict, channel: str, keys: list) -> None:
+        if keys:
+            n.setdefault("anim", {})[channel] = keys
+        else:
+            n.get("anim", {}).pop(channel, None)
+            if not n.get("anim"):
+                n.pop("anim", None)
+
+    def set_expression(self, node_id: str, channel: str, text: str) -> None:
+        """Give a channel an expression; empty text removes it. The expression is checked by evaluating it
+        at frame 0, so a typo, an unknown name or a loop of ch() references is refused here."""
+        self._channel(node_id, channel)
+        n = self._node(node_id)
+        if not text or not text.strip():
+            n.get("expr", {}).pop(channel, None)
+            if not n.get("expr"):
+                n.pop("expr", None)
+            return
+        try:
+            A.parse(text)
+        except A.AnimationError as e:
+            raise GraphError(f"{node_id}.{channel}: {e}") from None
+        old = n.get("expr", {}).get(channel)
+        n.setdefault("expr", {})[channel] = text.strip()
+        try:
+            self.params_at(node_id, 0.0)
+        except GraphError:
+            if old is None:
+                n["expr"].pop(channel)
+                if not n["expr"]:
+                    n.pop("expr")
+            else:
+                n["expr"][channel] = old
+            raise
+
+    def clear_animation(self, node_id: str, channel: str | None = None) -> None:
+        n = self._node(node_id)
+        if channel is None:
+            n.pop("anim", None)
+            n.pop("expr", None)
+            return
+        self._channel(node_id, channel)
+        self._store_keys(n, channel, [])
+        n.get("expr", {}).pop(channel, None)
+        if not n.get("expr"):
+            n.pop("expr", None)
+
+    def animated(self, node_id: str) -> bool:
+        n = self._node(node_id)
+        return bool(n.get("anim") or n.get("expr"))
+
+    def channel_value(self, node_id: str, channel: str, frame: float, fps: float = 24.0, _stack=()) -> float:
+        """One channel's value at a frame: keyframes (or the plain value), then the expression on top."""
+        spec, comp = self._channel(node_id, channel)
+        n = self._node(node_id)
+        here = f"{node_id}.{channel}"
+        if here in _stack:
+            raise GraphError(f"expressions refer to each other in a loop: {' -> '.join((*_stack, here))}")
+        param = A.split_channel(channel)[0]
+        keys = n.get("anim", {}).get(channel)
+        if keys:
+            value = A.evaluate_keys(keys, frame)
+        else:
+            plain = n["params"][param]
+            value = plain[comp] if comp is not None else plain
+        text = n.get("expr", {}).get(channel)
+        if text:
+            def ch(ref: str) -> float:
+                try:
+                    node, chan = _split_ref(ref, self)
+                    return self.channel_value(node, chan, frame, fps, (*_stack, here))
+                except GraphError as e:
+                    raise A.RefError(str(e)) from None
+
+            try:
+                value = A.parse(text).evaluate({"F": frame, "T": frame / fps, "FPS": fps, "value": value}, ch)
+            except A.AnimationError as e:
+                raise GraphError(f"{here}: {e}") from None
+            except A.RefError as e:
+                if _stack:
+                    raise
+                raise GraphError(str(e)) from None
+        return self._check_value(node_id, channel, spec, value, frame)
+
+    def params_at(self, node_id: str, frame: float, fps: float = 24.0) -> dict:
+        """A node's parameters at a frame, with keyframes and expressions applied (plain JSON values)."""
+        n = self._node(node_id)
+        params = n["params"]
+        chans = set(n.get("anim", {})) | set(n.get("expr", {}))
+        if not chans:
+            return params
+        out = dict(params)
+        for chan in sorted(chans):
+            param, comp = A.split_channel(chan)
+            v = self.channel_value(node_id, chan, frame, fps)
+            if comp is None:
+                out[param] = v
+            else:
+                vec = list(out[param])
+                vec[comp] = v
+                out[param] = vec
+        return out
+
+    def time_dependent(self, node_id: str) -> bool:
+        """Whether the node's parameters can change with the frame (keys that differ, or an expression)."""
+        n = self._node(node_id)
+        if n.get("expr"):
+            return True
+        return any(len({k[1] for k in keys}) > 1 for keys in n.get("anim", {}).values())
 
     def connect(self, source: str, output: str, target: str, input: str, mode: str | None = None) -> dict:
         out, inp = self.type_of(source).output(output), self.type_of(target).input(input)
@@ -507,8 +824,30 @@ class Graph:
                 raise GraphError(f"node {k!r}: parameters {sorted(n.get('params', {}))} do not match {sorted(t.params)}")
             for p, v in n["params"].items():
                 self._checked(t, p, v)
+            fl = n.get("flags", {})
+            if not isinstance(fl, dict) or any(f not in ("bypass", "template") or v is not True for f, v in fl.items()):
+                raise GraphError(f"node {k!r}: flags must be {{\"bypass\": true, \"template\": true}}")
+            anim, expr = n.get("anim", {}), n.get("expr", {})
+            if not isinstance(anim, dict) or not isinstance(expr, dict):
+                raise GraphError(f"node {k!r}: anim and expr must be {{channel: ...}}")
+            for chan, keys in anim.items():
+                spec, _ = self._channel(k, chan)
+                try:
+                    anim[chan] = A.check_keys(keys)
+                except A.AnimationError as e:
+                    raise GraphError(f"node {k!r}, channel {chan!r}: {e}") from None
+                for f, v, _i in anim[chan]:
+                    self._check_value(k, chan, spec, v, f)
+            for chan, text in expr.items():
+                self._channel(k, chan)
+                try:
+                    A.parse(text)
+                except A.AnimationError as e:
+                    raise GraphError(f"node {k!r}, channel {chan!r}: {e}") from None
         if len(self.of_type("output")) > 1:
             raise GraphError("the graph has more than one Output node")
+        if "display" in self.data and self.data["display"] not in self.nodes:
+            self.data.pop("display")  # a display flag on a node that is gone: drop it, nothing else depends on it
         for e in self.links:
             out, inp = self.type_of(e["from"]).output(e["out"]), self.type_of(e["to"]).input(e["in"])
             if out.type != inp.type:
@@ -542,11 +881,12 @@ class Graph:
         return None
 
     # -- cooking ---------------------------------------------------------------------------------
-    def cook(self, cache: dict | None = None) -> Cooked:
-        """Cook the Output node and assemble the scene. ``cache`` (key -> outputs) is reused and pruned."""
+    def cook(self, cache: dict | None = None, frame: float = 0.0, fps: float = 24.0) -> Cooked:
+        """Cook the Output node at ``frame`` and assemble the scene. ``cache`` (key -> outputs) is reused and
+        pruned. Simulations start from the scene cooked at their start frame."""
         cache = cache if cache is not None else {}
         res = Cooked()
-        run = _Run(self, cache, res)
+        run = _Run(self, cache, res, frame, fps)
         outputs = self.of_type("output")
         if outputs:
             self._assemble(run.value(outputs[0])["solvers"], res)
@@ -557,13 +897,47 @@ class Graph:
             cache[run.keys[node_id]] = v
         return res
 
-    def evaluate(self, node_id: str, cache: dict | None = None) -> dict:
+    def evaluate(self, node_id: str, cache: dict | None = None, frame: float = 0.0, fps: float = 24.0) -> dict:
         """Cook one node (and what feeds it) whether or not it reaches the Output: ``{output name: value}``.
         For inspecting any node (the spreadsheet, the viewport's display flag). ``cache`` is added to, not pruned."""
         self._node(node_id)
         cache = cache if cache is not None else {}
-        run = _Run(self, cache, Cooked())
+        run = _Run(self, cache, Cooked(), frame, fps)
         out = run.value(node_id)
+        for k, v in run.values.items():
+            cache[run.keys[k]] = v
+        return out
+
+    def status(self, cache: dict | None = None, frame: float = 0.0, fps: float = 24.0,
+               limit: int = 2000) -> dict[str, dict]:
+        """Per node: whether it cooks (error message, or an error upstream of it) and whether it changes over
+        time. Every node is tried, wired to the Output or not, in input-first order, so a broken node is named
+        and the nodes after it are marked as waiting on it. ``limit`` caps the work on huge graphs."""
+        cache = cache if cache is not None else {}
+        run = _Run(self, cache, Cooked(), frame, fps)
+        out: dict[str, dict] = {}
+        ups: dict[str, list[str]] = {}
+        for e in self._data_links():
+            ups.setdefault(e["to"], []).append(e["from"])
+        order = _topo(list(self.nodes), ups)
+        for i, k in enumerate(order):
+            st = {"error": None, "upstream_error": None, "time_dependent": False}
+            if i >= limit:
+                out[k] = st
+                continue
+            bad = next((u for u in ups.get(k, []) if out.get(u, {}).get("error") or out.get(u, {}).get("upstream_error")), None)
+            try:
+                st["time_dependent"] = self.time_dependent(k) or any(out.get(u, {}).get("time_dependent") for u in ups.get(k, []))
+            except GraphError:
+                pass
+            if bad is not None:
+                st["upstream_error"] = bad
+            else:
+                try:
+                    run.value(k)
+                except (GraphError, ValueError, TypeError, KeyError) as e:
+                    st["error"] = str(e)
+            out[k] = st
         for k, v in run.values.items():
             cache[run.keys[k]] = v
         return out
@@ -579,7 +953,8 @@ class Graph:
         names: dict[str, Any] = {}
         for kind, s in by_kind.items():
             b: Bundle = s["bundle"]
-            mine, other = (b.rigid_boxes, b.fluids) if kind == "rigid" else (b.fluids, b.rigid_boxes)
+            mine, other = ((*b.rigid_boxes, *b.breakables), b.fluids) if kind == "rigid" else \
+                (b.fluids, (*b.rigid_boxes, *b.breakables))
             if other:
                 res.warnings.append(f"{s['node']}: ignores {len(other)} object(s) that are not {kind} "
                                     f"({', '.join(o.name for o in other)})")
@@ -593,7 +968,8 @@ class Graph:
                     continue
                 names[o.name] = o
                 res.makers[o.name] = makers.get(o.name, o.name)
-                (res.rigid_boxes if kind == "rigid" else res.fluids).append(o)
+                (res.fluids if kind != "rigid" else res.breakables if isinstance(o, Breakable)
+                 else res.rigid_boxes).append(o)
             for t in b.tanks:
                 if t not in tanks:
                     tanks.append(t)
@@ -620,20 +996,30 @@ class Graph:
                  "socket_types": {s.name: s.type for s in (*t.inputs, *t.outputs)},
                  "multi": [s.name for s in t.inputs if s.multi],
                  "params": copy.deepcopy(n["params"]), "pos": list(n["pos"]), "help": t.help}  # fmt: skip
+            for extra in ("anim", "expr"):
+                if n.get(extra):
+                    d[extra] = copy.deepcopy(n[extra])
+            d["flags"] = {"display": self.data.get("display") == k, **{f: bool(n.get("flags", {}).get(f))
+                                                                     for f in ("bypass", "template")}}
             if t.makes:
                 d["object"] = k
             if t.solver:
                 d["solver"] = t.solver
             nodes.append(d)
         edges = [{**e, "fixed": False} for e in self.links]
-        return {"nodes": nodes, "edges": edges}
+        out = {"nodes": nodes, "edges": edges}
+        if self.display_node():
+            out["display"] = self.display_node()
+        return out
 
 
 class _Run:
     """One cook pass: content keys and values per node, answered from ``cache`` where possible."""
 
-    def __init__(self, graph: Graph, cache: dict, res: Cooked):
+    def __init__(self, graph: Graph, cache: dict, res: Cooked, frame: float = 0.0, fps: float = 24.0):
         self.g, self.cache, self.res = graph, cache, res
+        self.frame, self.fps = frame, fps
+        self.params: dict[str, dict] = {}
         self.keys: dict[str, str] = {}
         self.values: dict[str, dict] = {}
         self.by_input: dict[tuple[str, str], list[dict]] = {}
@@ -649,9 +1035,17 @@ class _Run:
             n = self.g.nodes[node_id]
             ups = [[s.name, [[self.key(e["from"]), e["out"]] for e in self.incoming(node_id, s.name)]]
                    for s in self.g.type_of(node_id).inputs]
-            blob = json.dumps([n["type"], node_id, n["params"], ups], sort_keys=True)
+            bypass = bool(n.get("flags", {}).get("bypass"))
+            blob = json.dumps([n["type"], node_id, self.params_of(node_id), ups, bypass], sort_keys=True)
             keys[node_id] = hashlib.sha1(blob.encode()).hexdigest()
         return keys[node_id]
+
+    def params_of(self, node_id: str) -> dict:
+        """Parameters at this run's frame (keyframes and expressions applied); the key hashes these, so an
+        animated node recooks only when its values actually change."""
+        if node_id not in self.params:
+            self.params[node_id] = self.g.params_at(node_id, self.frame, self.fps)
+        return self.params[node_id]
 
     def value(self, node_id: str) -> dict:
         if node_id in self.values:
@@ -670,14 +1064,69 @@ class _Run:
                     continue
                 got = [self.value(e["from"])[e["out"]] for e in self.incoming(node_id, s.name)]
                 inputs[s.name] = got if s.multi else (got[0] if got else None)
-            p = {n: (tuple(v) if isinstance(v, list) else v) for n, v in self.g.nodes[node_id]["params"].items()}
+            p = {n: (tuple(v) if isinstance(v, list) else v) for n, v in self.params_of(node_id).items()}
             try:
-                out = t.cook(Ctx(node_id), inputs, p)
+                if self.g.nodes[node_id].get("flags", {}).get("bypass"):
+                    out = _bypassed(t, inputs)
+                else:
+                    out = t.cook(Ctx(node_id, self.frame, self.fps), inputs, p)
             except GeometryError as e:  # an attribute or group a node needs is missing, etc.
                 raise GraphError(f"node {node_id!r}: {e}") from None
             self.res.cooked.append(node_id)
         self.values[node_id] = out
         return out
+
+
+def _bypassed(t: NodeType, inputs: dict) -> dict:
+    """A bypassed node's outputs: each output takes the first input of the same type, or an empty value."""
+    from .geometry import Geometry
+
+    out = {}
+    for o in t.outputs:
+        val = None
+        for s in t.inputs:
+            if s.type == o.type and s.name in inputs:
+                got = inputs[s.name]
+                if s.multi:
+                    got = (Bundle.merge(got) if o.type == "objects" else Geometry.merge(got)) if got else None
+                if got is not None:
+                    val = got
+                    break
+        if val is None:
+            val = Bundle() if o.type == "objects" else Geometry() if o.type == "geometry" else None
+        out[o.name] = val
+    return out
+
+
+def _topo(nodes: list[str], ups: dict[str, list[str]]) -> list[str]:
+    """Nodes with every input before the node (data wires have no loops)."""
+    order, state = [], {}
+    for root in nodes:
+        stack = [(root, False)]
+        while stack:
+            k, done = stack.pop()
+            if done:
+                state[k] = 2
+                order.append(k)
+                continue
+            if state.get(k):
+                continue
+            state[k] = 1
+            stack.append((k, True))
+            stack += [(u, False) for u in ups.get(k, []) if not state.get(u)]
+    return order
+
+
+def _split_ref(ref: str, g: Graph) -> tuple[str, str]:
+    """``"box1.position.z"`` -> ("box1", "position.z"); node ids may hold dots, so try the longest node first."""
+    if not isinstance(ref, str) or "." not in ref:
+        raise GraphError(f'ch("{ref}"): name a node and a parameter, like ch("box1.density")')
+    parts = ref.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        node = ".".join(parts[:i])
+        if node in g.nodes:
+            return node, ".".join(parts[i:])
+    raise GraphError(f'ch("{ref}"): no node {parts[0]!r}; nodes are {sorted(g.nodes)}')
 
 
 def _same(a: dict, b: dict) -> bool:
@@ -706,16 +1155,19 @@ def graph_from_scene(scene: Scene) -> dict:
         g.add_node("rigid_box", b.name, {"position": b.position, "half_extents": b.half_extents,
                                          "density": b.density, "velocity": b.velocity,
                                          "sound_material": b.sound_material}, [0.0, 0.0])
+    graph_breakables = [b for b in scene.breakables if b.shape == "box"]
+    for b in graph_breakables:
+        g.add_node("breakable", b.name, breakable_params(b), [0.0, 0.0])
     for f in scene.fluids:
         g.add_node("fluid_block", f.name, {"lo": f.lo, "hi": f.hi, "spacing": f.spacing, "density": f.density,
                                            "viscosity": f.viscosity, "velocity": f.velocity}, [0.0, 0.0])
     tank = g.add_node("tank", free("tank"), {"lo": scene.tank.lo, "hi": scene.tank.hi}, [0.0, 0.0]) if scene.tank else None
-    kinds = [k for k, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids))
+    kinds = [k for k, objs in (("rigid", [*scene.rigid_boxes, *graph_breakables]), ("fluid", scene.fluids))
              if objs or any(k in (r["source"], r["target"]) for r in scene.coupling)]
     solver = {k: g.add_node(f"{k}_solver", free(f"{k}_solver"), pos=[0.0, 0.0]) for k in kinds}
     # fresh source nodes into their solver: valid by construction, so skip connect()'s checks,
     # which scan every wire and made building a 10k-object graph quadratic
-    for objs, k in ((scene.rigid_boxes, "rigid"), (scene.fluids, "fluid")):
+    for objs, k in (([*scene.rigid_boxes, *graph_breakables], "rigid"), (scene.fluids, "fluid")):
         g.links.extend({"from": o.name, "out": "objects", "to": solver[k], "in": "objects"} for o in objs)
     if kinds:
         out = g.add_node("output", free("output"), pos=[0.0, 0.0])

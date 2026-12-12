@@ -31,11 +31,12 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | VOPs (visual programming) | Node-based version of wrangles | **Add** later; agents and wrangles cover most use first | 4 |
 | For-each loops and compile blocks | Run a sub-network per piece, fast | **Add**: for-each subnet node | 2 |
 | Subnets and Digital Assets (HDAs) | Package a network as one reusable node with its own UI | **Covered** in part (subnets in UI track). **Add**: packaged assets with promoted parameters, versioning and help text, shareable as files | 2 to 3 |
-| Parameter expressions and channel references | A parameter computed from another, or from time | **Add**: expressions in parameters (Python subset), links between parameters | 2 |
-| Keyframes and animation curves on any parameter | Animate stiffness, wind, emission rate | **Add**: keyframable parameters with a curve editor | 2 |
+| Parameter expressions and channel references | A parameter computed from another, or from time | **Covered**: safe expression subset with `ch()` references ([ANIMATION.md](ANIMATION.md)) | 2 |
+| Keyframes and animation curves on any parameter | Animate stiffness, wind, emission rate | **Covered**: keyframes on every number parameter, Curves editor. Solvers reading them per step come with force and emitter nodes | 2 |
 | Takes | Variations of parameter values in one scene | **Covered** by wedging and scene version control | 2 |
 | Viewport handles and tool states | Drag gizmos in the viewport to edit parameters | **Add**: handles for transforms, emitters, pins, fracture centres | 2 |
 | Spreadsheet (geometry inspector) | Table of every attribute value | **Covered**: Spreadsheet panel, `get_geometry` for agents | 2 |
+| Display, bypass and template flags; node error and time badges | See any node, A/B a node, show a reference wireframe; spot the broken node | **Covered**: flag strips and Q/W/R hotkeys in the node editor, red error and clock badges, `set_node_flag` and `get_node_status` for agents ([NODE_GRAPH.md](NODE_GRAPH.md#flags-and-badges)) | 2 |
 | Modeling SOPs (PolyExtrude, Boolean, Quad Remesh, Subdivide) | General modeling | **Blender** for modeling. **Add** only the few that sims need: boolean, remesh, tetrahedralize, VDB from mesh, scatter, smooth | 2 |
 | Heightfield terrain tools | Terrain generation and erosion | **Skip** for now (Blender or World Creator); revisit for Orrun landscapes | later |
 | CHOPs (motion channels) | Signal processing on animation | **Skip**; a few filters (smooth, lag, noise) on parameters cover it | later |
@@ -76,15 +77,15 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Feature | What it is | Orrun FX | Phase |
 | --- | --- | --- | --- |
 | Voronoi fracture (3x faster in H22) | Break meshes into pieces | **Covered** (Voronoi pre-fracture) | 2 |
-| RBD Material Fracture (concrete, glass, wood) | Fracture styles that look like the material | **Add**: material-aware fracture presets (concrete chunks, glass shards, wood splinters, stone slabs) | 2 |
-| Interior detail on fractured faces | Noisy, displaced inside faces with their own material | **Add** | 2 |
-| Constraint networks: glue, soft, hard, cone twist, hinge, spring | Pieces held together until they break | **Add**: constraint network node with breaking thresholds, all types | 2 |
+| RBD Material Fracture (concrete, glass, wood) | Fracture styles that look like the material | **Built**: concrete chunks with crumbs, radial glass shards, wood splinters along the grain, stone slabs ([DESTRUCTION.md](DESTRUCTION.md)) | 2 |
+| Interior detail on fractured faces | Noisy, displaced inside faces with their own material | **Built**: rough broken faces that still fit their neighbours, flagged for the inside look | 2 |
+| Constraint networks: glue, soft, hard, cone twist, hinge, spring | Pieces held together until they break | **Built**: glue, weld seams, bolts and nails that pop one by one, hinge, ball, slider, spring (exact bond forces; breaks by tension, crush, shear, bending), plus sim-ready USD import of UsdPhysics joints with break forces. **Add**: cone-twist and hinge limits | 2 |
 | Bullet solver with packed primitives | Fast rigid bodies for many pieces | **Covered**: AVBD rigid bodies (Newton) | 2 |
-| Tearing and bending metal in Bullet (H22) | Rigid pieces that bend before breaking | **Add**: plastic bending constraints on rigid chunks, for the ship damage shots. **Better** later with Mixed MPM for true metal | 2, 4 |
+| Tearing and bending metal in Bullet (H22) | Rigid pieces that bend before breaking | **Built** as true thin metal: metal sheets with an elastoplastic shell (calibrated to plate theory, dents that stay, folds where the plate yields, tearing out of welds), hit two-way by rigid bodies, with their own crumple sound ([DESTRUCTION.md](DESTRUCTION.md)). **Add**: tearing through the plate, sheet-to-sheet contact. **Better** later with Mixed MPM for thick metal | 2, 4 |
 | Car destruction tools (H21) | Auto proxies, constraints and fracture for vehicles | **Add** as a preset: "vehicle / ship hull break" with auto proxies | 4 |
 | Active / inactive and auto freeze | Pieces wake on impact, sleep when still | **Add** | 2 |
-| Debris source (secondary dust and chunks) | Emit dust and small debris where pieces break | **Add**: debris and dust emitters driven by impacts, feeding pyro and particles | 3 |
-| Proxy collision geometry | Simple shapes for sims, high-res for render | **Add**: proxy / render geometry pairs on every piece | 2 |
+| Debris source (secondary dust and chunks) | Emit dust and small debris where pieces break | **Built**: chunks and dust thrown out at every glue break (per-material dust, bounce and rest on the ground, deterministic, cached as USD Points for pyro and renderers). **Add**: debris from impacts without breaks, chunks hitting pieces | 2 |
+| Proxy collision geometry | Simple shapes for sims, high-res for render | **Built** for fracture pieces (padded convex proxies, detailed render meshes) | 2 |
 | RBD Bullet guided by animation | Mix keyframed and simulated pieces | **Add** (kinematic to dynamic switch) | 2 |
 | Deforming geometry transfer (post-fracture) | Drive the high-res mesh from the sim | **Covered** in the cache and render export step | 2 |
 
@@ -182,7 +183,7 @@ Nuke stays the compositor (or Blender's compositor). Orrun FX only needs to hand
 | Geometry Nodes with simulation zones; XPBD Solver node for cloth and hair (5.2 LTS, experimental); volume-grid building blocks for custom fluids (5.3) | Node-based procedural sims | **Better**: GPU solvers, intersection-free ZOZO cloth and real coupling. Blender now has node cloth, so ours must win on contact, garments and coupling, not on simply having nodes. Borrow zones and grid building blocks for custom solvers | 2 |
 | Bundles and closures (5.0) | Struct-like sockets; pass a sub-graph as a value | **Add**: bundle sockets and "function" inputs on nodes, useful for custom forces and spell presets | 3 |
 | Volume grid nodes, Advect Grid (5.0) | VDB grids in nodes | **Covered** (NanoVDB nodes) | 3 |
-| Viewer node and spreadsheet | Inspect any node's data | **Add** (same as the spreadsheet above) | 2 |
+| Viewer node and spreadsheet | Inspect any node's data | **Covered**: the display flag shows any node in the viewport, the Spreadsheet shows its values | 2 |
 | Mantaflow smoke and liquids | Built-in fluids | **Better**: our pyro and FLIP aim far past it | 3 to 4 |
 | Cloth, soft body, rigid body, dynamic paint, particles | Built-in sims | **Better** (but note: Blender cloth beat NeDO on stiff straps in our tests, so it stays a reference for stiff gear; ZOZO now holds stiff leather) | 2 |
 | F3 search, Quick Favourites, pie menus | Fast command access | **Covered** in part (Ctrl+K palette). **Add**: favourites and pie menus | 2 |

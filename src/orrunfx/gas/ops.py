@@ -213,14 +213,15 @@ def face_solid(g: GridView, kind: wp.array(dtype=wp.int32), axis: int, i: int, j
 def k_enforce_solid(g: GridView, kind: wp.array(dtype=wp.int32),
                     su: wp.array(dtype=float), sv: wp.array(dtype=float), sw: wp.array(dtype=float),
                     u: wp.array(dtype=float), v: wp.array(dtype=float), w: wp.array(dtype=float)):
-    """Gas on a wall face moves with the wall (free slip comes from the projection)."""
+    """Gas on a wall face moves with the wall (free slip comes from the projection). Stored velocities are
+    relative to the wind, so a still wall holds -wind."""
     n, i, j, k = voxel_of(g, wp.tid())
     if face_solid(g, kind, 0, i, j, k):
-        u[n] = su[n]
+        u[n] = su[n] - g.wind[0]
     if face_solid(g, kind, 1, i, j, k):
-        v[n] = sv[n]
+        v[n] = sv[n] - g.wind[1]
     if face_solid(g, kind, 2, i, j, k):
-        w[n] = sw[n]
+        w[n] = sw[n] - g.wind[2]
 
 
 @wp.func
@@ -311,11 +312,11 @@ def k_max_speed(g: GridView, u: wp.array(dtype=float), v: wp.array(dtype=float),
 
 @wp.kernel
 def k_centre_component(g: GridView, f: wp.array(dtype=float), axis: int, out: wp.array(dtype=float)):
-    """One staggered velocity component averaged to voxel centres (for export and display)."""
+    """One velocity component averaged to voxel centres, wind included (for export and display)."""
     n, i, j, k = voxel_of(g, wp.tid())
     if axis == 0:
-        out[n] = 0.5 * (f[n] + upper_face(g, f, n, i + 1, j, k))
+        out[n] = 0.5 * (f[n] + upper_face(g, f, n, i + 1, j, k)) + g.wind[0]
     elif axis == 1:
-        out[n] = 0.5 * (f[n] + upper_face(g, f, n, i, j + 1, k))
+        out[n] = 0.5 * (f[n] + upper_face(g, f, n, i, j + 1, k)) + g.wind[1]
     else:
-        out[n] = 0.5 * (f[n] + upper_face(g, f, n, i, j, k + 1))
+        out[n] = 0.5 * (f[n] + upper_face(g, f, n, i, j, k + 1)) + g.wind[2]

@@ -67,11 +67,25 @@ def test_one_slider_moves_alone(sliders, sid):
     assert moved.max() < 0.2, sliders.ids[int(moved.argmax())]
 
 
+@pytest.mark.parametrize("sid", ["height", "hand_size", "leg_length"])
+def test_sliders_that_free_their_followers(sliders, sid):
+    """Height may move leg and arm length (taller people have longer legs); everything else holds."""
+    spec = sliders.specs[sliders.ids.index(sid)]
+    start = sliders.values(None)
+    r = sliders.solve(None, {sid: 1.5})
+    assert r["error"] < 0.05
+    got = np.array([r["achieved"][k] for k in sliders.ids])
+    moved = np.abs(got - start)
+    for k in (sid, *spec["frees"]):
+        moved[sliders.ids.index(k)] = 0
+    assert moved.max() < 0.2, sliders.ids[int(moved.argmax())]
+
+
 def test_face_sliders_never_touch_the_body(sliders):
     b = sliders.basis
     r = sliders.solve(None, {"nose_length": 2.0, "jaw_width": -1.5})
     c = np.asarray(r["identity"])
-    assert np.all(c[b.indices(["body", "hands"])] == 0)
+    assert np.all(c[b.indices(["body", "hands", "proportions"])] == 0)
     assert np.abs(c[b.indices("head")]).max() > 0.01
 
 
@@ -176,7 +190,8 @@ def test_batch_reroll_promote(sliders, tmp_path):
         B.make_batch(tmp_path / "x", sliders, 2, ranges={"height": [1.0, -1.0]})
 
 
-def test_commands_round_trip(tmp_path):
+def test_commands_round_trip(tmp_path, monkeypatch):
+    monkeypatch.delenv("MHR_ASSETS", raising=False)  # the bundled basis, also on pods with the MHR assets
     names = set(C.COMMANDS)
     assert {
         "create_sliders",
@@ -219,11 +234,14 @@ def test_real_mhr_sliders():
     from splatchar.mhr import MHRModel
 
     b = mhr_basis(MHRModel.load(None, 1))
-    assert b.size == 45 and b.blocks["head"] == (20, 40)
+    assert b.size == 48 and b.blocks["head"] == (20, 40) and b.blocks["proportions"] == (45, 48)
     s = slider_set(b)
+    sd_cm = {d["id"]: d["cm_per_unit"] for d in s.describe(None)}
     for sid in ("height", "chest", "nose_length", "jaw_width"):
         r = s.solve(None, {sid: 1.5})
-        assert r["error"] < 0.1, sid
+        c = np.asarray(r["identity"])
+        why = f"{sid}: error {r['error']}, 1 sigma = {sd_cm[sid]} cm, max |coef| {np.abs(c).max():.2f}, {r['achieved']}"
+        assert r["error"] < 0.1, why
 
 
 def test_family_batch_members_keep_exact_bodies(sliders, tmp_path):
@@ -246,3 +264,11 @@ def test_family_batch_members_keep_exact_bodies(sliders, tmp_path):
     before = spec["identity"]
     B.reroll(spec_path, sliders)
     assert json.loads(spec_path.read_text())["identity"] != before
+
+
+def test_far_targets_relax_the_holds(sliders):
+    """At the edge of the range, other sliders give way before the target is missed."""
+    for sid in ("chest", "belly", "nose_length"):
+        r = sliders.solve(None, {sid: 3.0})
+        assert r["error"] < 0.05, (sid, r["error"])
+        assert np.abs(np.asarray(r["identity"])).max() <= 3.5 + 1e-9

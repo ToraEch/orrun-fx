@@ -55,6 +55,7 @@ Coupling strength is chosen **per pair** of objects:
 - **One-way:** animated or kinematic bodies push others and are not pushed back (characters in smoke).
 - **Lagged two-way:** each side feels the other's force one substep late. Cheap; fine for debris in smoke, cloth on rigid bodies, floating objects.
 - **Strong two-way:** iterate until interface forces balance. Costlier; for heavy bodies in deep water. *Phase 1 defines the interface; implementation can come later.*
+- **Field:** a solver's moving air or water blows on another (gas -> cloth): `{"mode": "field"}`.
 - **Shared medium:** where materials truly mix (sand, mud, snow, debris in water), put them in one MPM sim instead of coupling separate solvers. *Later.*
 
 ## Node graph

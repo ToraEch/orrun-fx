@@ -107,6 +107,8 @@ class ViewportControls:
         self.tool = "select"
         # set by the window: on_pick(name | None), on_move(name, delta xyz), on_add(position xyz)
         self.on_pick = self.on_move = self.on_add = None
+        self.on_drop = None  # on_drop(tool key, floor position xyz | None): a shelf tool dragged in
+        self.setAcceptDrops(True)
         self.ghost: tuple[str, np.ndarray] | None = None  # object being dragged, and its offset
         self._tool_drag = None
         self.show_grid = True
@@ -119,6 +121,10 @@ class ViewportControls:
         # how the scene is shaded (Z pie, header buttons): lit (film look), solid (fast studio light) or debug
         self.shading = "lit"
         self.film = None
+        # display and template flags: what the displayed node and template nodes look like (geo_overlay)
+        self.overlay_display = None  # OverlayMesh | None
+        self.overlay_templates: list = []
+        self.handles: list = []  # parameter handles (handles.py), drawn on top of everything
 
     SHADINGS = ("solid", "lit", "debug")
 
@@ -267,16 +273,45 @@ class ViewportControls:
             self.camera.target += (-d.x() * r + d.y() * u) * k
         self.update()
 
+    def floor_point(self, pos):
+        """Where a screen point lands on the tank floor, lifted to drop height (None if it misses)."""
+        from .picking import ray_plane_z
+
+        if self.scene is None:
+            return None
+        o, d = self._ray(pos)
+        floor = self.scene.tank.lo[2] if self.scene.tank is not None else 0.0
+        hit = ray_plane_z(o, d, floor)
+        if hit is None:
+            return None
+        top = self.scene.tank.hi[2] if self.scene.tank is not None else floor + 1.0
+        return [float(hit[0]), float(hit[1]), float(floor + 0.85 * (top - floor))]
+
+    def dragEnterEvent(self, e):
+        from .shelf import MIME
+
+        if e.mimeData().hasFormat(MIME):
+            e.acceptProposedAction()
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, e):
+        from .shelf import MIME
+
+        if not e.mimeData().hasFormat(MIME) or self.on_drop is None:
+            return
+        key = bytes(e.mimeData().data(MIME)).decode()
+        self.on_drop(key, self.floor_point(e.position()))
+        e.acceptProposedAction()
+
     def _tool_press(self, e):
         from .picking import pick, ray_plane_z
 
         o, d = self._ray(e.position())
         if self.tool == "add":
-            floor = self.scene.tank.lo[2] if self.scene.tank is not None else 0.0
-            hit = ray_plane_z(o, d, floor)
-            if hit is not None and self.on_add:
-                top = self.scene.tank.hi[2] if self.scene.tank is not None else floor + 1.0
-                self.on_add([float(hit[0]), float(hit[1]), float(floor + 0.85 * (top - floor))])
+            at = self.floor_point(e.position())
+            if at is not None and self.on_add:
+                self.on_add(at)
             return
         name = pick(self.scene, self.snapshot, o, d, self.hidden)
         if self.on_pick:
@@ -358,9 +393,40 @@ class Viewport(ViewportControls, QWidget):
             self._draw_contents(p, w, h, what)
             if tank:
                 self._draw_tank(p, w, h, back=False)
+            self._draw_overlay(p, w, h)
             self._draw_axes(p, h)
             p.restore()
         p.end()
+
+    def _segments(self, p, pts: np.ndarray, w, h, colour: QColor, width: float) -> None:
+        """Line pairs, projected and drawn ``width`` logical pixels wide (Qt scales by the pixel ratio)."""
+        if len(pts) < 2:
+            return
+        pts = pts[: (len(pts) // 2) * 2][:400_000]
+        xy, z = self.camera.project(pts, w, h)
+        ok = (z[0::2] > 0.01) & (z[1::2] > 0.01)
+        a, b = xy[0::2][ok], xy[1::2][ok]
+        from PySide6.QtCore import QLineF
+
+        p.setPen(QPen(colour, width, Qt.SolidLine, Qt.SquareCap))
+        p.drawLines([QLineF(*a[i], *b[i]) for i in range(len(a))])
+
+    def _draw_overlay(self, p, w, h) -> None:
+        from . import geo_overlay as O
+
+        cross = max(self.camera.distance * 0.012, 1e-4)
+        tc = QColor(TOKENS["geo.template"])
+        tc.setAlphaF(0.45)
+        for t in self.overlay_templates:
+            for pts in (t.edges, t.boxes, O.crosses(t.crosses, cross)):
+                self._segments(p, pts, w, h, tc, 1.0)
+        m = self.overlay_display
+        if m is not None:
+            self._segments(p, m.edges, w, h, QColor(TOKENS["geo.display"]), 1.0)
+            self._segments(p, O.crosses(m.crosses, cross), w, h, QColor(TOKENS["geo.points"]), 1.5)
+            self._segments(p, m.boxes, w, h, QColor(TOKENS["geo.points"]), 1.5)
+        for hd in self.handles:  # parameter handles, on top of everything
+            hd.paint_qt(self, p, w, h)
 
     def _line(self, p, a, b, w, h):
         pts, z = self.camera.project(np.array([a, b]), w, h)

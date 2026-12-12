@@ -40,8 +40,8 @@ Tabs, grouped by a thin rule: **Layout** · **Character · Poly · Splat** · **
 | Poly (Ctrl+3) | Outliner, **Character**, Properties, viewport, timeline | Mesh | the posed mesh: Cycles look, UDIM textures, cloth colliders |
 | Splat (Ctrl+4) | Outliner, **Character**, Properties, viewport, timeline | Surfels | the posed surfels: splat look, painting, field modeling |
 | Cloth | (greyed out until cloth draws in the viewport) | | |
-| FX (Ctrl+5) | Outliner, Properties, Node Editor | last choice | effects networks |
-| Review (Ctrl+6) | viewport and timeline only | last choice | watching the shot |
+| FX (Ctrl+5) | Houdini split: Properties over the Node Editor on the right, Spreadsheet (and Curves) under the viewport; shelf on Simulate | last choice | effects networks |
+| Review (Ctrl+6) | viewport and timeline only, no shelf; turns on Lit, loop and real-time playback | last choice | watching the shot |
 
 Ctrl+PgUp and Ctrl+PgDn step through the tabs (as in Blender); the command palette (Ctrl+K) lists every
 workspace with its hint.

@@ -179,7 +179,9 @@ def a_edit_param(r, w):
     value = r.uniform(spec.soft_min, spec.soft_max)
     if r.random() < 0.1:
         value = spec.max * 10 if spec.max != float("inf") else 1e9  # past the limit: must be refused, not crash
-    w._edit(name, key, r.choice("xyz") if spec.vector else None, value)
+    if spec.text:
+        value = r.choice(["all", "none", "left,top", "middle"]) if obj["kind"] == "metal_sheet" else str(value)
+    w._edit(name, key, r.choice("xyz"[: len(obj[key])]) if spec.vector else None, value)
 
 
 def a_add_node(r, w):
@@ -300,6 +302,47 @@ def a_geometry_chain(r, w):
     w.add_node(t, [r.uniform(-100, 300), r.uniform(-100, 300)])
 
 
+def a_animate(r, w):
+    """Key, unkey, add expressions (good and bad), drag keys in Curves, and scrub, as an animator would."""
+    nodes = [k for k, n in w.engine.scene.graph["nodes"].items()
+             if any(not (s.choices or s.text or s.toggle) for s in G.NODE_TYPES[n["type"]].params.values())]
+    if not nodes:
+        return
+    k = r.choice(nodes)
+    node = w.engine.scene.graph["nodes"].get(k)
+    if node is None:
+        return
+    t = G.NODE_TYPES[node["type"]]
+    key, spec = r.choice([(n, s) for n, s in t.params.items() if not (s.choices or s.text or s.toggle)])
+    chan = f"{key}.{r.choice('xyz')}" if spec.vector else key
+    op = r.choice(["toggle", "toggle", "edit", "expr", "bad_expr", "clear", "curves", "scrub", "menu"])
+    if op == "toggle":
+        w.toggle_key(k, chan)
+    elif op == "edit":
+        w.go_to(r.randint(0, 48))
+        w._anim_edit("set_keyframe", k, chan, frame=float(w.slider.value()), value=r.uniform(spec.soft_min, spec.soft_max))
+    elif op == "expr":
+        w.edit_expression(k, chan, r.choice(["value", "value + sin(F) * 0.01", "value * 1.0", "F * 0", "value"]))
+    elif op == "bad_expr":
+        w.edit_expression(k, chan, r.choice(["nope", "1/0", "ch(\"missing.x\")", "value +", "__import__('os')"]))
+    elif op == "clear":
+        w._anim_edit("clear_animation", k, chan)
+    elif op == "curves":
+        w._on_graph_node(k)
+        ed = w.curves
+        for c, data in list(ed.channels.items()):
+            if data.get("keys"):
+                keys = [list(x) for x in data["keys"]]
+                i = r.randrange(len(keys))
+                keys[i][1] = r.uniform(spec.soft_min, spec.soft_max)
+                ed.keysEdited.emit(k, c, keys)
+                break
+    elif op == "scrub":
+        w.go_to(r.randint(0, 48))
+    else:
+        w.anim_menu(k, chan)
+
+
 def a_timeline(r, w):
     op = r.choice(["scrub", "step", "prev", "start", "end", "play", "range", "marker", "cook"])
     if op == "scrub":
@@ -326,7 +369,7 @@ def a_timeline(r, w):
 def a_window(r, w):
     op = r.choice(["resize", "workspace", "workspace_key", "show", "character", "view", "display", "maximize",
                    "maximize_dock", "pin", "palette", "dock", "repeatable", "components", "shading",
-                   "create"])
+                   "create", "start", "menus", "shelf"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
@@ -335,6 +378,34 @@ def a_window(r, w):
         w.setFocus()
         QTest.keyClick(w, r.choice([Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_6]),
                        Qt.ControlModifier)
+    elif op == "start":  # the start screen: open it, then pick something or close it
+        from orrunfx.app.start_screen import Check
+
+        scr = w.show_start_screen(checks=[Check("ok", "GPU: test")])
+        pick = r.choice(["esc", "outside", "focus", "preset"])
+        if pick == "esc":
+            QTest.keyClick(scr, Qt.Key_Escape)
+        elif pick == "outside":
+            QTest.mouseClick(scr, Qt.LeftButton, pos=scr.card.geometry().topLeft() / 2)
+        elif pick == "focus":
+            scr.focus_buttons[r.choice(list(scr.focus_buttons))].click()
+            scr.close_screen()
+        else:
+            scr.new_buttons[r.choice(["fluid_tank_gate", "dam_break"])].click()
+    elif op == "menus":  # Object / Select menu items that act on the scene
+        r.choice([w.toggle_selected_hidden, w.show_all, lambda: w.select_step(r.choice([-1, 1])),
+                  w.act_select_none.trigger])()
+    elif op == "shelf":  # shelf tools, tear-off and back, hide and show
+        pick = r.choice(["tool", "float", "hide", "reorder"])
+        if pick == "tool":
+            key = r.choice([k for k in w.shelf.buttons if k not in ("character", "cook")])
+            w.shelf.buttons[key].click()
+        elif pick == "float":
+            w.shelf.float_btn.toggle()
+        elif pick == "reorder":
+            w.shelf.move_tool(r.choice(list(w.shelf.buttons)), r.randint(0, 4))
+        else:
+            w.set_shelf_visible(not w.shelf_visible())
     elif op == "shading":  # Solid, Lit (film look) or Debug
         w.shading_buttons[r.choice(list(w.shading_buttons))].click()
     elif op == "show":  # mesh, surfels or compare, in any workspace
@@ -454,11 +525,61 @@ def a_scene(r, w):
         w.load_preset(r.choice(["fluid_tank_gate", "dam_break", "heavy_splash"]), **PRESET_OPTS)
 
 
+def a_agent(r, w):
+    """An agent's call arrives over the live link in the middle of whatever the artist is doing."""
+    from concurrent.futures import Future
+
+    names = w.engine.scene.object_names()
+    obj = r.choice(names) if names else "ghost"
+    op = r.choice(["set", "set", "step", "read", "undo", "pause", "panel_undo", "bad", "look"])
+    if op == "pause":
+        w.agent_panel.allow.setChecked(not w.agent_panel.allow.isChecked())
+    elif op == "panel_undo":
+        w.agent_panel.undo_btn.click()
+    else:
+        call = {"set": ("translate_object", {"name": obj, "offset": [r.uniform(-0.05, 0.05), 0.0, 0.0]}),
+                "step": ("step", {"frames": r.randint(1, 3)}), "read": ("describe_scene", {}),
+                "undo": ("undo", {}), "look": ("scene_image", {"width": 160}), "bad": ("set_param", {"name": obj, "param": "density", "value": -1})}[op]
+        w._agent_request(*call, Future())
+
+
+def a_flags(r, w):
+    """Toggle display, bypass and template flags by strip, hotkey and command, then scrub, as a TD would."""
+    nodes = list(w.engine.scene.graph["nodes"])
+    if not nodes:
+        return
+    k = r.choice(nodes)
+    flag = r.choice(["display", "bypass", "template"])
+    op = r.choice(["toggle", "toggle", "hotkey", "scrub", "status"])
+    if op == "toggle":
+        w.toggle_flag(k, flag)
+    elif op == "hotkey":
+        w.node_view.select_node(k)
+        w._on_graph_node(k)
+        w.node_view.setFocus()
+        QTest.keyClick(w.node_view, {"bypass": Qt.Key_Q, "template": Qt.Key_W, "display": Qt.Key_R}[flag])
+    elif op == "scrub":
+        w.go_to(r.randint(0, 48))
+    else:
+        w._refresh_flags()
+
+
+def a_metal_sheet(r, w):
+    """Add a metal sheet (the "metal" solver), or select and delete one."""
+    sheets = [m.name for m in w.engine.scene.metal_sheets]
+    if sheets and r.random() < 0.5:
+        w.node_view.select_node(None)
+        w.select(r.choice(sheets))
+        w.delete_selected()
+    else:
+        w.add_object("metal_sheet")
+
+
 ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
     (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
-    (a_spreadsheet, 4), (a_geometry_chain, 3),
+    (a_agent, 4), (a_spreadsheet, 4), (a_geometry_chain, 3), (a_animate, 5), (a_flags, 4), (a_metal_sheet, 1),
 ]  # fmt: skip
 
 
@@ -485,6 +606,7 @@ def check_consistent(w):
     fresh = G.Graph(graph).cook()
     assert [b.name for b in fresh.rigid_boxes] == [b.name for b in scene.rigid_boxes]
     assert [f.name for f in fresh.fluids] == [f.name for f in scene.fluids]
+    assert [b.name for b in fresh.breakables] == [b.name for b in scene.breakables if b.shape == "box"]
 
 
 def run_monkey(app, w, errors, seed, steps):

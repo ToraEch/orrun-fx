@@ -111,7 +111,7 @@ jobs:
         run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && for i in 1 2 3; do sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 && break; [ "$i" = 3 ] && exit 1; sleep 30; done
       - name: Install
         if: needs.where.outputs.code == 'true'
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ./packages/splatchar -e ".[dev]"
       - name: PyTorch, CPU build (only the drape network's training tests use it; the app never does)
         if: needs.where.outputs.code == 'true'
         run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
@@ -191,7 +191,7 @@ jobs:
           echo "$RUNNER_TEMP/py/Scripts" >> "$GITHUB_PATH"
       - name: Install
         if: needs.where.outputs.code == 'true'
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -e ./packages/splatchar -e ".[dev]"
       - name: Warp kernel cache
         if: needs.where.outputs.code == 'true'
         uses: actions/cache@v4
@@ -261,9 +261,9 @@ jobs:
       - name: Build ZOZO (CPU backend)
         run: cd zozo && cargo build --release --features cpu
       - name: Install
-        run: python -m pip install -e ".[dev,zozo]"
+        run: python -m pip install -e ./packages/splatchar -e ".[dev,zozo]"
       - name: ZOZO tests
-        run: python -m pytest -q --reruns 1 --timeout=900 -m zozo tests/cloth tests/solvers  # ZOZO tests live here; tests/app needs Qt libs these jobs lack
+        run: python -m pytest -q --reruns 1 --timeout=900 -m zozo tests/cloth tests/solvers tests/character  # ZOZO tests live here; tests/app needs Qt libs these jobs lack
 
   blender:
     # Final renders go through Blender: build a scene from a small cache and render a frame with Cycles

@@ -438,6 +438,11 @@ class ZozoClothSolver:
         self.hardware = [h for h in scene.hardware if h.solver == self.name]
         # mesh bodies (character proxies): read once, posed at every time code of their shot
         self.bodies = {m.name: body_frames(m) for m in scene.mesh_colliders if m.solver == self.name}
+        if "character" in sources:  # characters' simulated skin, the whole shot ahead (rule character -> cloth)
+            from .character import character_frames
+
+            for c in scene.characters:
+                self.bodies[c.name] = character_frames(c, self.fps, device)
         self.objects: dict[str, dict] = {}
         self.order: list[tuple[str, int]] = []  # (object name, vertex count) in ZOZO order
         self.attachment_records: list[tuple] = []

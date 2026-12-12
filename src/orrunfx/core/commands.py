@@ -28,11 +28,14 @@ from ..audio.commands import (
     AudioCommands,
 )
 from ..audio.modal.commands import SOUND_COMMANDS, SoundCommands
+from ..character.commands import CHAR_COMMANDS, CharacterCommands
 from ..scene import presets
 from ..cloth import materials
 from ..scene.scene import (
     AnimatedBox,
     Attachment,
+    Breakable,
+    Character,
     FluidBlock,
     Garment,
     Hardware,
@@ -42,21 +45,29 @@ from ..scene.scene import (
     Strap,
     Tank,
     MeshCollider,
+    MetalSheet,
     Snap,
     animated_box_from_dict,
+    character_from_dict,
     garment_from_dict,
     hardware_from_dict,
     retry_sharing,
     mesh_collider_from_dict,
+    breakable_from_dict,
+    joint_from_dict,
 )
 from . import nodegraph as G
 from . import params as P
+from . import progress
 from . import validate as V
 from .cache import CacheRecorder
 from .simulation import Simulation
+from .health import HEALTH_COMMANDS, HealthCommands
+from .vision import VISION_COMMANDS, VisionCommands
 
 KINDS = {
     "rigid_box": RigidBox,
+    "breakable": Breakable,
     "fluid_block": FluidBlock,
     "garment": Garment,
     "strap": Strap,
@@ -64,13 +75,15 @@ KINDS = {
     "animated_box": AnimatedBox,
     "mesh_collider": MeshCollider,
     "snap": Snap,
+    "character": Character,
+    "metal_sheet": MetalSheet,
 }
 # kinds whose parameters hold nested objects (panels, seams, keyframes)
-SCENE_SOLVERS = ("cloth", "anim")  # solvers whose coupling rules live in the scene, not the graph
-CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider", "snap")  # scene objects outside the node graph (for now)
+SCENE_SOLVERS = ("cloth", "anim", "character", "metal")  # solvers whose coupling rules live in the scene, not the graph
+CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider", "snap", "character", "metal_sheet")  # scene objects outside the node graph (for now)
 _BUILDERS = {
     "garment": garment_from_dict, "animated_box": animated_box_from_dict, "hardware": hardware_from_dict,
-    "mesh_collider": mesh_collider_from_dict,
+    "mesh_collider": mesh_collider_from_dict, "character": character_from_dict,
 }  # fmt: skip
 PRESETS = presets.PRESETS
 UNDO_LIMIT = 200
@@ -236,7 +249,7 @@ def _validate_box(kind: str, values: dict) -> None:
         raise CommandError(f"hi {list(hi)} must be above lo {list(lo)} on every axis")
 
 
-class Engine(SoundCommands, AudioCommands):
+class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, HealthCommands):
     """Holds one scene and, once built, its running simulation.
 
     Every command that changes the scene is undoable: the engine keeps the
@@ -256,12 +269,16 @@ class Engine(SoundCommands, AudioCommands):
         self._valid: set = set()  # objects already validated (see validate.validate_scene)
         self.autosave_path: Path | None = None
         self._autosaved_at = 0.0
+        # who is changing the scene: "" for the artist, "Agent" while the app runs an agent's command, so
+        # the shared undo history says which steps an agent made ("Agent: set density")
+        self.actor = ""
         self._geo_cache: dict = {}  # cooks for inspecting nodes (spreadsheet, display flag), apart from the scene's
         self._geo_lock = threading.Lock()
 
     # -- undo -----------------------------------------------------------------------
     def _checkpoint(self, label: str) -> None:
-        self._undo.append((label, self._before if self._before is not None else _freeze(self.scene)))
+        self._undo.append((f"{self.actor}: {label}" if self.actor else label,
+                           self._before if self._before is not None else _freeze(self.scene)))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
 
@@ -273,7 +290,7 @@ class Engine(SoundCommands, AudioCommands):
         try:
             g = G.Graph(scene.graph)
             g.validate()
-            cooked = g.cook(self._cook_cache)
+            cooked = g.cook(self._cook_cache, fps=scene.settings.fps)
         except (G.GraphError, KeyError, TypeError, AttributeError, ValueError) as e:
             raise CommandError(f"the scene's node graph does not cook: {e}") from None
         cooked.apply(scene)
@@ -293,12 +310,13 @@ class Engine(SoundCommands, AudioCommands):
         g = G.Graph(before["graph"])  # to_dict made a fresh copy: the live scene stays untouched
         try:
             result = change(g)
-            cooked = g.cook(self._cook_cache)
+            cooked = g.cook(self._cook_cache, fps=self.scene.settings.fps)
             if verify is not None:
                 verify(cooked)
         except G.GraphError as e:
             raise CommandError(str(e)) from None
-        self._undo.append((label, self._before if self._before is not None else _freeze(self.scene)))
+        self._undo.append((f"{self.actor}: {label}" if self.actor else label,
+                           self._before if self._before is not None else _freeze(self.scene)))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
         # Publish a new scene object instead of changing the old one in place: the UI thread may be
@@ -459,6 +477,11 @@ class Engine(SoundCommands, AudioCommands):
     def create_object(self, kind: str, name: str, **params) -> dict:
         """Add an object. kind:
         rigid_box (position, half_extents, density, velocity);
+        breakable (a solid that breaks: position, half_extents, rotation, material (concrete, brick, stone, glass,
+        cast_iron, timber, plasterboard, sheet_steel, aluminium, titanium), pieces, style (auto|voronoi|concrete|
+        glass|wood|stone), seed, impact (world point) + impact_focus, grain, detail, strength (x the material's),
+        glue on|off, anchored on|off, velocity, density (0 = material's); shape "mesh" with source (OBJ/USD/glTF)
+        or points + triangles breaks a modeled closed solid);
         fluid_block (lo, hi, spacing, density, viscosity);
         garment (panels: [{name, outline: [[u, v], ...], position, rotation, wrap_radius, material, curves:
         [[edge, c1u, c1v, c2u, c2v], ...] for Bézier edges, holes: [[u, v, size], ...], folds:
@@ -474,12 +497,23 @@ class Engine(SoundCommands, AudioCommands):
         animated_box (half_extents, keys: [{time, position, rotation}]);
         mesh_collider (source: a USD file, prim, start, position, friction; or points and triangles) - see
         import_character for InsideOut characters;
+        character (package: the root USD layer of a character package from the char_* commands; keys:
+        [{time, pose: {joint: [x, y, z] degrees}}] to animate the skeleton, none = rest pose; tier hero |
+        background | crowd | far; flesh: solver settings to override, see char_flesh_settings; position;
+        output mesh | surfels, the final look) -
+        bones, muscles, fat and sliding skin, read back with char_skin and cached by export_cache;
         snap (a, a_where, b, b_where: two points that join, e.g. a garment's "panel:edge:k" or a strap's
         "end", b may be a hardware piece; engage_time in s, or omit it and the snap shuts when its halves
-        come within distance; release_time opens it again; zozo).
+        come within distance; release_time opens it again; zozo);
+        metal_sheet (thin plating that dents, folds and tears out of its welds: position, size [w, h], rotation,
+        thickness in m, material sheet_steel|aluminium|titanium, resolution in m, welded all|none|left,right,
+        top,bottom, weld_strength in N per metre of seam (0 = never lets go), velocity; rigid boxes hit it).
         Materials: see list_materials. Pin parts with attach."""
         _check(V.check_choice, kind, KINDS, "kind")
         _check(V.check_name, name)
+        if kind == "breakable" and params.get("shape", "box") != "box":
+            return self._create_mesh_breakable(name, params)
+        params = {k: v for k, v in params.items() if k != "shape"} if kind == "breakable" else params
         if kind in CLOTH_KINDS:  # cloth objects are not graph nodes yet: they live in the scene directly
             if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
                 raise CommandError(f"object {name!r} already exists")
@@ -504,13 +538,30 @@ class Engine(SoundCommands, AudioCommands):
 
         def change(g: G.Graph):
             g.add_node(kind, name, params)
-            g.connect(name, "objects", self._ensure_solver(g, "rigid" if kind == "rigid_box" else "fluid"), "objects")
+            g.connect(name, "objects", self._ensure_solver(g, "fluid" if kind == "fluid_block" else "rigid"), "objects")
 
         def verify(cooked: G.Cooked):
-            if name not in [o.name for o in (*cooked.rigid_boxes, *cooked.fluids)]:
+            if name not in [o.name for o in (*cooked.rigid_boxes, *cooked.breakables, *cooked.fluids)]:
                 raise G.GraphError(f"{name!r} would not reach the Output; check the solver's wiring")
 
         self._edit(f"create {name}", change, verify)
+        return self.get_object(name)
+
+    def _create_mesh_breakable(self, name: str, params: dict) -> dict:
+        """A breakable modeled solid (an OBJ, USD or glTF file, or inline points and triangles). It lives in
+        the scene itself, outside the node graph, until meshes travel on the graph's wires."""
+        if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
+            raise CommandError(f"object {name!r} already exists")
+        try:
+            obj = breakable_from_dict({"name": name, **params})
+            from ..destruction.build import check
+
+            check(obj)
+        except (TypeError, KeyError, ValueError) as e:
+            raise CommandError(str(e)) from None
+        self._checkpoint(f"create {name}")
+        self.scene.add(obj)
+        self._invalidate()
         return self.get_object(name)
 
     def _check_snap(self, sn: Snap) -> None:
@@ -527,15 +578,21 @@ class Engine(SoundCommands, AudioCommands):
         if sn.release_time is not None and sn.engage_time is not None and sn.release_time <= sn.engage_time:
             raise ValueError(f"snap {sn.name!r}: it can only release after it engages")
 
+    def _in_scene(self, obj) -> bool:
+        """Objects that live in the scene itself, not made by graph nodes (cloth, modeled breakables)."""
+        return isinstance(obj, tuple(KINDS[k] for k in CLOTH_KINDS)) or (
+            isinstance(obj, Breakable) and obj.shape != "box")
+
     @_guarded(mutates=True)
     def delete_object(self, name: str) -> dict:
-        if isinstance(self._find(name), tuple(KINDS[k] for k in CLOTH_KINDS)):
+        if self._in_scene(self._find(name)):
             self._checkpoint(f"delete {name}")
             self.scene.remove(name)
             self._invalidate()
             return {"deleted": name}
         node = self._source_node(name)
         self._edit(f"delete {name}", lambda g: g.remove_node(node))
+        self.scene.joints = [j for j in self.scene.joints if name not in (j.a.split("/")[0], j.b.split("/")[0])]
         return {"deleted": name}
 
     @_guarded(mutates=False)
@@ -548,12 +605,25 @@ class Engine(SoundCommands, AudioCommands):
     def set_param(self, name: str, param: str, value: Any) -> dict:
         obj = self._find(name)
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
-        settable = P.SPECS.get(kind) or {f.name for f in fields(obj) if f.name not in ("name", "solver")}
+        settable = (P.SPECS.get(kind) if not self._in_scene(obj) else None) or {
+            f.name for f in fields(obj) if f.name not in ("name", "solver")}
         if not isinstance(param, str) or param not in settable:
             raise CommandError(f"{name!r} has no settable parameter {param!r}; valid: {sorted(settable)}")
         candidate = {param: value}
         if param in ("lo", "hi"):
             candidate = {"lo": obj.lo, "hi": obj.hi, param: value}
+        if kind == "breakable" and obj.shape != "box":
+            try:
+                fresh = breakable_from_dict({**asdict(obj), param: value})
+                from ..destruction.build import check
+
+                check(fresh)
+            except (TypeError, KeyError, ValueError) as e:
+                raise CommandError(str(e)) from None
+            self._checkpoint(f"set {name}.{param}")
+            setattr(obj, param, getattr(fresh, param))
+            self._invalidate()
+            return self.get_object(name)
         _validate_box(kind, candidate)
         if kind in CLOTH_KINDS:
             if isinstance(obj, Garment | AnimatedBox) and param in ("panels", "seams", "keys"):
@@ -561,7 +631,12 @@ class Engine(SoundCommands, AudioCommands):
                 value = getattr(fresh, param)
             else:
                 value = _coerce(value)
-            if param == "material":
+            if isinstance(obj, MetalSheet):
+                try:
+                    _check_materials(type(obj)(**{**{f.name: getattr(obj, f.name) for f in fields(obj)}, param: value}))
+                except (KeyError, TypeError, ValueError) as e:
+                    raise CommandError(str(e)) from None
+            elif param == "material":
                 try:
                     _check_materials(type(obj)(**{**{f.name: getattr(obj, f.name) for f in fields(obj)}, "material": value}))
                 except KeyError as e:
@@ -581,8 +656,9 @@ class Engine(SoundCommands, AudioCommands):
         if not isinstance(offset, (list, tuple)) or len(offset) != 3 or not all(V.is_number(v) for v in offset):
             raise CommandError("offset needs 3 finite numbers (x, y, z)")
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
-        if kind in CLOTH_KINDS:
-            keys = {"hardware": ("position",), "strap": ("start", "end")}
+        if self._in_scene(obj):
+            keys = {"hardware": ("position",), "strap": ("start", "end"), "breakable": ("position",),
+                    "metal_sheet": ("position",)}
             if kind not in keys:
                 raise CommandError(f"{kind} objects cannot be moved this way yet")
             moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True)) for k in keys[kind]}
@@ -592,7 +668,7 @@ class Engine(SoundCommands, AudioCommands):
             self._invalidate()
             return self.get_object(name)
         moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True))
-                 for k in (("position",) if kind == "rigid_box" else ("lo", "hi"))}
+                 for k in (("position",) if kind in ("rigid_box", "breakable") else ("lo", "hi"))}
         node = self._source_node(name)
         params = self.scene.graph["nodes"][node]["params"]  # move the node's own start, before any modifiers
         moved = {k: [a + b for a, b in zip(params[k], offset, strict=True)] for k in moved}
@@ -738,14 +814,126 @@ class Engine(SoundCommands, AudioCommands):
         summary["notes"] = report["notes"] + summary["notes"]
         return {**summary, "used": report["used"], "ignored": report["ignored"]}
 
+    @_guarded(mutates=True)
+    def add_joint(self, name: str, a: str, b: str = "world", kind: str = "weld", point: list[float] | None = None,
+                  axis: list[float] | None = None, break_force: float = 0.0, break_torque: float = 0.0,
+                  force_per_metre: float = 0.0, fasteners: int = 0, spacing: float = 0.0,
+                  stiffness: float = 0.0) -> dict:
+        """Join two rigid parts (rigid boxes or breakables; "world" holds a part in place; "wall/12" names one
+        piece of a breakable). kind: weld (a seam along where they touch that tears at force_per_metre N/m), bolt
+        or nail (fasteners spread along the contact, each holding break_force N; they pop one by one), glue,
+        fixed, hinge (turns about axis), ball, slider (moves along axis), spring (stiffness N/m). point (world)
+        places it; omitted, it goes where the parts meet. Strength 0 never breaks."""
+        if any(j.name == name for j in self.scene.joints):
+            raise CommandError(f"joint {name!r} already exists")
+        args = {"name": name, "a": a, "b": b, "kind": kind, "point": point, "break_force": break_force,
+                "break_torque": break_torque, "force_per_metre": force_per_metre, "fasteners": fasteners,
+                "spacing": spacing, "stiffness": stiffness}
+        if axis is not None:
+            args["axis"] = axis
+        try:
+            j = joint_from_dict(args)
+            from ..destruction.joints import check
+
+            check(j)
+        except (TypeError, ValueError) as e:
+            raise CommandError(str(e)) from None
+        self._checkpoint(f"add joint {name}")
+        self.scene.joints.append(j)
+        self._invalidate()
+        return asdict(j)
+
+    @_guarded(mutates=True)
+    def remove_joint(self, name: str) -> list[dict]:
+        """Remove a joint; returns the joints left."""
+        if not any(j.name == name for j in self.scene.joints):
+            raise CommandError(f"no joint named {name!r}")
+        self._checkpoint(f"remove joint {name}")
+        self.scene.joints = [j for j in self.scene.joints if j.name != name]
+        self._invalidate()
+        return [asdict(j) for j in self.scene.joints]
+
+    @_guarded(mutates=False)
+    def list_joints(self) -> list[dict]:
+        """Every joint, with how many of its bonds have broken once the scene runs."""
+        stats = {}
+        if self.sim is not None and "rigid" in self.sim.solvers:
+            stats = self.sim.solvers["rigid"].stats().get("joints", {})
+        return [{**asdict(j), **({"bonds": stats[j.name]["bonds"], "broken": stats[j.name]["broken"]}
+                                 if j.name in stats else {})} for j in self.scene.joints]
+
+    @_guarded(mutates=True)
+    def import_sim_ready(self, path: str, prefix: str = "", material: str = "concrete", pieces: int = 1) -> dict:
+        """Bring in a sim-ready model from USD (docs/SIM_READY_MODELING.md): its solid parts become breakables
+        (material and density from their physics material's orrun:preset; orrun:pieces pre-fractures a part)
+        and its UsdPhysics joints become joints with their physics:breakForce / breakTorque. Thin metal parts
+        are listed as skipped (the crumple solver comes later). prefix goes before every name."""
+        from ..destruction.usd_import import load_sim_ready
+
+        try:
+            model = load_sim_ready(path, prefix=prefix, default_material=material, pieces=pieces)
+        except (OSError, ValueError) as e:
+            raise CommandError(str(e)) from None
+        taken = set(self.scene.object_names()) | set(self.scene.graph["nodes"] if self.scene.graph else ())
+        clash = [b.name for b in model.breakables if b.name in taken]
+        clash += [j.name for j in model.joints if any(x.name == j.name for x in self.scene.joints)]
+        if clash:
+            raise CommandError(f"names already in the scene: {clash}; give a prefix")
+        self._checkpoint(f"import {Path(path).name}")
+        for b in model.breakables:
+            self.scene.add(b)
+        self.scene.joints += model.joints
+        self._invalidate()
+        return {"parts": [b.name for b in model.breakables], "joints": [j.name for j in model.joints],
+                "skipped": model.skipped, "notes": model.notes}
+
+    @_guarded(mutates=False)
+    def destruction_sound(self, seconds: float, out_dir: str = "", room: str = "", max_modes: int = 24,
+                          floor: bool = True, floor_material: str = "concrete") -> dict:
+        """Simulate the scene's breakables and rigid boxes from frame 0 for ``seconds`` and render the sound of
+        everything that breaks, falls and hits: each broken piece rings with its own shape in its material
+        (concrete, stone, glass, iron, wood...), plus a ground slab (``floor_material``). Writes a stem per
+        sounding piece, mix.wav, events and report.json into ``out_dir`` (a new temp folder if empty); ``room``
+        (booth, room, workshop, hangar or a baked impulse-response WAV) adds mix_room.wav. The scene is not
+        changed. Metal sheets that dented add a crumple stem each (sheet_<name>/crumple.wav, under "sheets")."""
+        import tempfile
+
+        from ..audio.modal.render import SoundSettings
+        from ..audio.modal.room import check as check_room
+        from ..destruction.sound import destruction_sound
+
+        if not V.is_number(seconds) or not (0 < seconds <= 120):
+            raise CommandError("seconds must be in (0, 120]")
+        if not isinstance(max_modes, int) or not 1 <= max_modes <= 128:
+            raise CommandError("max_modes must be from 1 to 128")
+        if not self.scene.breakables and not self.scene.rigid_boxes and not self.scene.metal_sheets:
+            raise CommandError("the scene has no breakables, rigid boxes or metal sheets to make sound")
+        try:
+            check_room(room)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
+        out = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="orrunfx-destruction-"))
+        scene = type(self.scene).from_dict(self.scene.to_dict())
+        try:
+            return {"out_dir": str(out), **destruction_sound(
+                scene, seconds, out, SoundSettings(max_modes=max_modes, room=room or None), max_modes, floor,
+                floor_material)}
+        except (KeyError, ValueError) as e:
+            raise CommandError(str(e.args[0]) if e.args else str(e)) from None
+
     @_guarded(mutates=False)
     def list_materials(self) -> dict:
-        """The physical material library: sheet materials (cloth, leather, webbing) and rigid ones (metals)."""
-        return materials.library()
+        """The physical material library: sheet materials (cloth, leather, webbing), rigid ones (metals) and
+        structural ones for breakables (concrete, glass, timber...: strength, stiffness, how they break)."""
+        from ..destruction.materials import library as structural_library
+
+        return {**materials.library(), "structural": structural_library()}
 
     @_guarded(mutates=True)
     def set_coupling(self, source: str, target: str, mode: str = "lagged") -> list[dict]:
-        """Couple two solvers. mode: one_way, lagged (two-way, one step late) or strong (not yet)."""
+        """Couple two solvers. mode: one_way, lagged (two-way, one step late) or strong (not yet).
+        Characters: character -> fluid and character -> cloth (one_way) keep water and clothes outside the
+        skin; rigid -> character (lagged) lets boxes land and rest on it."""
         _check(V.check_choice, mode, V.COUPLING_MODES, "coupling mode")
         known = (*G.SOLVER_KINDS, *SCENE_SOLVERS)
         for k in (source, target):
@@ -753,6 +941,11 @@ class Engine(SoundCommands, AudioCommands):
                 raise CommandError(f"unknown solver {k!r}; choose from {list(known)}")
         if source == target:
             raise CommandError("a solver cannot be coupled to itself")
+        if source == "character" and mode != "one_way":
+            raise CommandError("characters are not pushed back yet: couple character -> fluid or cloth with mode one_way")
+        if target == "character" and (source != "rigid" or mode != "lagged"):
+            raise CommandError("only rigid bodies land on characters: couple rigid -> character with mode lagged "
+                               "(the skin pushes the boxes; for fluid or cloth use character -> fluid / cloth)")
         if source in SCENE_SOLVERS or target in SCENE_SOLVERS:
             # cloth and animated colliders are not graph nodes yet: their rules live in the scene
             self._checkpoint(f"couple {source} → {target}")
@@ -866,8 +1059,166 @@ class Engine(SoundCommands, AudioCommands):
         self._edit(f"unwire {source} → {target}", lambda g: g.disconnect(source, output, target, input))
         return {"disconnected": [source, output, target, input]}
 
+    # -- node flags and status -------------------------------------------------------------------------
+    @_guarded(mutates=True)
+    def set_node_flag(self, node: str, flag: str, on: bool = True) -> dict:
+        """Set a node flag. display: the viewport shows this node's geometry or objects (one node at a time;
+        the simulation always comes from the Output). bypass: the node passes its first matching input through
+        unchanged, as if it were not there (a quick A/B test). template: the viewport also shows this node as a
+        faint wireframe for reference. Returns the node's flags."""
+        self._edit(f"{'set' if on else 'clear'} {flag} on {node}", lambda g: g.set_flag(node, flag, on))
+        return self.get_node(node)["flags"]
+
+    @_guarded(mutates=False)
+    def get_node_status(self, frame: float = 0.0) -> dict:
+        """Every node's state, like the badges in the node editor: error (why it does not cook), upstream_error
+        (the broken node it waits on), time_dependent (changes over time), cooked (ran in the last edit's cook)
+        or cached (its result was reused), and its display, bypass and template flags."""
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+        return self.node_status(frame)
+
+    def node_status(self, frame: float = 0.0) -> dict:
+        """get_node_status without the command wrapper: safe to call from the UI thread."""
+        graph = self.scene.graph
+        g = G.Graph(graph)
+        with self._geo_lock:
+            if len(self._geo_cache) > max(256, 4 * len(graph["nodes"])):
+                self._geo_cache.clear()
+            st = g.status(self._geo_cache, frame, self.scene.settings.fps)
+        cooked = set(self._report["cooked"])
+        out = {}
+        for k, n in graph["nodes"].items():
+            s = st.get(k, {})
+            ok = not s.get("error") and not s.get("upstream_error")
+            out[k] = {**s, "cooked": k in cooked, "cached": ok and k not in cooked,
+                      "display": graph.get("display") == k,
+                      "bypass": bool(n.get("flags", {}).get("bypass")),
+                      "template": bool(n.get("flags", {}).get("template"))}
+        return {"nodes": out, "display": graph.get("display") if graph.get("display") in graph["nodes"] else None}
+
+    # -- keyframes and expressions ---------------------------------------------------------------------
+    @staticmethod
+    def _chan(param: str, component: str | None) -> str:
+        from .animation import AnimationError, channel_name
+
+        try:
+            return channel_name(param, component)
+        except AnimationError as e:
+            raise CommandError(str(e)) from None
+
+    @_guarded(mutates=True)
+    def set_keyframe(self, node: str, param: str, frame: float, value: float | None = None,
+                     interpolation: str = "smooth", component: str | None = None) -> dict:
+        """Key a node parameter at a frame. A vector parameter is keyed one component at a time (component
+        x, y or z). value defaults to the parameter's current value at that frame. interpolation is how the
+        curve leaves this key: constant, linear, smooth (no overshoot) or ease. Returns the node's animation."""
+        chan = self._chan(param, component)
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+
+        def change(g: G.Graph):
+            v = value if value is not None else g.channel_value(node, chan, frame, self.scene.settings.fps) \
+                if node in g.nodes else None
+            g.set_keyframe(node, chan, frame, v, interpolation)
+
+        self._edit(f"key {node}.{chan} @ {frame:g}", change)
+        return self.get_animation(node)
+
+    @_guarded(mutates=True)
+    def delete_keyframe(self, node: str, param: str, frame: float, component: str | None = None) -> dict:
+        """Remove one keyframe. With no keys left the parameter goes back to its plain value."""
+        chan = self._chan(param, component)
+        self._edit(f"unkey {node}.{chan} @ {frame:g}", lambda g: g.delete_keyframe(node, chan, frame))
+        return self.get_animation(node)
+
+    @_guarded(mutates=True)
+    def set_keyframes(self, node: str, param: str, keys: list, component: str | None = None) -> dict:
+        """Replace all keyframes of one channel: keys is [[frame, value, interpolation], ...] (an empty list
+        removes the animation). For moving many keys at once, like a curve editor drag."""
+        chan = self._chan(param, component)
+        self._edit(f"edit keys {node}.{chan}", lambda g: g.set_keys(node, chan, keys))
+        return self.get_animation(node)
+
+    @_guarded(mutates=True)
+    def set_expression(self, node: str, param: str, expression: str, component: str | None = None) -> dict:
+        """Drive a node parameter with an expression evaluated every frame; an empty expression removes it.
+        Names: F (frame), T (seconds), FPS, value (the keyed or plain value), pi, e; functions sin, cos, tan,
+        sqrt, abs, min, max, floor, ceil, round, clamp, lerp, fit(x, a, b, c, d), smoothstep, noise(x), rand(x)
+        and more; ch("node.param") or ch("node.param.z") reads another parameter (a channel reference).
+        Examples: "sin(F * 0.2) * 0.1 + 0.5", "ch(\"box1.density\") * 2", "value + noise(T * 4) * 0.05"."""
+        chan = self._chan(param, component)
+        if not isinstance(expression, str):
+            raise CommandError("expression must be text")
+        self._edit(f"expression {node}.{chan}", lambda g: g.set_expression(node, chan, expression))
+        return self.get_animation(node)
+
+    @_guarded(mutates=True)
+    def clear_animation(self, node: str, param: str | None = None, component: str | None = None) -> dict:
+        """Remove keyframes and expressions: of one channel, of one parameter (all its components), or of the
+        whole node when param is left out."""
+        def change(g: G.Graph):
+            if param is None:
+                g.clear_animation(node)
+                return
+            n = g._node(node)
+            if component is None and g.type_of(node).params.get(param) is not None and g.type_of(node).params[param].vector:
+                for c in "xyz":
+                    g.clear_animation(node, f"{param}.{c}")
+            else:
+                g.clear_animation(node, self._chan(param, component))
+            return n
+
+        self._edit(f"clear animation {node}" + (f".{param}" if param else ""), change)
+        return self.get_animation(node)
+
+    @_guarded(mutates=False)
+    def get_animation(self, node: str) -> dict:
+        """A node's animated channels: keyframes ([frame, value, interpolation]) and expressions per channel,
+        and whether the node changes over time."""
+        g = G.Graph(self.scene.graph)
+        try:
+            n = g._node(node)
+        except G.GraphError as e:
+            raise CommandError(str(e)) from None
+        chans = sorted(set(n.get("anim", {})) | set(n.get("expr", {})))
+        return {"node": node, "time_dependent": g.time_dependent(node),
+                "channels": {c: {"keys": [list(k) for k in n.get("anim", {}).get(c, [])],
+                                 "expression": n.get("expr", {}).get(c)} for c in chans}}
+
+    @_guarded(mutates=False)
+    def evaluate_param(self, node: str, param: str, frame: float = 0.0) -> Any:
+        """A node parameter's value at a frame, with keyframes and expressions applied."""
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+        g = G.Graph(self.scene.graph)
+        try:
+            params = g.params_at(node, frame, self.scene.settings.fps)
+        except G.GraphError as e:
+            raise CommandError(str(e)) from None
+        if param not in params:
+            raise CommandError(f"node {node!r} has no parameter {param!r}; it has {sorted(params)}")
+        return params[param]
+
+    @_guarded(mutates=False)
+    def sample_channel(self, node: str, param: str, start: float, end: float, step: float = 1.0,
+                       component: str | None = None) -> list[list[float]]:
+        """[frame, value] pairs of one channel from start to end (a curve to plot or check)."""
+        chan = self._chan(param, component)
+        for v, what in ((start, "start"), (end, "end")):
+            _check(V.check_number, v, what, -1e6, 1e6)
+        _check(V.check_number, step, "step", 1e-3, 1e6)
+        if end < start or (end - start) / step > 100_000:
+            raise CommandError("sample at most 100,000 frames, with end after start")
+        g = G.Graph(self.scene.graph)
+        out, f = [], float(start)
+        try:
+            while f <= end + 1e-9:
+                out.append([f, g.channel_value(node, chan, f, self.scene.settings.fps)])
+                f += step
+        except G.GraphError as e:
+            raise CommandError(str(e)) from None
+        return out
+
     # -- geometry (attributes, groups, spreadsheet) ------------------------------------------------
-    def geometry(self, node: str, output: str | None = None):
+    def geometry(self, node: str, output: str | None = None, frame: float = 0.0):
         """The Geometry a node outputs (objects wires are shown as points with attributes). For the UI and
         scripts; agents use get_geometry. Safe to call from another thread than the command worker."""
         from .geo_nodes import bundle_to_geometry
@@ -885,10 +1236,10 @@ class Engine(SoundCommands, AudioCommands):
             raise CommandError(f"node {node!r} ({t.label}) outputs no geometry or objects"
                                + (f" on {output!r}" if output else ""))
         with self._geo_lock:
-            if len(self._geo_cache) > 256:
+            if len(self._geo_cache) > max(256, 4 * len(graph["nodes"])):
                 self._geo_cache.clear()
             try:
-                value = g.evaluate(node, self._geo_cache)[outs[0].name]
+                value = g.evaluate(node, self._geo_cache, frame, self.scene.settings.fps)[outs[0].name]
             except G.GraphError as e:
                 raise CommandError(str(e)) from None
         if isinstance(value, Geometry):
@@ -896,15 +1247,16 @@ class Engine(SoundCommands, AudioCommands):
         return bundle_to_geometry(value)
 
     @_guarded(mutates=False)
-    def describe_geometry(self, node: str) -> dict:
-        """What a node's geometry holds: point, vertex, prim and detail counts, every attribute (class, name, type,
-        size), every group with its size, and the bounding box. Works on any node, wired to the Output or not;
-        an objects output is shown as one point per object."""
-        return self.geometry(node).summary()
+    def describe_geometry(self, node: str, frame: float = 0.0) -> dict:
+        """What a node's geometry holds at a frame: point, vertex, prim and detail counts, every attribute (class,
+        name, type, size), every group with its size, and the bounding box. Works on any node, wired to the Output
+        or not; an objects output is shown as one point per object."""
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+        return self.geometry(node, frame=frame).summary()
 
     @_guarded(mutates=False)
     def get_geometry(self, node: str, element: str = "point", start: int = 0, count: int = 100,
-                     group: str | None = None, attributes: list[str] | None = None) -> dict:
+                     group: str | None = None, attributes: list[str] | None = None, frame: float = 0.0) -> dict:
         """Read a node's attribute values like the Spreadsheet: one page of rows for element point, vertex, prim
         or detail, optionally only a group (name, numbers like 0-9, !name) and some attributes. Returns the
         total, the element numbers, each attribute's values and group membership."""
@@ -913,7 +1265,8 @@ class Engine(SoundCommands, AudioCommands):
         _check(V.check_choice, element, CLASSES, "element")
         _check(V.check_int, start, "start", 0, 2**40)
         _check(V.check_int, count, "count", 0, 10_000)
-        geo = self.geometry(node)
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+        geo = self.geometry(node, frame=frame)
         try:
             return {"node": node, **geo.rows(element, start, count, group, attributes)}
         except GeometryError as e:
@@ -994,6 +1347,7 @@ class Engine(SoundCommands, AudioCommands):
                                    "check for overlapping objects or extreme settings")
             if self.recorder:
                 self.recorder.record(sim)
+            progress.report(_ + 1, frames, f"frame {sim.frame}")
             if self.autosave_path is not None and time.monotonic() - self._autosaved_at > AUTOSAVE_SIM_SECONDS:
                 self._write_autosave()
         return self.get_scene_stats()
@@ -1023,7 +1377,8 @@ class Engine(SoundCommands, AudioCommands):
 
     @_guarded(mutates=False)
     def export_cache(self, path: str) -> dict:
-        """Write recorded frames as USD (.usda): rigid bodies as xforms, fluid as points."""
+        """Write recorded frames as USD (.usda): rigid bodies as xforms, fluid as points, each character's
+        simulated skin as an animated mesh (or points for a meshless skin sheet)."""
         if not self.recorder or not self.recorder.frames:
             raise CommandError("nothing recorded; call start_recording before step")
         p = _path(path)
@@ -1109,8 +1464,8 @@ class Engine(SoundCommands, AudioCommands):
 
 def _sim_part(d: dict) -> dict:
     """The part of a scene that the simulation depends on (not markers, layout or the graph's shape)."""
-    keys = ("settings", "tank", "rigid_boxes", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
-            "mesh_colliders", "snaps", "attachments")  # fmt: skip
+    keys = ("settings", "tank", "rigid_boxes", "breakables", "metal_sheets", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
+            "mesh_colliders", "snaps", "attachments", "joints")  # fmt: skip
     return {k: d.get(k) for k in keys}
 
 
@@ -1155,16 +1510,30 @@ def _check_materials(obj) -> None:
         from ..cloth.hardware import check
 
         check(obj)
+    elif isinstance(obj, MetalSheet):
+        from ..solvers.metal_shell import check_sheet
+
+        check_sheet(obj)
     elif isinstance(obj, MeshCollider):
         from ..solvers.cloth_zozo import body_frames
 
         body_frames(obj)  # reads the USD now, so a bad file or prim is reported here, not at build
+    elif isinstance(obj, Character):
+        from ..character import available
+
+        if not available():
+            raise ValueError("characters need the character core: pip install ./packages/splatchar")
+        V.check_character(obj)
+        from ..solvers.character import check_character
+
+        check_character(obj)  # reads the package now, so a bad file or joint name is reported here
 
 
 # Commands exposed to front ends and agents, in display order.
 # the sound commands keep the same contract as every other command: refusals are CommandErrors and
 # anything unexpected becomes an InternalError that names the command
-for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS):
+for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
+              *VISION_COMMANDS, *HEALTH_COMMANDS):
     setattr(Engine, _name, _guarded(mutates=False)(getattr(Engine, _name)))
 
 COMMANDS = [
@@ -1174,6 +1543,10 @@ COMMANDS = [
     "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout", "describe_geometry", "get_geometry",
+    "set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation", "get_animation",
+    "evaluate_param", "sample_channel", "set_node_flag", "get_node_status",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
-    *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS,
+    "add_joint", "remove_joint", "list_joints", "import_sim_ready", "destruction_sound",
+    *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
+    *VISION_COMMANDS, *HEALTH_COMMANDS,
 ]  # fmt: skip

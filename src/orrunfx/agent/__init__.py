@@ -13,6 +13,7 @@ import inspect
 from importlib import resources
 
 from .. import __version__
+from ..character.commands import CHAR_GROUPS
 
 NAME = "orrun-fx"
 DESCRIPTION = ("Drive the orrun-fx simulation engine through its MCP tools: build scenes from nodes, couple "
@@ -26,12 +27,16 @@ GROUPS: dict[str, tuple[str, ...]] = {
               "create_object", "delete_object", "get_object", "set_param", "get_param", "translate_object",
               "set_coupling", "remove_coupling", "describe_params", "save_scene", "load_scene"),
     "nodes": ("describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node", "get_node",
-              "set_node_param", "connect", "disconnect", "set_node_layout"),
+              "set_node_param", "connect", "disconnect", "set_node_layout", "set_node_flag", "get_node_status"),
     "geometry": ("describe_geometry", "get_geometry"),
+    "animation": ("set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation",
+                  "get_animation", "evaluate_param", "sample_channel"),
     "cloth": ("plan_outfit", "dress", "import_character", "attach", "detach", "list_materials"),
-    "run": ("build", "step", "reset", "get_scene_stats"),
+    "destruction": ("add_joint", "remove_joint", "list_joints", "import_sim_ready", "destruction_sound"),
+    "run": ("build", "step", "reset", "get_scene_stats", "sim_health"),
     "cache": ("start_recording", "export_cache"),
     "history": ("undo", "redo", "get_history"),
+    "images": ("capture_view", "scene_image", "contact_sheet", "compare_images", "graph_image"),
     "markers": ("add_marker", "remove_marker", "list_markers"),
     "sound": ("list_sound_materials", "object_modes", "render_sound", "panel_modes", "strike_panel", "crumple_sound"),
     "acoustics": ("acoustics_status", "acoustics_fetch_steam_audio", "acoustics_load", "acoustics_export_blend",
@@ -41,6 +46,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "foley": ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan"),
     "voice": ("voice_fx", "voice_clean", "voice_profiles", "voice_lines", "voice_design_reference", "voice_a2f_importer"),
     "assembly": ("assembly_new", "assembly_elements", "assembly_render", "assembly_change", "assembly_edit", "assembly_undo"),
+    # anatomical characters (packages/splatchar): body, look (appearance, painting) and field modeling
+    **CHAR_GROUPS,
 }  # fmt: skip
 
 

@@ -45,7 +45,7 @@ class Workspace:
 
 WORKSPACES: tuple[Workspace, ...] = (
     Workspace("Layout", "view3d", "Build and simulate the scene: objects, nodes and the timeline",
-              ("Outliner", "Properties", "Activity", "Node Editor", "Spreadsheet"), shortcut="Ctrl+1"),
+              ("Outliner", "Properties", "Activity", "Agent", "Node Editor", "Spreadsheet", "Curves"), shortcut="Ctrl+1"),
     Workspace("Character", "outliner_ob_armature",
               "Make characters: shape the body and face, pick hero or background, make background batches",
               ("Outliner", "Character", "Create"), group="character", shortcut="Ctrl+2"),
@@ -59,10 +59,12 @@ WORKSPACES: tuple[Workspace, ...] = (
               shortcut="Ctrl+4"),
     Workspace("Cloth", "mod_cloth", "Cloth workspace arrives with cloth in the viewport", (), group="shot",
               enabled=False),
-    Workspace("FX", "mod_physics", "Effects: the node network and its parameters",
-              ("Outliner", "Properties", "Node Editor", "Spreadsheet"), group="shot", shortcut="Ctrl+5"),
-    Workspace("Review", "render_animation", "Watch the shot: the viewport and timeline only", (), group="shot",
-              shortcut="Ctrl+6"),
+    Workspace("FX", "mod_physics",
+              "Effects, Houdini style: parameters over the node network beside the viewport, the spreadsheet below",
+              ("Properties", "Node Editor", "Spreadsheet", "Curves"), group="shot", shortcut="Ctrl+5"),
+    Workspace("Review", "render_animation",
+              "Watch the shot: viewport and timeline only, Lit and looping in real time; F12 saves a picture",
+              (), group="shot", shortcut="Ctrl+6"),
 )
 
 BY_NAME = {w.name: w for w in WORKSPACES}

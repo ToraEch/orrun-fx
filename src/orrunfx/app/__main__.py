@@ -36,6 +36,8 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--self-test", metavar="PATH", help="run a quick check, write a JSON report and exit")
     p.add_argument("--version", action="store_true", help="print the version and exit")
     p.add_argument("--components", action="store_true", help="open the components setup window")
+    p.add_argument("--no-agents", action="store_true",
+                   help="do not let agents (orrunfx-mcp) work on this app's scene; they get a private one")
     p.add_argument("--then-start", action="store_true", help="with --components: open the app too, setup on top")
     p.add_argument("--install-components", metavar="IDS", help='"required", "all" or ids joined by commas')
     p.add_argument("--report", metavar="PATH", help="where --install-components writes its JSON report")
@@ -298,12 +300,22 @@ def main(argv: list[str] | None = None) -> int:
 
             ComponentsDialog(first_run=True).exec()
             return 0
-    w = MainWindow()
+    from PySide6.QtCore import QSettings
+
+    # layouts, shading, recent scenes and the start screen choice are kept between sessions
+    w = MainWindow(settings=QSettings("orrun-fx", "orrun-fx"))
     if args.scene:
         w.open_path(args.scene)
     else:
         w.load_preset("fluid_tank_gate", spacing=0.05)
+    if not args.no_agents:
+        try:
+            w.start_agent_link()  # Claude or Hermes, through orrunfx-mcp, now edit what the artist sees
+        except OSError as e:  # no local socket: the app still works, agents get a headless scene
+            print(f"agent link not started: {e}", file=sys.stderr)
     w.show()
+    if not args.scene and not args.components:
+        w.maybe_show_start_screen()
     if args.components:
         w.show_components(first_run=True)  # from the installer: downloads run while the app is open
     else:

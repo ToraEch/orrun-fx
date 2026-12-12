@@ -88,13 +88,15 @@ def test_timed_solvers_follow_the_clock():
     assert len(cloth.received_colliders) == 4
 
 
-def test_needs_a_stepped_solver():
+def test_needs_a_solver():
     class Timed(FakeSolver):
         def advance_to(self, t): ...
 
     t = Timed("anim", 0, [])
+    # a time-driven solver alone is enough (a character standing in an empty scene)
+    assert Scheduler({"anim": t}, Coupler({"anim": t}, []), fps=24).sync_steps == 1
     with pytest.raises(ValueError):
-        Scheduler({"anim": t}, Coupler({"anim": t}, []), fps=24)
+        Scheduler({}, Coupler({}, []), fps=24)
 
 
 def test_reactions_from_several_solvers_are_summed():

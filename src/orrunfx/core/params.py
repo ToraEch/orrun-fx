@@ -80,6 +80,11 @@ def _fmt(v: float) -> str:
 SOUND_MATERIALS = ("auto", "ceramic", "glass", "wood", "plastic", "iron", "polycarbonate", "steel", "brass",
                    "aluminium", "titanium", "concrete", "stone", "leather", "rubber")  # fmt: skip
 
+# destruction/materials.py and destruction/fracture.py (a test keeps these lists equal)
+STRUCTURAL_MATERIALS = ("concrete", "brick", "stone", "glass", "cast_iron", "timber", "plasterboard",
+                        "sheet_steel", "aluminium", "titanium")  # fmt: skip
+FRACTURE_STYLES = ("auto", "voronoi", "concrete", "glass", "wood", "stone")
+
 # Positions are limited to +-10 km: past that float32 loses centimetre precision.
 _POS = dict(unit="m", min=-10_000.0, max=10_000.0, soft_min=-2.0, soft_max=2.0, step=0.01, vector=True)
 
@@ -108,6 +113,46 @@ SPECS: dict[str, dict[str, ParamSpec]] = {
         "velocity": ParamSpec("Velocity", "m/s", -100.0, 100.0, -10.0, 10.0, 0.05, vector=True,
                               help="Initial velocity of the whole block (fluid carried in a moving vessel)"),
     },
+    "breakable": {
+        "position": ParamSpec("Position", **_POS, help="Centre of the solid at frame 0"),
+        "half_extents": ParamSpec("Half size", "m", 0.005, 50.0, 0.05, 2.0, 0.01, vector=True,
+                                  help="Half the solid's width, depth and height"),
+        "rotation": ParamSpec("Rotation", "°", -360.0, 360.0, -180.0, 180.0, 1.0, 1, vector=True,
+                              help="XYZ Euler angles in degrees"),
+        "material": ParamSpec("Material", choices=STRUCTURAL_MATERIALS,
+                              help="What it is made of: sets weight, strength and how it breaks"),
+        "density": ParamSpec("Density", "kg/m³", 0.0, 50000.0, 0.0, 8000.0, 10.0, 1,
+                             help="0 takes the material's own"),
+        "velocity": ParamSpec("Velocity", "m/s", -1000.0, 1000.0, -20.0, 20.0, 0.1, vector=True,
+                              help="Initial linear velocity of every piece"),
+        "pieces": ParamSpec("Pieces", "", 1, 5000, 2, 300, 1, 0, integer=True,
+                            help="About how many pieces it breaks into"),
+        "style": ParamSpec("Break style", choices=FRACTURE_STYLES,
+                           help="Pattern of the cracks. auto takes the material's: concrete chunks, glass shards, "
+                                "wood splinters, stone slabs"),
+        "seed": ParamSpec("Seed", "", 0, 2**31 - 1, 0, 100, 1, 0, integer=True,
+                          help="Another seed gives another break with the same look"),
+        "impact": ParamSpec("Impact point", **_POS, help="World point the break centres on: smaller pieces "
+                                                          "near it"),
+        "impact_focus": ParamSpec("Impact focus", "", 0.0, 4.0, 0.0, 2.0, 0.05, 2,
+                                  help="How strongly pieces crowd round the impact point; 0 = evenly spread"),
+        "grain": ParamSpec("Grain", "", -1.0, 1.0, -1.0, 1.0, 0.05, 2, vector=True,
+                           help="Wood: direction of the grain; stone: across the layers. (0, 0, 0) = automatic"),
+        "detail": ParamSpec("Inside detail", "", 0.0, 0.5, 0.0, 0.2, 0.005, 3,
+                            help="How rough the broken faces are, as a share of a piece's size"),
+        "strength": ParamSpec("Strength", "", 1e-6, 1000.0, 0.001, 10.0, 0.01, 4,
+                              help="Times the material's real strength. Lower breaks more easily"),
+        "debris": ParamSpec("Debris", "", 0.0, 20.0, 0.0, 5.0, 0.1, 2,
+                            help="Small chunks thrown out where the glue breaks (times the usual amount; 0 for none)"),
+        "dust": ParamSpec("Dust", "", 0.0, 20.0, 0.0, 5.0, 0.1, 2,
+                          help="Dust puffed out where the glue breaks (times the material's usual amount; 0 for none)"),
+        "glue": ParamSpec("Glue", choices=("on", "off"), help="on: pieces hold together until forces break them; "
+                                                              "off: they fall apart at once"),
+        "anchored": ParamSpec("Anchored", choices=("on", "off"),
+                              help="on: pieces resting on the ground are glued to it"),
+        "sound_material": ParamSpec("Sound material", choices=SOUND_MATERIALS,
+                                    help="What the pieces sound like; auto takes the material's"),
+    },
     "settings": {
         "fps": ParamSpec("Frame rate", "fps", 1.0, 1000.0, 12.0, 120.0, 1.0, 2),
         "gravity": ParamSpec("Gravity", "m/s²", -100.0, 100.0, -20.0, 20.0, 0.1, 2, vector=True,
@@ -116,8 +161,34 @@ SPECS: dict[str, dict[str, ParamSpec]] = {
 }
 
 
+# Objects that live in the scene, not in the node graph: their specs label and limit the app's fields only
+# (commands check them with the object's own check, e.g. solvers/metal_shell.check_sheet).
+SCENE_SPECS: dict[str, dict[str, ParamSpec]] = {
+    "metal_sheet": {
+        "position": ParamSpec("Position", **_POS, help="Centre of the plate at frame 0"),
+        "size": ParamSpec("Size", "m", 0.01, 50.0, 0.1, 4.0, 0.01, vector=True, help="Width and height of the plate"),
+        "rotation": ParamSpec("Rotation", "°", -360.0, 360.0, -180.0, 180.0, 1.0, 1, vector=True,
+                              help="XYZ Euler angles in degrees; unrotated, the plate lies flat"),
+        "thickness": ParamSpec("Thickness", "m", 1e-4, 0.05, 5e-4, 0.01, 1e-4, 4,
+                               help="Hull plating is 1 to 6 mm; thinner dents and folds sooner"),
+        "material": ParamSpec("Material", choices=("sheet_steel", "aluminium", "titanium"),
+                              help="Sets weight, stiffness and where it starts to bend for good"),
+        "resolution": ParamSpec("Resolution", "m", 0.005, 1.0, 0.01, 0.2, 0.005, 3,
+                                help="Triangle size: smaller folds sharper, slower"),
+        "welded": ParamSpec("Welded edges", text=True, max_len=64,
+                            help="all, none, or any of left, right, top, bottom (comma separated)"),
+        "weld_strength": ParamSpec("Weld strength", "N/m", 0.0, 1e9, 0.0, 1e6, 1000.0, 0,
+                                   help="Force per metre of seam that tears a weld; 0 never lets go"),
+        "velocity": ParamSpec("Velocity", "m/s", -1000.0, 1000.0, -20.0, 20.0, 0.1, vector=True,
+                              help="Initial velocity of the whole plate"),
+        "sound_material": ParamSpec("Sound material", choices=SOUND_MATERIALS,
+                                    help="What its folds sound like; auto follows the material"),
+    },
+}
+
+
 def spec(kind: str, param: str) -> ParamSpec | None:
-    return SPECS.get(kind, {}).get(param)
+    return SPECS.get(kind, SCENE_SPECS.get(kind, {})).get(param)
 
 
 def validate(kind: str, param: str, value) -> None:

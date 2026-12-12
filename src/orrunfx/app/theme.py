@@ -25,6 +25,7 @@ TOKENS = {
     "bg.tab": "#1d1d1d",  # wcol_tab.inner (inactive workspace tab)
     "bg.tab.active": "#303030",  # wcol_tab.inner_sel
     "bg.hover": "#3a3a3a",  # list row hover (orrun-fx)
+    "bg.card": "#262626",  # orrun-fx: dialogs drawn over the window (start screen)
     "border": "#3d3d3d",  # wcol_*.outline
     "border.strong": "#545454",  # orrun-fx: outline on raised surfaces
     "border.focus": "#4772b3",  # wcol_*.inner_sel
@@ -34,6 +35,7 @@ TOKENS = {
     "text.hi": "#ffffff",  # wcol_*.text_sel
     "text.dim": "#c2c2c2",  # orrun-fx: secondary labels
     "text.faint": "#a8a8a8",  # orrun-fx: hints (Blender's #989898 is below 4.5:1 on panels)
+    "text.link": "#8fb3ff",  # orrun-fx: links (the accent is too dark for text on dark panels)
     "text.disabled": "#7a7a7a",  # orrun-fx: disabled controls (WCAG exempts them)
     # selection
     "accent": "#4772b3",  # wcol_*.inner_sel: selection, focus, toggled buttons, playhead
@@ -59,6 +61,11 @@ TOKENS = {
     "vp.bottom": "#303030",  # .back_grad
     "vp.grid": "#474747",  # .grid (#545454 at 50 % over the background)
     "vp.grid.major": "#545454",  # .grid_major
+    # displayed and template geometry (display / template node flags)
+    "geo.display": "#a7b6c9",  # faces of the displayed node
+    "geo.wire": "#1f2a36",  # its edges
+    "geo.points": "#7fd3ff",  # its loose points and object boxes
+    "geo.template": "#c9a7ff",  # template nodes: a faint wireframe
     # timeline (space_action)
     "tl.playhead": "#4772b3",  # .playhead
     "tl.marker": "#ffffff",  # .time_marker_selected
@@ -96,11 +103,12 @@ CONTRAST_PAIRS = [
     (fg, bg, 4.5)
     for fg in ("text", "text.dim", "text.faint", "active", "solver.rigid", "solver.fluid", "pipe.poly", "pipe.splat",
                "state.cooking", "state.cached", "state.warning", "state.error")
-    for bg in ("bg.app", "bg.panel", "bg.raised", "bg.input", "bg.tool")
+    for bg in ("bg.app", "bg.panel", "bg.raised", "bg.input", "bg.tool", "bg.card")
 ] + [
     ("text", "bg.hover", 4.5), ("text.dim", "bg.hover", 4.5), ("text", "bg.button", 4.5),
     ("text.hi", "accent", 4.5), ("text", "bg.tab", 4.5), ("text.dim", "bg.tab", 4.5),
     ("border.focus", "bg.input", 3.0), ("accent", "bg.app", 3.0),
+    ("text.link", "bg.card", 4.5), ("text.link", "bg.panel", 4.5), ("text", "bg.hover", 4.5),
 ]  # fmt: skip
 
 # Spacing follows a 4 px grid; every margin and gap in the app is one of these.
@@ -138,10 +146,10 @@ QTabBar::tab:hover {{ color: {t["text"]}; }}
 
 /* top bar */
 QFrame#topbar {{ background: {t["bg.tab"]}; border: none; }}
-QToolButton#menu {{ background: transparent; border: none; border-radius: {r}px; padding: 4px 8px; color: {t["text"]}; }}
+QToolButton#menu {{ background: transparent; border: none; border-radius: {r}px; padding: 4px 6px; color: {t["text"]}; }}
 QToolButton#menu:hover, QToolButton#menu:open {{ background: {t["bg.button"]}; }}
 QToolButton#menu::menu-indicator {{ image: none; width: 0; }}
-QToolButton#tab {{ background: {t["bg.tab"]}; border: none; color: {t["text.dim"]}; padding: 5px 12px;
+QToolButton#tab {{ background: {t["bg.tab"]}; border: none; color: {t["text.dim"]}; padding: 5px 10px;
     border-top-left-radius: {r}px; border-top-right-radius: {r}px; border-bottom-left-radius: 0; border-bottom-right-radius: 0; }}
 QToolButton#tab:hover {{ color: {t["text"]}; }}
 QToolButton#tab:checked {{ background: {t["bg.tab.active"]}; color: {t["text.hi"]}; }}
@@ -170,6 +178,8 @@ QMenu::item:selected {{ background: {t["accent"]}; color: {t["text.hi"]}; }}
 QMenu::item:disabled {{ color: {t["text.disabled"]}; }}
 QMenu::separator {{ height: 1px; background: {t["border"]}; margin: 4px 6px; }}
 QMenu::icon {{ padding-left: 6px; }}
+QMenu::tearoff {{ height: 7px; margin: 0 8px 3px 8px; border-top: 2px dotted {t["text.faint"]}; }}
+QMenu::tearoff:selected {{ border-top: 2px dotted {t["text.hi"]}; }}
 QToolTip {{ background: {t["bg.input"]}; border: 1px solid {t["border"]}; color: {t["text"]}; padding: 4px 8px; }}
 
 /* lists (outliner, activity) */

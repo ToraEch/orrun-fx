@@ -40,7 +40,7 @@ def test_check_vec_returns_floats():
 
 def test_check_choice_name_int_device_messages():
     assert V.check_choice("rigid", V.SOLVERS, "solver") == "rigid"
-    with pytest.raises(ValueError, match=r"unknown solver 'x'; choose from \['anim', 'cloth', 'fluid', 'gas', 'rigid'\]"):
+    with pytest.raises(ValueError, match=r"unknown solver 'x'; choose from \['anim', 'character', 'cloth', 'fluid', 'gas', 'metal', 'rigid'\]"):
         V.check_choice("x", V.SOLVERS, "solver")
     with pytest.raises(ValueError, match="unknown solver"):
         V.check_choice(1, V.SOLVERS, "solver")
