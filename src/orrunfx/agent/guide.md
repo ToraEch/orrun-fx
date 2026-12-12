@@ -208,6 +208,20 @@ The Fracture node sets piece count, style, impact and rough faces for every brea
 node sets strength and anchoring. `list_materials()["structural"]` lists the materials. Caches export every
 piece as a mesh, with its broken faces in a GeomSubset named `interior`.
 
+Joints hold parts together and break at their strength: weld seams (`force_per_metre`), bolts and nails that pop
+one by one (`fasteners`, `break_force` each), glue, hinges (`axis`), ball joints, sliders and springs. Without a
+`point` a joint goes where the two parts touch. `import_sim_ready(path=...)` reads a sim-ready USD model: its
+parts, physics materials and UsdPhysics joints with their break forces.
+
+```
+create_object(kind="rigid_box", name="beam", params={"position": [0, 0, 2.0], "half_extents": [0.5, 0.05, 0.05], "density": 7800})
+create_object(kind="rigid_box", name="sign", params={"position": [0, 0, 1.85], "half_extents": [0.5, 0.05, 0.1], "density": 7800})
+add_joint(name="hold", a="beam", b="world", kind="weld", point=[0, 0, 2.05])
+add_joint(name="bolts", a="sign", b="beam", kind="bolt", fasteners=4, break_force=2000)
+step(frames=24)
+list_joints()   # per joint: bonds and broken
+```
+
 ### Garments, straps and hardware
 
 Cloth objects (`garment`, `strap`, `hardware`, `animated_box`) are scene objects, not graph nodes yet. Materials come from `list_materials` (sheets such as cotton, denim, leather, nylon_webbing; rigids such as brass, steel, plastic). A garment is flat sewing-pattern panels plus seams; see the `cloth_gate` preset for a full tunic.

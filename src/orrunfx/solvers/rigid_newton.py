@@ -96,6 +96,7 @@ class NewtonRigidSolver:
         half = [list(o.half_extents) for o in boxes]
         init_vel = [o.velocity for o in boxes]
         bonds = self._add_breakables(b, scene, half, init_vel)
+        bonds += self._add_joints(scene, boxes, len(bonds))
         self.model = b.finalize(device=device)
         # XPBD averages contact corrections per body (Jacobi), which hands energy and momentum to small pieces
         # pressed between a heavy body and glued neighbours; a wall breaking under a ram gained 30 % energy at 8
@@ -150,6 +151,23 @@ class NewtonRigidSolver:
             bonds += new
         return bonds
 
+    def _add_joints(self, scene: Scene, boxes: list, first_bond: int) -> list:
+        """Bonds of the scene's joints (constraint networks) between this solver's bodies."""
+        self.joints: dict[str, range] = {}
+        if not getattr(scene, "joints", None):
+            return []
+        from ..destruction import build as D
+        from ..destruction import joints as J
+
+        parts = {o.name: [J.box_part(i, o.position, o.half_extents)] for i, o in enumerate(boxes)
+                 if o in scene.rigid_boxes}
+        for built in self.breakables:
+            parts[built.name] = [J.hull_part(built.first_body + p.index, p.hull_vertices + p.centre)
+                                 for p in built.fracture.pieces]
+        bonds, ranges = J.network_bonds(scene.joints, parts, D.floor_height(scene))
+        self.joints = {k: range(r.start + first_bond, r.stop + first_bond) for k, r in ranges.items()}
+        return bonds
+
     def _add_tank(self, b, scene: Scene) -> None:
         add_static_colliders(b, scene, mu=0.5)
 
@@ -196,7 +214,38 @@ class NewtonRigidSolver:
                     "pieces": n, "bonds": len(bb.bonds), "broken": int(mine.sum()),
                     "centre": cen.mean(axis=0).tolist(), "lowest": float(cen[:, 2].min()),
                 }
+        if getattr(self, "joints", None):
+            broken = self.glue.broken_mask()
+            out["joints"] = {k: {"bonds": len(r), "broken": int(broken[r.start:r.stop].sum())}
+                             for k, r in self.joints.items()}
         return out
+
+    def joint_points(self) -> np.ndarray:
+        """World positions (M, 3) of the joint bonds that still hold (for the viewport's joint markers)."""
+        if not getattr(self, "joints", None):
+            return np.zeros((0, 3))
+        idx = np.concatenate([np.arange(r.start, r.stop) for r in self.joints.values()]).astype(int)
+        idx = idx[~self.glue.broken_mask()[idx]]
+        if not len(idx):
+            return np.zeros((0, 3))
+        q = self.state_0.body_q.numpy()
+        a = self.glue.body_a.numpy()[idx]
+        loc = self.glue.anchor_a.numpy()[idx].astype(float)
+        out = loc.copy()
+        moving = a >= 0
+        if moving.any():
+            xf = q[a[moving]]
+            v, w = xf[:, 3:6], xf[:, 6:7]  # rotate the anchors by each body's quaternion (x, y, z, w)
+            p = loc[moving]
+            t = 2.0 * np.cross(v, p)
+            out[moving] = xf[:, :3] + p + w * t + np.cross(v, t)
+        return out
+
+    def joint_forces(self, name: str) -> np.ndarray:
+        """Per bond of a joint, last substep: (tension N, shear N, torque N m); broken bonds read 0."""
+        r = self.joints[name]
+        f = self.glue.forces()[r.start:r.stop]
+        return np.where(self.glue.broken_mask()[r.start:r.stop, None], 0.0, f)
 
     def piece_transforms(self, name: str) -> np.ndarray:
         """World transforms (x, y, z, qx, qy, qz, qw) of a breakable's pieces, in piece order."""

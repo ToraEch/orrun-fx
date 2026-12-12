@@ -94,6 +94,39 @@ the GPU.
 Measured on the CPU (`tests/destruction`): a 1.2 x 0.2 x 1 m concrete wall in 25 pieces stands still under
 its own weight; a 210 kg steel block at 2, 4, 8 and 16 m/s breaks 4, 11, 18 and 48 of its 91 bonds.
 
+### 3. Constraint networks (`destruction/joints.py`, D2)
+
+A joint says how two parts are held together and how hard they are to pull apart, as in
+[SIM_READY_MODELING.md](SIM_READY_MODELING.md). Parts are rigid boxes and breakables; `"world"` holds a part
+in place, and `"wall/12"` names one piece of a breakable. Joints are bonds of the same glue solver, so they
+report their loads and break the same way.
+
+| Kind | Bonds | Breaks |
+| --- | --- | --- |
+| weld | a seam of bonds every `spacing` along where the parts touch (default: 12 along the seam) | each bond at `force_per_metre` x its share of the seam, so a seam unzips from where it is loaded |
+| bolt, nail | `fasteners` (or one per `spacing`, else 4) spread along the contact | each at `break_force` (pull-out and shear); they pop one by one as the rest take the load |
+| glue, fixed | like a weld, `break_force` shared | peels (glue is also weak in compression) |
+| hinge | one bond at `point` that turns about `axis` | the pin shears at `break_force` or bends off at `break_torque` |
+| ball | one bond, free to turn | at `break_force` |
+| slider | one bond, free along `axis` | at `break_force` |
+| spring | one bond of `stiffness` N/m | at `break_force` |
+
+Without a `point`, a joint goes where the parts touch (within 1 % of the part's size). A breakable joins
+through its pieces nearest each bond, so a panel bolted along its top edge tears off with its top pieces.
+Fasteners and weld bonds have steel-like stiffness, softened per joint like glue, so load shares between bolts
+follow their positions: a load hung off one end of a bolted plate pulls the end bolt out first, and the row
+unzips (tested). A strength of 0 never breaks.
+
+**Sim-ready USD import** (`destruction/usd_import.py`, command `import_sim_ready`): Mesh prims with
+`PhysicsCollisionAPI` become breakables (whole, or pre-fractured by `orrun:pieces`), with the structural
+material named by the `orrun:preset` of their physics material and its `physics:density`. A part without
+`PhysicsRigidBodyAPI` is held to the world. `PhysicsFixedJoint` (`orrun:jointKind` weld, bolt, nail, glue,
+fixed; `orrun:fastenerCount`, `orrun:fastenerSpacing`, `orrun:breakForcePerMetre`), `PhysicsRevoluteJoint`,
+`PhysicsPrismaticJoint` and `PhysicsSphericalJoint` become joints with `physics:breakForce` and
+`physics:breakTorque`; the joint sits at `physics:localPos0` in body0's frame. Thin or ductile metal parts
+(`orrun:form` shell, `orrun:behaviour` ductile) are listed as skipped until the crumple solver (D4). Y-up and
+`metersPerUnit` are handled.
+
 ### In the app, the graph and the API
 
 - **Nodes:** Breakable (a box-shaped solid with all its settings), Fracture (sets piece count, style, impact and
@@ -102,8 +135,10 @@ its own weight; a 210 kg steel block at 2, 4, 8 and 16 m/s breaks 4, 11, 18 and 
 - **Commands / MCP:** `create_object(kind="breakable", ...)`; `shape="mesh"` with `source` (OBJ, USD, glTF) or
   inline `points` and `triangles` breaks a modeled solid (it lives in the scene until meshes travel on graph
   wires). `get_scene_stats()["rigid"]["breakables"]` gives pieces, bonds and broken bonds;
-  `list_materials()["structural"]` the materials.
-- **Viewport:** pieces are drawn as they move, with broken faces in a darker tone. The status bar counts broken
+  `list_materials()["structural"]` the materials. `add_joint`, `remove_joint`, `list_joints` (with bonds and
+  broken bonds per joint) and `import_sim_ready` build constraint networks.
+- **Viewport:** pieces are drawn as they move, with broken faces in a darker tone. Every joint bond that still
+  holds shows as a small cross in the accent colour; it vanishes when it breaks. The status bar counts broken
   bonds.
 - **Caches:** `export_cache` writes each piece as an animated mesh with its broken faces in a GeomSubset named
   `interior`.
@@ -115,7 +150,7 @@ One pull request per finished phase.
 | Phase | What | Status |
 | --- | --- | --- |
 | D1 | Material fracture (styles, rough broken faces, proxies), breakable glue in the rigid solver, nodes, commands, caches, viewport | **Built** |
-| D2 | Constraint networks: hinges, ball and cone-twist joints, springs (soft glue), welds along seams and bolts that pop one by one; sim-ready USD import (UsdPhysics joints with `physics:breakForce` / `breakTorque`, `orrun:` materials) | next |
+| D2 | Constraint networks: hinges, ball and cone-twist joints, springs (soft glue), welds along seams and bolts that pop one by one; sim-ready USD import (UsdPhysics joints with `physics:breakForce` / `breakTorque`, `orrun:` materials) | **Built** (cone-twist limits and hinge angle limits later) |
 | D3 | Impact debris and dust: secondary chunks and dust points emitted where bonds break and pieces hit, feeding pyro later; fracture and debris events drive the sound engine (crack bursts, debris ticks); pieces as colliders for fluid and cloth with their real shapes | |
 | D4 | Plastic metal crumple for hull damage: an elastoplastic thin-shell solver (stretch and bend yield, rest shape that remembers dents, tearing along welds) for sheet steel and aluminium plating, driving the sound engine's crumple synthesis (`audio/modal/crumple.py`, `shell.py`) | |
 | D5 | Destruction gate: a hull section breaks apart on impact while a strapped-in pilot is thrown about; cloth collides with debris through the coupler (ROADMAP phase 2 gate) | |
@@ -129,3 +164,6 @@ One pull request per finished phase.
 - Pieces exist from frame 0 (pre-fracture). Fracture computed at the moment of impact (dynamic fracture) is a
   later step; `impact` gives the same look when the hit point is known.
 - Bonds break; they do not yet bend for good. Ductile metal comes in D4.
+- Hinges and sliders have no angle or end-stop limits yet, and joints are added by command or USD import; a
+  joint tool in the viewport (pick two parts) comes with the UI pass.
+- A weld across a whole face is laid along the face's longest direction (a seam), not round its edge.

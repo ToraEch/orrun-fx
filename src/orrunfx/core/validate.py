@@ -182,6 +182,20 @@ def validate_scene(scene, known: set | None = None) -> None:
         if a.object not in seen or (a.target != "world" and a.target not in seen):
             raise ValueError(f"attachment {a.object!r} → {a.target!r} points at a missing object")
         _check_finite(a, f"attachment of {a.object!r}")
+    rigid_parts = {o.name for o in scene.rigid_boxes} | {b.name for b in getattr(scene, "breakables", [])}
+    joint_names = set()
+    for j in getattr(scene, "joints", []):
+        check_name(j.name)
+        if j.name in joint_names:
+            raise ValueError(f"joint {j.name!r} appears twice")
+        joint_names.add(j.name)
+        _check_finite(j, f"joint {j.name!r}")
+        for end in (j.a, j.b):
+            if end != "world" and end.split("/")[0] not in rigid_parts:
+                raise ValueError(f"joint {j.name!r}: no rigid box or breakable named {end.split('/')[0]!r}")
+        from ..destruction.joints import check as check_joint
+
+        check_joint(j)
     for r in scene.coupling:
         if not isinstance(r, dict) or set(r) != {"source", "target", "mode"}:
             raise ValueError(f"a coupling rule is {{source, target, mode}}, got {r!r}")

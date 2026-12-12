@@ -55,6 +55,7 @@ from ..scene.scene import (
     retry_sharing,
     mesh_collider_from_dict,
     breakable_from_dict,
+    joint_from_dict,
 )
 from . import nodegraph as G
 from . import params as P
@@ -609,6 +610,7 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
             return {"deleted": name}
         node = self._source_node(name)
         self._edit(f"delete {name}", lambda g: g.remove_node(node))
+        self.scene.joints = [j for j in self.scene.joints if name not in (j.a.split("/")[0], j.b.split("/")[0])]
         return {"deleted": name}
 
     @_guarded(mutates=False)
@@ -824,6 +826,79 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
         self._invalidate()
         summary["notes"] = report["notes"] + summary["notes"]
         return {**summary, "used": report["used"], "ignored": report["ignored"]}
+
+    @_guarded(mutates=True)
+    def add_joint(self, name: str, a: str, b: str = "world", kind: str = "weld", point: list[float] | None = None,
+                  axis: list[float] | None = None, break_force: float = 0.0, break_torque: float = 0.0,
+                  force_per_metre: float = 0.0, fasteners: int = 0, spacing: float = 0.0,
+                  stiffness: float = 0.0) -> dict:
+        """Join two rigid parts (rigid boxes or breakables; "world" holds a part in place; "wall/12" names one
+        piece of a breakable). kind: weld (a seam along where they touch that tears at force_per_metre N/m), bolt
+        or nail (fasteners spread along the contact, each holding break_force N; they pop one by one), glue,
+        fixed, hinge (turns about axis), ball, slider (moves along axis), spring (stiffness N/m). point (world)
+        places it; omitted, it goes where the parts meet. Strength 0 never breaks."""
+        if any(j.name == name for j in self.scene.joints):
+            raise CommandError(f"joint {name!r} already exists")
+        args = {"name": name, "a": a, "b": b, "kind": kind, "point": point, "break_force": break_force,
+                "break_torque": break_torque, "force_per_metre": force_per_metre, "fasteners": fasteners,
+                "spacing": spacing, "stiffness": stiffness}
+        if axis is not None:
+            args["axis"] = axis
+        try:
+            j = joint_from_dict(args)
+            from ..destruction.joints import check
+
+            check(j)
+        except (TypeError, ValueError) as e:
+            raise CommandError(str(e)) from None
+        self._checkpoint(f"add joint {name}")
+        self.scene.joints.append(j)
+        self._invalidate()
+        return asdict(j)
+
+    @_guarded(mutates=True)
+    def remove_joint(self, name: str) -> list[dict]:
+        """Remove a joint; returns the joints left."""
+        if not any(j.name == name for j in self.scene.joints):
+            raise CommandError(f"no joint named {name!r}")
+        self._checkpoint(f"remove joint {name}")
+        self.scene.joints = [j for j in self.scene.joints if j.name != name]
+        self._invalidate()
+        return [asdict(j) for j in self.scene.joints]
+
+    @_guarded(mutates=False)
+    def list_joints(self) -> list[dict]:
+        """Every joint, with how many of its bonds have broken once the scene runs."""
+        stats = {}
+        if self.sim is not None and "rigid" in self.sim.solvers:
+            stats = self.sim.solvers["rigid"].stats().get("joints", {})
+        return [{**asdict(j), **({"bonds": stats[j.name]["bonds"], "broken": stats[j.name]["broken"]}
+                                 if j.name in stats else {})} for j in self.scene.joints]
+
+    @_guarded(mutates=True)
+    def import_sim_ready(self, path: str, prefix: str = "", material: str = "concrete", pieces: int = 1) -> dict:
+        """Bring in a sim-ready model from USD (docs/SIM_READY_MODELING.md): its solid parts become breakables
+        (material and density from their physics material's orrun:preset; orrun:pieces pre-fractures a part)
+        and its UsdPhysics joints become joints with their physics:breakForce / breakTorque. Thin metal parts
+        are listed as skipped (the crumple solver comes later). prefix goes before every name."""
+        from ..destruction.usd_import import load_sim_ready
+
+        try:
+            model = load_sim_ready(path, prefix=prefix, default_material=material, pieces=pieces)
+        except (OSError, ValueError) as e:
+            raise CommandError(str(e)) from None
+        taken = set(self.scene.object_names()) | set(self.scene.graph["nodes"] if self.scene.graph else ())
+        clash = [b.name for b in model.breakables if b.name in taken]
+        clash += [j.name for j in model.joints if any(x.name == j.name for x in self.scene.joints)]
+        if clash:
+            raise CommandError(f"names already in the scene: {clash}; give a prefix")
+        self._checkpoint(f"import {Path(path).name}")
+        for b in model.breakables:
+            self.scene.add(b)
+        self.scene.joints += model.joints
+        self._invalidate()
+        return {"parts": [b.name for b in model.breakables], "joints": [j.name for j in model.joints],
+                "skipped": model.skipped, "notes": model.notes}
 
     @_guarded(mutates=False)
     def list_materials(self) -> dict:
@@ -1426,7 +1501,7 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
 def _sim_part(d: dict) -> dict:
     """The part of a scene that the simulation depends on (not markers, layout or the graph's shape)."""
     keys = ("settings", "tank", "rigid_boxes", "breakables", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
-            "mesh_colliders", "snaps", "attachments", "gas_domains", "gas_sources")  # fmt: skip
+            "mesh_colliders", "snaps", "attachments", "joints", "gas_domains", "gas_sources")  # fmt: skip
     return {k: d.get(k) for k in keys}
 
 
@@ -1504,6 +1579,7 @@ COMMANDS = [
     "evaluate_param", "sample_channel", "set_node_flag", "get_node_status",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
     "list_pyro_presets", "create_pyro", "export_gas_vdb",
+    "add_joint", "remove_joint", "list_joints", "import_sim_ready",
     *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
     *VISION_COMMANDS, *HEALTH_COMMANDS,
 ]  # fmt: skip

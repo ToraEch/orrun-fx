@@ -472,6 +472,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         if self.show_bodies:
             self._draw_boxes(vp, eye, light)
             self._draw_pieces(vp, eye, light)
+            self._draw_joints(vp)
         if self.show_particles:
             self._draw_particles(view, proj, light)
             self._draw_gas(view, proj, light)
@@ -554,6 +555,15 @@ class GLViewport(ViewportControls, QOpenGLWidget):
                     GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_surf[loc])
                     GL.glBufferData(GL.GL_ARRAY_BUFFER, data.nbytes, data, GL.GL_STREAM_DRAW)
                 GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, len(sf["centres"]))
+
+    def _draw_joints(self, vp):
+        """A small cross at every joint bond that still holds (welds, bolts, hinges...); broken ones vanish."""
+        pts = getattr(self.snapshot, "joints", None) if self.snapshot is not None else None
+        if pts is None or not len(pts):
+            return
+        r = 0.012
+        segs = np.concatenate([np.stack([pts - r * e, pts + r * e], axis=1) for e in np.eye(3)]).reshape(-1, 3)
+        self._lines(vp, segs, (*_rgb("accent"), 1.0), depth=False)
 
     def _lines(self, vp, pts: np.ndarray, rgba, depth=True):
         # core profile only guarantees 1 px lines; thicker strokes come from layering

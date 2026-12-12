@@ -32,6 +32,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "animation": ("set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation",
                   "get_animation", "evaluate_param", "sample_channel"),
     "cloth": ("plan_outfit", "dress", "import_character", "attach", "detach", "list_materials"),
+    "destruction": ("add_joint", "remove_joint", "list_joints", "import_sim_ready"),
     "run": ("build", "step", "reset", "get_scene_stats", "sim_health"),
     "cache": ("start_recording", "export_cache"),
     "gas": ("list_pyro_presets", "create_pyro", "export_gas_vdb"),

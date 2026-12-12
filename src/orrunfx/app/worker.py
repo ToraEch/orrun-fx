@@ -33,6 +33,7 @@ class Snapshot:
     stats: dict = field(default_factory=dict)
     step_ms: float = 0.0
     characters: dict = field(default_factory=dict)  # name -> posed mesh and surfels (character_view.gather)
+    joints: np.ndarray | None = None  # world points of joint bonds that still hold (M, 3)
 
 
 def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
@@ -46,6 +47,7 @@ def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
         s.speeds = np.linalg.norm(f.v.numpy(), axis=1)
     if "rigid" in sim.solvers:
         s.bodies = sim.solvers["rigid"].body_transforms().copy()
+        s.joints = sim.solvers["rigid"].joint_points()
     s.characters = character_view.gather(engine)
     if "gas" in sim.solvers and sim.solvers["gas"].gas is not None:
         gas = sim.solvers["gas"]
