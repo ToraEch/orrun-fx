@@ -1,0 +1,20 @@
+{
+  "about": "Body and face presets: slider values in population sigmas. Applying one moves only its sliders (blend with amount 0..1); the rest hold.",
+  "presets": [
+    {"id": "average", "label": "Average", "panel": "body", "sliders": {"height": 0, "shoulder_width": 0, "chest": 0, "waist": 0, "hips": 0, "belly": 0, "arm_length": 0, "upper_arm": 0, "leg_length": 0, "thigh": 0, "neck": 0, "hand_size": 0}},
+    {"id": "slim", "label": "Slim", "panel": "body", "sliders": {"chest": -1.2, "waist": -1.4, "hips": -0.8, "belly": -1.5, "upper_arm": -1.2, "thigh": -1.2, "neck": -0.8}},
+    {"id": "athletic", "label": "Athletic", "panel": "body", "sliders": {"shoulder_width": 1.3, "chest": 1.0, "waist": -0.6, "belly": -1.2, "upper_arm": 1.2, "thigh": 0.8, "neck": 0.8}},
+    {"id": "heavy", "label": "Heavy", "panel": "body", "sliders": {"chest": 1.6, "waist": 2.2, "hips": 1.4, "belly": 2.4, "upper_arm": 1.5, "thigh": 1.6, "neck": 1.4}},
+    {"id": "stocky", "label": "Stocky", "panel": "body", "sliders": {"height": -1.2, "shoulder_width": 1.0, "chest": 1.2, "waist": 1.0, "arm_length": -0.8, "leg_length": -1.0, "neck": 1.2}},
+    {"id": "tall_lean", "label": "Tall and lean", "panel": "body", "sliders": {"height": 1.8, "chest": -0.6, "waist": -0.8, "belly": -0.8, "arm_length": 1.2, "leg_length": 1.4}},
+    {"id": "petite", "label": "Petite", "panel": "body", "sliders": {"height": -1.8, "shoulder_width": -1.0, "chest": -0.6, "hips": -0.4, "arm_length": -1.2, "leg_length": -1.2, "hand_size": -1.0}},
+    {"id": "face_average", "label": "Average face", "panel": "face", "sliders": {"face_width": 0, "face_length": 0, "jaw_width": 0, "chin": 0, "brow": 0, "eye_spacing": 0, "eye_size": 0, "nose_length": 0, "nose_width": 0, "nose_projection": 0, "mouth_width": 0, "lips": 0, "ears": 0}},
+    {"id": "long_face", "label": "Long face", "panel": "face", "sliders": {"face_length": 1.6, "face_width": -0.8, "nose_length": 1.0, "chin": 0.5}},
+    {"id": "round_face", "label": "Round face", "panel": "face", "sliders": {"face_length": -1.2, "face_width": 1.4, "jaw_width": 0.6, "chin": -0.6}},
+    {"id": "strong_jaw", "label": "Strong jaw", "panel": "face", "sliders": {"jaw_width": 1.8, "chin": 1.2, "brow": -0.4}},
+    {"id": "delicate", "label": "Delicate", "panel": "face", "sliders": {"jaw_width": -1.2, "chin": -0.4, "nose_width": -1.0, "eye_size": 0.8, "lips": 0.6}},
+    {"id": "wide_set_eyes", "label": "Wide-set eyes", "panel": "face", "sliders": {"eye_spacing": 1.8, "nose_width": 0.4}},
+    {"id": "small_nose", "label": "Small nose", "panel": "face", "sliders": {"nose_length": -1.4, "nose_width": -1.0, "nose_projection": -1.2}},
+    {"id": "prominent_nose", "label": "Prominent nose", "panel": "face", "sliders": {"nose_length": 1.4, "nose_projection": 1.8, "nose_width": 0.4}}
+  ]
+}
