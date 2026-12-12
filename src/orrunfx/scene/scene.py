@@ -92,6 +92,8 @@ class Panel:
     ``path`` (world x, y points) lays every row along that line by arc length from the outline's
     leftmost u instead, keeping the height ``place`` gives: a belt that winds round and overlaps itself.
     ``holes`` (each: u, v, size) punches square holes through the panel, as a belt's for a buckle's prong.
+    ``curves`` (each: edge, c1 u, c1 v, c2 u, c2 v) bends outline edges into cubic Béziers between their
+    corners, with those two control points: a scooped neckline, an armhole, a curved hem.
     """
 
     name: str
@@ -105,6 +107,7 @@ class Panel:
     spine: list[tuple[float, float, float, float]] | None = None
     path: list[tuple[float, float]] | None = None
     holes: list[tuple[float, float, float]] | None = None  # (u, v, size): square holes, e.g. for a prong
+    curves: list[tuple[float, float, float, float, float]] | None = None  # (edge, c1u, c1v, c2u, c2v): Bézier edges
 
 
 @dataclass
@@ -381,10 +384,11 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    for k in ("rings", "spine", "path", "holes"):
+    lists = ("outline", "rings", "spine", "path", "holes", "curves")
+    for k in lists[1:]:
         if d.get(k) is not None:
             d[k] = [tuple(r) for r in d[k]]
-    return Panel(**{k: (v if k in ("outline", "rings", "spine", "path", "holes") else _tup(v)) for k, v in d.items()})
+    return Panel(**{k: (v if k in lists else _tup(v)) for k, v in d.items()})
 
 
 def garment_from_dict(d: dict) -> Garment:

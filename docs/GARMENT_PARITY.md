@@ -15,7 +15,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | MD feature | What it does | Orrun FX | Phase |
 | --- | --- | --- | --- |
 | Polygon, rectangle and circle pattern tools | Draw panels as outlines | **Built**: any polygon outline (`Panel.outline`). **Add**: drawing tools in a 2D pattern window | 2 (UI) |
-| Curves (Bézier / smooth curve points) on pattern edges | Curved necklines, armholes | **Add**: curved outline segments (cubic Béziers, sampled at mesh resolution) | 2 |
+| Curves (Bézier / smooth curve points) on pattern edges | Curved necklines, armholes | **Built**: `Panel.curves` makes any outline edge a cubic Bézier; its points are spaced evenly along the curve, so it sews to straight or curved edges like any other. **Add**: curve editing in the 2D pattern window | 2 |
 | Edit points, edit curvature, edit segment length | Precise pattern edits, numeric input | **Add**: point and segment editing with numeric fields, measurements and snapping | 2 (UI) |
 | Internal lines, internal shapes, holes | Fold lines, pockets, cut-outs inside a panel | **Built** in part: square holes punched through any panel (`Panel.holes`, graded mesh round each; belts use them for the buckle's prong). **Add**: internal lines as mesh-conforming edges (for folds, pleats, topstitch), holes of any outline | 2 |
 | Darts | Shaping by taking in a wedge | **Add**: dart tool (cut wedge plus auto seam) | 2 |
