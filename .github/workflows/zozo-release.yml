@@ -26,8 +26,8 @@ permissions:
   contents: write
 
 concurrency:
-  group: zozo-release
-  cancel-in-progress: false
+  group: zozo-release-${{ github.ref }}
+  cancel-in-progress: true
 
 env:
   # keep in step with tests.yml's ZOZO job

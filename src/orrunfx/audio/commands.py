@@ -341,7 +341,7 @@ class AudioCommands:
 
     @_guard
     def voice_lines(self, lines: str, voices: str, out_dir: str, fps: float = 24.0) -> dict:
-        """Process a line sheet: actors' takes levelled, creature takes converted to their reference voice (MeanVC)
+        """Process a line sheet: actors' takes levelled, creature takes converted to their reference voice (Humaneness)
         plus effects, background lines spoken by Qwen3-TTS; writes per-character stems, a mix and dialogue.otio."""
         from .voice.lines import run
 

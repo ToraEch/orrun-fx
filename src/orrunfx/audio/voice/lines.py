@@ -10,7 +10,8 @@ lines::
 
 * actor: the recorded take, levelled. ``cleanup`` (``true`` or settings, see ``cleanup.py``) first removes rumble,
   steady room noise and harsh esses from takes recorded at home; it runs before conversion for creatures too.
-* creature (or any profile with a ``reference``): the take converted to the reference voice (MeanVC), then the
+* creature (or any profile with a ``reference``): the take converted to the reference voice (Humaneness by
+  default; ``converter`` picks another engine, see ``convert.py``), then the
   effects chain (``fx``: a preset name, a dict or a JSON file).
 * creature with ``tts`` instead of ``reference``: Qwen3-TTS speaks the line's text straight in the creature's
   voice (``tts.ref_audio`` + ``tts.ref_text``, a designed voice clip you liked), then ``fx``. Measured on the 4090,
@@ -56,6 +57,7 @@ class VoiceProfile:
     tts: dict = field(default_factory=dict)
     loudness: float = DIALOGUE_LUFS
     cleanup: bool | dict | None = None
+    converter: str | None = None
     folder: Path = Path(".")
 
     @classmethod
@@ -65,7 +67,7 @@ class VoiceProfile:
             d = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             raise LineError(f"cannot read voice profile {p}: {e}") from None
-        unknown = set(d) - {"name", "kind", "reference", "fx", "tts", "loudness", "cleanup"}
+        unknown = set(d) - {"name", "kind", "reference", "fx", "tts", "loudness", "cleanup", "converter"}
         if unknown:
             raise LineError(f"{p.name}: unknown keys {sorted(unknown)}")
         v = cls(**d, folder=p.parent)
@@ -85,6 +87,13 @@ class VoiceProfile:
             raise LineError(f"{self.name}: a background voice needs tts.instruct or tts.ref_audio")
         if self.fx is not None:
             FX.load_chain(self._path_or(self.fx))
+        if self.converter is not None:
+            from .convert import ConvertError, engine
+
+            try:
+                engine(str(self.converter))
+            except ConvertError as e:
+                raise LineError(f"{self.name}: {e}") from None
         try:
             CL.settings(self.cleanup)
         except CL.CleanupError as e:
@@ -152,7 +161,9 @@ def process_line(line: Line, voice: VoiceProfile, work: Path, converter=None, tt
     from . import convert as CV
     from . import tts as T
 
-    converter = converter or CV.convert
+    if converter is None:
+        def converter(src, ref, out):
+            return CV.convert(src, ref, out, engine_name=voice.converter)
     tts = tts or T
     spoken = voice.kind == "creature" and not voice.reference
     if (voice.kind == "background" and not line.take) or spoken:

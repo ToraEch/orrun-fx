@@ -51,6 +51,19 @@ def candidates(env: dict | None = None, platform: str | None = None) -> list[str
     return list(dict.fromkeys(out))
 
 
+def installed(env: dict | None = None, platform: str | None = None) -> str | None:
+    """The user's own Blender (not the copy Orrun FX setup downloads), or None. The Components window
+    shows it as found, so setup only offers to download Blender when there is none."""
+    from ..components.store import bundled_home, components_home
+
+    ours = [h.resolve() for h in (components_home(), bundled_home()) if h is not None]
+    for c in candidates(env, platform):
+        p = Path(c)
+        if p.is_file() and not any(h in p.resolve().parents for h in ours):
+            return c
+    return None
+
+
 def find_blender(explicit: str | None = None, env: dict | None = None, platform: str | None = None) -> str:
     if explicit:
         if not Path(explicit).is_file():

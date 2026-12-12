@@ -291,9 +291,34 @@ modules = ["orrunfx.audio.voice.tts"]
 pins = { "orrunfx.audio.voice.tts:DESIGN_MODEL" = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign", "orrunfx.audio.voice.tts:CLONE_MODEL" = "Qwen/Qwen3-TTS-12Hz-1.7B-Base" }
 
 [[component]]
+id = "humaneness-vc"
+name = "Humaneness Voice Converter (LAION)"
+purpose = "The default voice converter: turns an actor's take into a character's voice, keeping the performance."
+group = "Film audio"
+product = "orrun-fx"
+required = false
+version = "main"
+licence = "CC-BY-4.0 (credit LAION); bundled Chatterbox parts MIT"
+licence_url = "https://huggingface.co/laion/Humaneness-Voice-Converter/blob/main/NOTICE.md"
+homepage = "https://huggingface.co/laion/Humaneness-Voice-Converter"
+redistribute = true
+bundle = false
+source = "python-tool"
+python = "3.13"
+packages = ["torch==2.9.1"]
+torch_backend = "cu128"
+# the model repo carries infer.py and its requirements; chatterbox-tts goes in without its own (older) pins
+hf = [{ repo = "laion/Humaneness-Voice-Converter", allow = ["infer.py", "model.safetensors", "requirements.txt", "NOTICE.md", "README.md", "conditioning/*"], into = "model", requirements = "requirements.txt" }]
+packages_no_deps = ["chatterbox-tts==0.1.7"]
+approx_size = 5_000_000_000
+dest = "{components}/humaneness-vc"
+env = { ORRUNFX_HUMANENESS_DIR = "{dest}/model", ORRUNFX_HUMANENESS_PYTHON = "{venv_python}" }
+modules = ["orrunfx.audio.voice.convert"]
+
+[[component]]
 id = "meanvc"
-name = "MeanVC (voice conversion)"
-purpose = "Turns an actor's take into a creature's or character's voice, keeping the performance."
+name = "MeanVC (voice conversion, non-English lines)"
+purpose = "Optional second converter for lines not in English (its content encoder was trained on Chinese)."
 group = "Film audio"
 product = "orrun-fx"
 required = false
@@ -351,3 +376,40 @@ modules = ["orrunfx.audio.foley.render"]
 "orrunfx.components.fetch" = "the component downloader itself"
 "orrunfx.components.hf" = "the component downloader's Hugging Face side (file lists and model files)"
 "orrunfx.components.store" = "resolves GitHub release assets for components"
+
+# ---------------------------------------------------------------------------------------------------
+# Blender renders Orrun FX caches (orrunfx-blender) and hosts the InsideOut add-on. A Blender the user
+# installed themselves is found (locate) and used as it is; setup only downloads Blender when there is none.
+
+[[component]]
+id = "blender"
+name = "Blender"
+purpose = "Renders Orrun FX caches in Cycles and runs the InsideOut character add-on. Found if you already have it."
+group = "Tools"
+product = "orrun-fx"
+required = false
+version = "5.3.1"
+licence = "GPL-3.0-or-later"
+licence_url = "https://www.blender.org/about/license/"
+homepage = "https://www.blender.org"
+redistribute = true
+# about 400 MB, and most users already have Blender, so setup fetches it only when asked
+bundle = false
+platforms = ["windows", "linux"]
+source = "url"
+approx_size = 400_000_000
+locate = "orrunfx.render.blender:installed"
+dest = "{components}/blender/5.3.1"
+env = { ORRUNFX_BLENDER = "{file:blender{exe}}" }
+
+[[component.files]]
+url = "https://download.blender.org/release/Blender5.3/blender-5.3.1-windows-x64.zip"
+checksums = "https://download.blender.org/release/Blender5.3/blender-5.3.1.sha256"
+platforms = ["windows"]
+extract = { strip = "blender-5.3.1-windows-x64/", keep = ["*"] }
+
+[[component.files]]
+url = "https://download.blender.org/release/Blender5.3/blender-5.3.1-linux-x64.tar.xz"
+checksums = "https://download.blender.org/release/Blender5.3/blender-5.3.1.sha256"
+platforms = ["linux"]
+extract = { strip = "blender-5.3.1-linux-x64/", keep = ["*"] }
