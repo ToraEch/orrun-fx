@@ -154,6 +154,9 @@ def test_agent_progress_shows_in_the_panel_and_clears(app, window):
     agent(app, lambda: c.call("step", {"frames": 3}))
     wait(app, lambda: not w.busy)
     assert seen[-1] == (3, 3) and w.worker.agent_progress is None
-    assert w.agent_panel.progress.isHidden()  # gone once the call ended
+    assert w.agent_panel.progress.isHidden() and w.agent_panel.progress_text.isHidden()  # gone once the call ended
+    w.agent_panel.set_progress(2, 5, "contact sheet: frame 2")
+    assert "contact sheet: frame 2" in w.agent_panel.progress_text.text() and "2 / 5" in w.agent_panel.progress_text.text()
+    w.agent_panel.set_progress(0, 0, "")
     h = agent(app, lambda: c.call("sim_health", {}))
     assert h["verdict"] == "ok" and h["frame"] == 3
