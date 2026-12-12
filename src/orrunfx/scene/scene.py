@@ -485,6 +485,31 @@ class GasSource:
 
 
 @dataclass
+class Joint:
+    """How two parts are held together, and how hard they are to pull apart (docs/DESTRUCTION.md, D2).
+
+    ``a`` and ``b`` name rigid boxes or breakables ("world" holds a part in place). A breakable is joined
+    through the pieces nearest the joint; "wall/12" names one piece. ``kind``: weld (a seam that tears at
+    ``force_per_metre``), bolt, nail (``fasteners`` points that pop one by one at ``break_force`` each), glue
+    (bonded faces, ``break_force`` in all), fixed, hinge (turns about ``axis``), ball, slider (moves along
+    ``axis``), spring (``stiffness`` N/m). ``point`` is where it sits (world); unset, where the parts meet.
+    Strength 0 never breaks."""
+
+    name: str
+    a: str
+    b: str = "world"
+    kind: str = "weld"
+    point: Vec3 | None = None
+    axis: Vec3 = (0.0, 0.0, 1.0)
+    break_force: float = 0.0  # N (per fastener for bolts and nails)
+    break_torque: float = 0.0  # N m
+    force_per_metre: float = 0.0  # N/m of weld seam
+    fasteners: int = 0  # bolts or nails; 0 = from spacing, else 4
+    spacing: float = 0.0  # m between fasteners or weld bonds; 0 = automatic
+    stiffness: float = 0.0  # N/m (springs; 0 = rigid for the others)
+
+
+@dataclass
 class Scene:
     settings: Settings = field(default_factory=Settings)
     tank: Tank | None = None
@@ -501,6 +526,7 @@ class Scene:
     gas_sources: list[GasSource] = field(default_factory=list)
     characters: list[Character] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
+    joints: list[Joint] = field(default_factory=list)
     # Coupling rules: {"source": solver, "target": solver, "mode": "one_way" | "lagged" | "strong"}
     coupling: list[dict[str, str]] = field(default_factory=list)
     # Timeline markers for shot notes: {"frame": int, "name": str, "note": str}, sorted by frame
@@ -553,6 +579,7 @@ class Scene:
         self._lists()[type(obj)].remove(obj)
         self.attachments = [a for a in self.attachments if name not in (a.object, a.target)]
         self.snaps = [sn for sn in self.snaps if name not in (sn.a, sn.b)]  # a snap goes with either half
+        self.joints = [j for j in self.joints if name not in (j.a.split("/")[0], j.b.split("/")[0])]
 
     def colliders(self) -> list:
         """Objects other solvers see as colliders, in a fixed order: rigid boxes, then animated boxes."""
@@ -588,6 +615,7 @@ class Scene:
             animated_boxes=[animated_box_from_dict(x) for x in data.get("animated_boxes", [])],
             mesh_colliders=[mesh_collider_from_dict(x) for x in data.get("mesh_colliders", [])],
             snaps=[Snap(**x) for x in data.get("snaps", [])],
+            joints=[joint_from_dict(x) for x in data.get("joints", [])],
             gas_domains=[GasDomain(**fix(x)) for x in data.get("gas_domains", [])],
             gas_sources=[GasSource(**fix(x)) for x in data.get("gas_sources", [])],
             characters=[character_from_dict(x) for x in data.get("characters", [])],
@@ -709,6 +737,10 @@ def breakable_from_dict(d: dict[str, Any]) -> Breakable:
     d["points"] = tuple(tuple(float(c) for c in p) for p in d.get("points", ()))
     d["triangles"] = tuple(tuple(int(i) for i in t) for t in d.get("triangles", ()))
     return Breakable(**d)
+
+
+def joint_from_dict(d: dict[str, Any]) -> Joint:
+    return Joint(**{k: _tup(v) for k, v in d.items()})
 
 
 def mesh_collider_from_dict(d: dict[str, Any]) -> MeshCollider:

@@ -30,9 +30,9 @@ from dataclasses import dataclass, field
 import numpy as np
 import warp as wp
 
-KIND_GLUE, KIND_HINGE, KIND_BALL, KIND_SPRING = 0, 1, 2, 3
+KIND_GLUE, KIND_HINGE, KIND_BALL, KIND_SPRING, KIND_SLIDER = 0, 1, 2, 3, 4
 KINDS = {"glue": KIND_GLUE, "weld": KIND_GLUE, "bolt": KIND_GLUE, "nail": KIND_GLUE, "fixed": KIND_GLUE,
-         "hinge": KIND_HINGE, "ball": KIND_BALL, "spring": KIND_SPRING}
+         "hinge": KIND_HINGE, "ball": KIND_BALL, "spring": KIND_SPRING, "slider": KIND_SLIDER}
 UNBREAKABLE = 1.0e30
 
 
@@ -128,9 +128,9 @@ def _solve_colour(
     qb = wp.transform_get_rotation(xb)
 
     # ---- angular part first (glue locks all three axes, hinge two) ----
-    if k == 0 or k == 1:
+    if k == 0 or k == 1 or k == 4:
         theta = wp.vec3(0.0)
-        if k == 0:
+        if k != 1:
             dq = qb * wp.quat_inverse(qa * rest_rot[c])
             if dq[3] < 0.0:
                 dq = -dq
@@ -171,6 +171,11 @@ def _solve_colour(
     if b >= 0:
         pb = wp.transform_get_translation(xb) + wp.quat_rotate(qb, anchor_b[c])
     d = pa - pb
+    if k == 4:  # a slider is free along its axis
+        ax = axis_a[c]
+        if a >= 0:
+            ax = wp.quat_rotate(qa, ax)
+        d = d - wp.dot(d, ax) * ax
     dist = wp.length(d)
     if dist > 1.0e-12:
         n = d / dist

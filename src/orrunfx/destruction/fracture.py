@@ -456,7 +456,7 @@ def fracture(vertices, faces, material_style: str, s: FractureSettings) -> Fract
         m = _stretch_matrix(axis, 1.0 / k if style == "wood" else k)
     minv = np.linalg.inv(m)
 
-    seeds = seed_points(v, f, s, style, rng)
+    seeds = seed_points(v, f, s, style, rng) if s.pieces > 1 else np.mean(v, axis=0, keepdims=True)
     vm = v @ m.T
     seeds_m = seeds @ m.T
     solid = _manifold(vm, f)

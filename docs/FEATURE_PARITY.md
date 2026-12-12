@@ -79,7 +79,7 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Voronoi fracture (3x faster in H22) | Break meshes into pieces | **Covered** (Voronoi pre-fracture) | 2 |
 | RBD Material Fracture (concrete, glass, wood) | Fracture styles that look like the material | **Built**: concrete chunks with crumbs, radial glass shards, wood splinters along the grain, stone slabs ([DESTRUCTION.md](DESTRUCTION.md)) | 2 |
 | Interior detail on fractured faces | Noisy, displaced inside faces with their own material | **Built**: rough broken faces that still fit their neighbours, flagged for the inside look | 2 |
-| Constraint networks: glue, soft, hard, cone twist, hinge, spring | Pieces held together until they break | **Built** for glue (exact bond forces; breaks by tension, crush, shear, bending). **Add**: the other types (D2) | 2 |
+| Constraint networks: glue, soft, hard, cone twist, hinge, spring | Pieces held together until they break | **Built**: glue, weld seams, bolts and nails that pop one by one, hinge, ball, slider, spring (exact bond forces; breaks by tension, crush, shear, bending), plus sim-ready USD import of UsdPhysics joints with break forces. **Add**: cone-twist and hinge limits | 2 |
 | Bullet solver with packed primitives | Fast rigid bodies for many pieces | **Covered**: AVBD rigid bodies (Newton) | 2 |
 | Tearing and bending metal in Bullet (H22) | Rigid pieces that bend before breaking | **Add**: plastic bending constraints on rigid chunks, for the ship damage shots. **Better** later with Mixed MPM for true metal | 2, 4 |
 | Car destruction tools (H21) | Auto proxies, constraints and fracture for vehicles | **Add** as a preset: "vehicle / ship hull break" with auto proxies | 4 |
