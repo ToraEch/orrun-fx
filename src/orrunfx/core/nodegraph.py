@@ -213,11 +213,12 @@ def _rigid_box(ctx, inputs, p):
 @node("fluid_block", "Fluid Block", "source", "geometry", outputs=[OBJ_OUT], makes="fluid_block",
       params=P.SPECS["fluid_block"],
       defaults={"lo": (0.0, 0.0, 0.0), "hi": (0.5, 0.5, 0.3), "spacing": 0.04, "density": 1000.0,
-                "viscosity": 0.01})  # fmt: skip
+                "viscosity": 0.01, "velocity": (0.0, 0.0, 0.0)})  # fmt: skip
 def _fluid_block(ctx, inputs, p):
     """A box of fluid particles, named after the node."""
     _check_box(ctx, p["lo"], p["hi"])
-    f = FluidBlock(ctx.node_id, p["lo"], p["hi"], p["spacing"], p["density"], p["viscosity"])
+    f = FluidBlock(ctx.node_id, p["lo"], p["hi"], p["spacing"], p["density"], p["viscosity"],
+                   p.get("velocity", (0.0, 0.0, 0.0)))
     return {"objects": Bundle(fluids=(f,), makers=((ctx.node_id, ctx.node_id),))}
 
 
@@ -1257,7 +1258,7 @@ def graph_from_scene(scene: Scene) -> dict:
         g.add_node("breakable", b.name, breakable_params(b), [0.0, 0.0])
     for f in scene.fluids:
         g.add_node("fluid_block", f.name, {"lo": f.lo, "hi": f.hi, "spacing": f.spacing, "density": f.density,
-                                           "viscosity": f.viscosity}, [0.0, 0.0])
+                                           "viscosity": f.viscosity, "velocity": f.velocity}, [0.0, 0.0])
     for d in scene.gas_domains:
         sides = next((k for k, v in _SIDES.items() if set(v) == set(d.closed)), "ground")
         g.add_node("gas_domain", d.name, {**{f: getattr(d, f) for f in P.SPECS["gas_domain"]}, "sides": sides},

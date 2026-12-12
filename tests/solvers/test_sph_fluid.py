@@ -23,6 +23,21 @@ def fluid():
     return f
 
 
+def test_a_block_can_start_moving():
+    s = Scene(settings=Settings(device="cpu", gravity=(0.0, 0.0, 0.0)), tank=Tank((0, 0, 0), (2.0, 0.6, 1.0)))
+    s.fluids.append(FluidBlock("carried", (0.2, 0.1, 0.1), (0.5, 0.4, 0.3), spacing=0.05, velocity=(1.5, 0.0, 0.0)))
+    f = SPHFluidSolver(substeps=1)
+    f.build(s, "cpu")
+    f.reset()
+    assert f.v.numpy() == pytest.approx(np.tile([1.5, 0.0, 0.0], (f.n, 1)))
+    # the block's own speed sets the speed of sound, so the speed limit is well above it
+    assert f.vmax >= 2 * 1.5
+    x0 = f.positions().mean(0)
+    for _ in range(40):
+        f.step(f.max_dt)
+    assert f.positions().mean(0)[0] - x0[0] == pytest.approx(1.5 * 40 * f.max_dt, rel=0.05)
+
+
 def test_particle_count_and_mass(fluid):
     assert fluid.n == 12 * 12 * 6
     # an interior lattice particle must have exactly the rest density

@@ -82,7 +82,7 @@ def pytest_terminal_summary(terminalreporter):
             terminalreporter.write_line(f"::warning title=flaky test::{msg}")
 
 
-_ONE_WORKER_MODULES = {"test_cloth_gate.py", "test_fluid_tank_gate.py"}
+_ONE_WORKER_MODULES = {"test_cloth_gate.py", "test_fluid_tank_gate.py", "test_pod_crash_gate.py"}
 
 # Slow tests that run only on the CPU (device="cpu"). The CPU CI jobs run them on every PR; the GPU job
 # deselects them (-m "not cpu_heavy") so its time goes to tests that touch CUDA.
@@ -90,6 +90,7 @@ _CPU_HEAVY = (
     "tests/coupling/test_cloth_gate.py::",
     "tests/coupling/test_fluid_tank_gate.py::test_gate_check",
     "tests/coupling/test_fluid_tank_gate.py::test_repeatable[cpu]",
+    "tests/coupling/test_pod_crash_gate.py::test_hull_and_liquid_pass",
     "tests/solvers/test_cloth_vbd.py::test_heavy_buckle_loads_its_strap",
     "tests/solvers/test_cloth_vbd.py::test_heavy_buckle_hangs_and_stays_pinned",
     "tests/solvers/test_cloth_vbd.py::test_reaction_forces_carry_the_cloth_weight",

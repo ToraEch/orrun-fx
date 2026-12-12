@@ -112,10 +112,26 @@ class NewtonRigidSolver:
         self._add_tank(b, scene)
         boxes = [o for o in scene.colliders() if o.solver == self.name]
         self.names = [o.name for o in boxes]
+        index = {o.name: i for i, o in enumerate(boxes)}
         for o in boxes:
-            body = b.add_body(xform=wp.transform(o.position, wp.quat_identity()), label=o.name)
+            weld = getattr(o, "weld", "")
+            if weld and (weld not in index or getattr(boxes[index[weld]], "weld", "")):
+                raise ValueError(f"rigid box {o.name!r} is welded to {weld!r}, which is not a free rigid box")
+            body = b.add_link(xform=wp.transform(o.position, wp.quat_identity()), label=o.name)
             cfg = newton.ModelBuilder.ShapeConfig(density=o.density, mu=0.5)
             b.add_shape_box(body, hx=o.half_extents[0], hy=o.half_extents[1], hz=o.half_extents[2], cfg=cfg)
+        # each free box floats on a free joint; a box welded to it hangs on a fixed joint in the same articulation
+        for k, o in enumerate(boxes):
+            if getattr(o, "weld", ""):
+                continue
+            joints = [b.add_joint_free(child=k, label=f"{o.name}_free_joint")]
+            for c in boxes:
+                if getattr(c, "weld", "") == o.name:
+                    rel = wp.vec3(*(np.array(c.position, float) - np.array(o.position, float)))
+                    joints.append(b.add_joint_fixed(k, index[c.name], parent_xform=wp.transform(rel, wp.quat_identity()),
+                                                    child_xform=wp.transform_identity(), collision_filter_parent=True,
+                                                    label=f"{c.name}_weld"))  # fmt: skip
+            b.add_articulation(joints, label=f"{o.name}_articulation")
         half = [list(o.half_extents) for o in boxes]
         init_vel = [o.velocity for o in boxes]
         bonds = self._add_breakables(b, scene, half, init_vel)

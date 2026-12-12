@@ -86,6 +86,31 @@ def test_start_shifts_the_shot():
     assert b.frames.shape[0] == 13 and b.times[-1] == pytest.approx(0.5)
 
 
+def test_a_shot_that_moves_the_whole_body_is_read_at_every_time_code(tmp_path):
+    shot = tmp_path / "carry.usda"
+    rel = PACKAGE.resolve().as_posix()
+    shot.write_text(f"""#usda 1.0
+(
+    defaultPrim = "TestBody"
+    upAxis = "Z"
+    metersPerUnit = 1
+    startTimeCode = 0
+    endTimeCode = 4
+    timeCodesPerSecond = 4
+    subLayers = [@{rel}@]
+)
+over "TestBody"
+{{
+    double3 xformOp:translate.timeSamples = {{ 0: (0, 0, 0), 4: (2, 0, 0) }}
+    uniform token[] xformOpOrder = ["xformOp:translate"]
+}}
+""")
+    still = usd().read_body(PACKAGE)
+    b = usd().read_body(shot)
+    assert b.frames.shape[0] == 5 and b.times[-1] == pytest.approx(1.0)
+    assert b.frames[-1] - still.frames[0] == pytest.approx(np.tile([2.0, 0.0, 0.0], (still.frames.shape[1], 1)), abs=1e-5)
+
+
 def test_bad_files_are_reported(tmp_path):
     U = usd()
     with pytest.raises(U.USDError, match="no such"):

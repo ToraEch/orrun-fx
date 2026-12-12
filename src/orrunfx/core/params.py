@@ -110,6 +110,8 @@ SPECS: dict[str, dict[str, ParamSpec]] = {
                              help="Rest density of the fluid"),
         "viscosity": ParamSpec("Viscosity", "", 0.0, 10.0, 0.0, 0.2, 0.001, 4,
                                help="0 is thin like water; higher is syrupy"),
+        "velocity": ParamSpec("Velocity", "m/s", -100.0, 100.0, -10.0, 10.0, 0.05, vector=True,
+                              help="Initial velocity of the whole block (fluid carried in a moving vessel)"),
     },
     "gas_domain": {
         "lo": ParamSpec("Min corner", **_POS, help="Lower corner of the box of air"),

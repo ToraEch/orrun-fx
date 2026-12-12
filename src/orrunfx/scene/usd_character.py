@@ -124,7 +124,11 @@ def read_body(path: str | Path, prim: str = "", start: float | None = None) -> B
     t0 = stage.GetStartTimeCode() if start is None else float(start)
     t1 = stage.GetEndTimeCode()
     anim = skel_query.GetAnimQuery() if skel_query is not None else None
-    animated = bool(anim and anim.JointTransformsMightBeTimeVarying()) or mesh.GetPointsAttr().GetNumTimeSamples() > 1
+    animated = (
+        bool(anim and anim.JointTransformsMightBeTimeVarying())
+        or mesh.GetPointsAttr().GetNumTimeSamples() > 1
+        or _moved(mesh_prim, UsdGeom)  # a shot that carries the whole body (a root or parent transform)
+    )
     codes = np.arange(t0, max(t1, t0) + 0.5) if animated and stage.HasAuthoredTimeCodeRange() else np.array([t0])
     xcache = UsdGeom.XformCache()
     frames = []
@@ -149,6 +153,17 @@ def read_body(path: str | Path, prim: str = "", start: float | None = None) -> B
         times=(codes - t0) / fps, frames=np.stack(frames), measurements=measurements, version=version,
         skinned=target is not None,
     )  # fmt: skip
+
+
+def _moved(prim, UsdGeom) -> bool:
+    """Whether a transform on the prim or any of its parents changes over time."""
+    p = prim
+    while p and not p.IsPseudoRoot():
+        x = UsdGeom.Xformable(p)
+        if x and x.TransformMightBeTimeVarying():
+            return True
+        p = p.GetParent()
+    return False
 
 
 def newest_package(char_dir: str | Path) -> Path:

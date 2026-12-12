@@ -223,3 +223,15 @@ def test_a_moving_body_is_held_and_the_floor_sits_under_its_feet():
     assert solver._floor_drop(0.0) == pytest.approx(0.007)  # 5 mm under the lowest foot
     solver.bodies = {"m": (np.array([0.0]), frames[:1], None, 0.5)}
     assert solver._floor_drop(0.0) == 0.0  # a still body stands on the floor itself
+
+
+def test_the_floor_sits_under_keyed_debris_that_lands_on_it():
+    from orrunfx.scene.scene import AnimatedBox, Keyframe
+
+    solver = Z.ZozoClothSolver.__new__(Z.ZozoClothSolver)
+    solver.bodies = {}
+    falling = AnimatedBox("plate", (0.2, 0.2, 0.02), [Keyframe(0.0, (0, 0, 1.0)), Keyframe(1.0, (0, 0, 0.017))])
+    solver.colliders = {"plate": falling}
+    assert solver._floor_drop(0.0) == pytest.approx(0.008, abs=1e-6)  # it ends 3 mm into the ground
+    solver.colliders = {"plate": AnimatedBox("plate", (0.2, 0.2, 0.02), [Keyframe(0.0, (0, 0, 0.5))])}
+    assert solver._floor_drop(0.0) == 0.0  # still boxes are not driven along the floor
