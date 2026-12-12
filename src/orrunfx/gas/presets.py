@@ -53,9 +53,11 @@ PYRO_PRESETS: dict[str, Preset] = {
     ),
     "explosion": Preset(
         "Explosion", "A fireball that blasts out, rolls upward and leaves a dark, billowing cloud.",
-        _d(lo=(-5.0, -5.0, 0.0), hi=(5.0, 5.0, 10.0), voxel_size=0.08, vorticity=0.7, cooling=0.6, turbulence=14.0,
-           turbulence_size=0.5, flame_lifetime=0.3, soot=0.9, expansion=6.0, burn_rate=18.0, max_steps=12),
-        (_s("blast", center=(0.0, 0.0, 1.0), size=(0.8, 0.8, 0.8), fuel=4.0, temperature=1500.0, density=0.3,
+        # the box is wide on purpose: a stronger blast (expansion 6, fuel 4 in a 10 m box) filled every tile by
+        # frame 4, rendered as a glowing box with flat walls and cost the full dense grid each step
+        _d(lo=(-7.0, -7.0, 0.0), hi=(7.0, 7.0, 14.0), voxel_size=0.1, vorticity=0.7, cooling=1.5, turbulence=14.0,
+           turbulence_size=0.5, flame_lifetime=0.45, soot=0.9, expansion=1.5, burn_rate=18.0, max_steps=12),
+        (_s("blast", center=(0.0, 0.0, 1.0), size=(0.6, 0.6, 0.6), fuel=2.5, temperature=1500.0, density=0.3,
             noise=0.6, noise_size=0.4, end=3),),
     ),
     "smoke_column": Preset(
