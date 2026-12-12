@@ -6,7 +6,7 @@ render split across several pods).
 
 - GPU CI: Tora's PC is a self-hosted GitHub runner labelled `local-gpu`. If it
   is online and idle, GPU tests run there for free; otherwise a RunPod pod.
-  To keep the PC free (gaming, heavy Blender work), stop the runner service;
+  To keep the PC free (gaming, heavy Blender work), stop the runner services;
   tests then fall back to RunPod. Manual runs have a `force_cloud` switch.
 - Renders: render locally in Blender; `orrunfx-render` is for multi-GPU
   overflow when a deadline needs it.
@@ -50,11 +50,35 @@ code and installs Orrun FX itself (`pip install --no-deps -e .`, seconds).
   Make it public once: GitHub, your profile, Packages, `orrun-fx-gpu-runner`, Package settings,
   Change visibility, Public. It only holds open-source third-party software, no Orrun FX code.
 
-## Local runner (Tora's PC, Windows)
+## Local runners (Tora's PC, Windows)
 
-Needs Python 3.12+, Git for Windows (for bash) and an NVIDIA driver. Register it
-from GitHub -> Settings -> Actions -> Runners -> New self-hosted runner
-(Windows x64), adding the label `local-gpu` and installing it as a service.
+Needs Python 3.12+, Git for Windows (for bash) and an NVIDIA driver. The PC has two runners:
+
+| Runner | Folder | Extra label | Used for |
+| --- | --- | --- | --- |
+| `obelisk` | `C:\actions-runner` | `local-gpu` | GPU tests and renders (one at a time on the 4090) |
+| `obelisk-2` | `C:\actions-runner-2` | `pc-ci` | CPU CI jobs, to cut the hosted-runner queue |
+
+Only `obelisk` carries `local-gpu`, so the GPU routing never sees two free 4090s.
+
+**Security (public repo).** A job on these runners runs as Tora's Windows account. Fork pull
+requests never route to them (`gpu-tests` checks the PR's head repo), but a fork PR can edit the
+workflow itself, so the real guard is the repo setting Actions -> General -> "Require approval for
+all external contributors": read a fork PR's changes before approving its run. The SYSTEM watchdog
+script lives in `C:\Program Files\orrun-fx-runners`, which only administrators can change.
+
+Both run as Windows services (`packaging/runners/setup-runner-services.ps1`, started by
+double-clicking `Set up PC runners.cmd` and accepting the admin prompt). They:
+
+- start at boot, before anyone signs in;
+- restart after a crash (service recovery: 30 s, 1 min, 2 min);
+- are restarted by the `GitHubRunners-watchdog` task (SYSTEM, every 5 minutes) if they stop cleanly.
+
+The script asks once for the Windows password, so the services run under Tora's account with
+the same Python, caches and drivers as before. It is safe to run again. Logs:
+`C:\Users\Public\orrunfx-runner-setup.log` and `orrunfx-runner-watchdog.log`.
+To free the PC for a while, stop the services in services.msc (`actions.runner.ToraEch-orrun-fx.*`);
+set them to Disabled to keep the watchdog from starting them again.
 
 ## When GPU tests run
 
