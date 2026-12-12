@@ -73,3 +73,13 @@ A job then only checks out the code and installs splatchar itself, which takes s
 ## Appearance benchmark
 
 `char-gpu-appearance` (PRs labelled `char-gpu-appearance`, or by hand) starts an L40S pod (the prebuilt image once it is public, else the CUDA devel image), runs `tests/gpu/test_gsplat_appearance.py` and `scripts/appearance_gpu_bench.py` (gsplat against the numpy reference, gsplat material fitting speed and accuracy, 1080p render time), posts the numbers as notices and uploads `appearance-results`.
+
+## Windows GPU check for gsplat (Tora's PC)
+
+`char-gsplat-windows` is the one character job allowed on the self-hosted runner on Tora's PC (Tora's OK,
+12 December 2026, on the condition that it never blocks things for long). It installs gsplat from its
+prebuilt Windows wheels next to CUDA PyTorch in a Python 3.12 environment kept on the PC, and checks
+gsplat against the numpy reference. It runs only when the renderer or appearance code changes (or by
+hand), only for same-repo pull requests, only when the PC's GPU runner is idle with nothing queued
+(otherwise it skips with a notice), with a 15-minute limit, and it is not a required check. The PC's
+job guard (see [../CLOUD_GPU.md](../CLOUD_GPU.md)) refuses fork pull requests whatever a workflow says.

@@ -1,0 +1,95 @@
+# One short Windows GPU check for the splat renderer: does gsplat install from its prebuilt Windows
+# wheels next to CUDA PyTorch, and does it match the numpy reference on a real NVIDIA card? Tora's PC
+# (runner "obelisk", label local-gpu) is the only Windows CUDA machine, so it runs there.
+#
+# Tora's OK (12 December 2026): only if it doesn't block things for long. So:
+# - it runs only when the gsplat or renderer code changes (or by hand), never on fork pull requests;
+# - it takes the PC only when it is idle with nothing queued; otherwise it skips with a notice
+#   (no pod fallback: pods are Linux);
+# - a strict 15-minute limit; the Python environment is kept between runs on the PC, so after the
+#   first run (PyTorch download) a check takes about a minute;
+# - it is not a required check.
+name: char-gsplat-windows
+
+on:
+  pull_request:
+    paths:
+      - packages/splatchar/src/splatchar/render.py
+      - packages/splatchar/src/splatchar/preview.py
+      - packages/splatchar/src/splatchar/appearance/**
+      - packages/splatchar/tests/gpu/**
+      - .github/workflows/char-gsplat-windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  actions: read  # to see whether jobs are already queued for the PC
+
+concurrency:
+  group: char-gsplat-windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  start:
+    # same-repo pull requests only: a fork's pull request never reaches the PC
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: pick
+        env:
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          GH_ACTIONS_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          # no RUNPOD_API_KEY here on purpose: "local" when the PC is idle with nothing queued, else "none"
+          target=$(python3 -m orrunfx.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind short)
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          if [ "$target" != "local" ]; then
+            echo "::notice::gsplat Windows check skipped: the PC's GPU runner is busy, queued or offline (run it by hand later)."
+          fi
+
+  gsplat:
+    needs: start
+    if: needs.start.outputs.target == 'local'
+    runs-on: [self-hosted, Windows, local-gpu]
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/splatchar
+    env:
+      # kept between runs on the PC so PyTorch (about 2.5 GB) downloads once
+      ENV_DIR: ${{ github.workspace }}/../../_char_gsplat_env
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          clean: false
+      - run: nvidia-smi --query-gpu=name,utilization.gpu,memory.used --format=csv
+      - name: Python 3.12 with CUDA PyTorch and gsplat's Windows wheel
+        run: |
+          set -e
+          PY=$(command -v python || command -v python3)
+          "$PY" -m pip install -q --user uv
+          UV="$PY -m uv"
+          VPY="$ENV_DIR/Scripts/python.exe"
+          if [ ! -x "$VPY" ]; then $UV venv -q -p 3.12 "$ENV_DIR"; fi
+          $UV pip install -q -p "$VPY" torch --index-url https://download.pytorch.org/whl/cu128
+          # gsplat's prebuilt Windows wheels are indexed per PyTorch and CUDA pair: take the newest that matches
+          TV=$("$VPY" -c 'import torch;v=torch.__version__.split("+")[0].split(".");print(v[0]+v[1])')
+          ok=""
+          for idx in "pt${TV}cu128" "pt${TV}cu126" "pt${TV}cu124"; do
+            if $UV pip install -q -p "$VPY" gsplat --index-url "https://docs.gsplat.studio/whl/$idx" --extra-index-url https://pypi.org/simple; then
+              echo "::notice::gsplat wheel from index $idx"; ok=1; break
+            fi
+          done
+          [ -n "$ok" ] || { echo "::error::no gsplat Windows wheel for PyTorch ${TV} (cu128/126/124)"; exit 1; }
+          $UV pip install -q -p "$VPY" -e ".[dev]"
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: gsplat sees the GPU
+        run: '"$VPY" -c "import torch, gsplat; from splatchar.appearance import gsplat_backend as G; assert torch.cuda.is_available() and G.available(); print(torch.__version__, torch.version.cuda, gsplat.__version__, torch.cuda.get_device_name(0))"'
+      - name: gsplat matches the numpy reference
+        run: '"$VPY" -m pytest -q tests/gpu/test_gsplat_appearance.py -k numpy_reference -rs'
