@@ -45,7 +45,7 @@ class Workspace:
 
 WORKSPACES: tuple[Workspace, ...] = (
     Workspace("Layout", "view3d", "Build and simulate the scene: objects, nodes and the timeline",
-              ("Outliner", "Properties", "Activity", "Node Editor"), shortcut="Ctrl+1"),
+              ("Outliner", "Properties", "Activity", "Agent", "Node Editor"), shortcut="Ctrl+1"),
     Workspace("Poly", "outliner_ob_mesh",
               "Characters as polygon meshes: the posed mesh for Cycles finals, Substance and cloth colliders",
               ("Outliner", "Character", "Properties"), group="character", pipeline="poly", show="mesh",
@@ -57,7 +57,7 @@ WORKSPACES: tuple[Workspace, ...] = (
     Workspace("Cloth", "mod_cloth", "Cloth workspace arrives with cloth in the viewport", (), group="shot",
               enabled=False),
     Workspace("FX", "mod_physics", "Effects: the node network and its parameters",
-              ("Outliner", "Properties", "Node Editor"), group="shot", shortcut="Ctrl+4"),
+              ("Outliner", "Properties", "Agent", "Node Editor"), group="shot", shortcut="Ctrl+4"),
     Workspace("Review", "render_animation", "Watch the shot: the viewport and timeline only", (), group="shot",
               shortcut="Ctrl+5"),
 )

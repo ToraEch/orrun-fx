@@ -2,6 +2,19 @@
 
 orrun-fx is a GPU simulation engine for film VFX with a node graph on top. You drive it through its MCP tools; anything an artist can do in the app, you can do here. This guide says how to work with it well. The reference at the end lists every tool and node, generated from the code, so it is always current.
 
+## Working with the artist
+
+When the orrun-fx app is open you work on **the scene the artist is looking at**: they watch each change land,
+see your calls in their Agent panel, and can undo any of your edits (they show as "Agent: …" in their
+history). The `live_status` tool says whether you are live or on a private headless scene; `attach_live` moves
+you onto the app's scene. So:
+
+- Do what you were asked, at the size you were asked. A question or a check needs reads, not edits; build a
+  whole scene only when asked to.
+- Don't call `new_scene` or `load_scene` on a live scene unless asked: it replaces the artist's work (they can
+  undo it, but it is a surprise). Say what you changed, so they can find it.
+- If a call is refused because the artist paused agents, stop and tell them; don't retry.
+
 ## Units and axes
 
 - Metres, kilograms, seconds. **Z is up.** Gravity defaults to (0, 0, -9.81).

@@ -14,6 +14,7 @@ import numpy as np
 from PySide6.QtCore import QObject, Signal, Slot
 
 from ..core.commands import Engine
+from ..core.validate import MAX_STEP_FRAMES
 
 
 @dataclass
@@ -45,6 +46,7 @@ class SimWorker(QObject):
     frameReady = Signal(object)  # Snapshot
     commandDone = Signal(str, object)  # command name, result
     failed = Signal(str)
+    agentDone = Signal(str, object, str)  # command name, result, error ("" when it worked)
 
     def __init__(self, engine: Engine):
         super().__init__()
@@ -60,22 +62,46 @@ class SimWorker(QObject):
     @Slot(str, dict)
     def run_command(self, name: str, args: dict) -> None:
         try:
-            if name == "step":
-                # one snapshot per frame, so every frame is cached for scrubbing
-                cook = args.get("cook", 0)
-                result = None
-                for _ in range(args.get("frames", 1)):
-                    if cook and cook <= self.cancelled_through:
-                        result = {"cancelled": True, **self.engine.get_scene_stats()}
-                        break
-                    t0 = time.perf_counter()
-                    result = self.engine.step(1)
-                    self.frameReady.emit(snapshot(self.engine, (time.perf_counter() - t0) * 1000.0))
-                self.commandDone.emit(name, result)
-                return
-            result = getattr(self.engine, name)(**args)
-            self.commandDone.emit(name, result)
-            if self.engine.sim is not None and name in ("build", "reset"):
-                self.frameReady.emit(snapshot(self.engine))
+            result = self._run(name, args)
         except Exception as e:  # report to the UI instead of killing the thread
             self.failed.emit(f"{name}: {e}")
+            return
+        self.commandDone.emit(name, result)
+
+    @Slot(str, object, object)
+    def run_agent(self, name: str, args: dict, reply) -> None:
+        """An agent's command, run in turn with the artist's (one queue, one engine, one undo history).
+
+        ``reply`` (a concurrent Future) gets the result or the error, so the agent's tool call returns
+        only once the change is in the scene; the UI hears about it the same way as for its own commands.
+        """
+        self.engine.actor = "Agent"
+        try:
+            result = self._run(name, args)
+        except Exception as e:
+            self.agentDone.emit(name, None, f"{name}: {e}")
+            reply.set_exception(e)
+            return
+        finally:
+            self.engine.actor = ""
+        self.agentDone.emit(name, result, "")
+        reply.set_result(result)
+
+    def _run(self, name: str, args: dict):
+        if name == "step":
+            # one snapshot per frame, so every frame is cached for scrubbing (and the viewport moves live)
+            cook, frames = args.get("cook", 0), args.get("frames", 1)
+            if not isinstance(frames, int) or isinstance(frames, bool) or frames < 1 or frames > MAX_STEP_FRAMES:
+                return self.engine.step(frames)  # the engine explains what it takes
+            result = None
+            for _ in range(frames):
+                if cook and cook <= self.cancelled_through:
+                    return {"cancelled": True, **self.engine.get_scene_stats()}
+                t0 = time.perf_counter()
+                result = self.engine.step(1)
+                self.frameReady.emit(snapshot(self.engine, (time.perf_counter() - t0) * 1000.0))
+            return result
+        result = getattr(self.engine, name)(**args)
+        if self.engine.sim is not None and name in ("build", "reset"):
+            self.frameReady.emit(snapshot(self.engine))
+        return result

@@ -391,10 +391,29 @@ def a_scene(r, w):
         w.load_preset(r.choice(["fluid_tank_gate", "dam_break", "heavy_splash"]), **PRESET_OPTS)
 
 
+def a_agent(r, w):
+    """An agent's call arrives over the live link in the middle of whatever the artist is doing."""
+    from concurrent.futures import Future
+
+    names = w.engine.scene.object_names()
+    obj = r.choice(names) if names else "ghost"
+    op = r.choice(["set", "set", "step", "read", "undo", "pause", "panel_undo", "bad"])
+    if op == "pause":
+        w.agent_panel.allow.setChecked(not w.agent_panel.allow.isChecked())
+    elif op == "panel_undo":
+        w.agent_panel.undo_btn.click()
+    else:
+        call = {"set": ("translate_object", {"name": obj, "offset": [r.uniform(-0.05, 0.05), 0.0, 0.0]}),
+                "step": ("step", {"frames": r.randint(1, 3)}), "read": ("describe_scene", {}),
+                "undo": ("undo", {}), "bad": ("set_param", {"name": obj, "param": "density", "value": -1})}[op]
+        w._agent_request(*call, Future())
+
+
 ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
     (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
+    (a_agent, 4),
 ]  # fmt: skip
 
 
