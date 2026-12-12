@@ -99,6 +99,25 @@ Any species works from a `species.json` file (`family/species.py`, `load_species
 bony crest, ear fins and an eye mask, with plate-layout seeds, crown shapes, eye-mask patterns, skin and plate
 colours and bioluminescence as heritable traits, and all five sliders.
 
+## Hand edits, presets and background batches
+
+For the app's Body, Face and Family panels (`family/edit.py`):
+
+- `family_shape_edit(path, member, region, scale=[x, y, z], offset=[x, y, z])` resizes one region about its
+  centre and moves it. The displacement goes into that region's own detail field, so exactly that region
+  changes. On a founder every relative who inherited the region follows; on anyone else it becomes an override.
+  Edits act on the neutral adult, so age, sex and health still apply on top.
+- `family_presets()` and `family_apply_preset(path, member, preset, amount=1)`: named sets of region edits
+  and sliders in `src/splatchar/data/family_presets.json` (strong jaw, button nose, wide-set eyes, athlete,
+  frail, ...). Standalone characters use the creation sliders on MHR coefficients instead (`create_*`).
+- `family_batch(path, count, seed, parents, ranges, prefix)`: background characters, as siblings of the given
+  parents or as unrelated founders drawn from the species' variation, with sliders drawn from `ranges`
+  (`{"height": [1.6, 1.9], "age": [20, 60], "sex": "either"}`). Member i gets seed `seed + i`; names never
+  collide.
+- `splatchar.family.edit.member_mesh(path, member)` returns numpy points and faces for a live viewport. Faces
+  never change; loaded families and species are cached per process (about 10 ms cached, 60 ms after an
+  edit on LOD 4). `family_member_mesh` is the JSON version.
+
 ## Files and output
 
 A family is a folder: `family.json` (members, parents, controls, signature) and `values.npz` (founder bodies,
@@ -123,6 +142,7 @@ splatchar family-render --path fam --out-png family.png
 1. Inheritance core: species, regions, heritability, controls, live links, export, commands.
 2. Age, sex and health on top (above).
 3. Other species from a species file (above).
+4. Hand edits, presets and background batches (above).
 
 Research that is reference only: image-based kinship generators (KinshipGAN 2018, DNA-Net 2019, ChildNet
 2023, StyleDiT 2024) work on 2D photos; ours works on 3D parameters. Nothing here uses SMPL, SKEL or FLAME.

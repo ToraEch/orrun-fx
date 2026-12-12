@@ -16,8 +16,9 @@ import math
 import numpy as np
 from PySide6.QtCore import QPointF, Qt
 from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen, QPolygonF
-from PySide6.QtWidgets import QWidget
+from PySide6.QtWidgets import QLabel, QWidget
 
+from . import character_view as CV
 from .theme import TOKENS
 
 # Unit cube corners and faces (outward normals), for drawing boxes.
@@ -113,20 +114,96 @@ class ViewportControls:
         self.show_particles = True
         self.show_bodies = True
         self.hidden: set[str] = set()  # object names hidden from the outliner's eye toggle
+        self.character_show = "mesh"  # mesh, surfels or compare (two views side by side, one camera)
+        self._compare_labels: list[QLabel] = []
+
+    # -- views: one, or two side by side in Compare ------------------------------------------
+    def views(self) -> list[tuple[int, int, tuple[str, ...]]]:
+        """(x, width, what it draws) for each view across the widget."""
+        w = max(1, self.width())
+        parts = CV.shows(self.character_show)
+        if len(parts) == 1:
+            return [(0, w, parts[0])]
+        half = w // 2
+        return [(0, half, parts[0]), (half, w - half, parts[1])]
+
+    def view_at(self, x: float) -> tuple[int, int]:
+        """(left edge, width) of the view under pixel column x."""
+        for x0, vw, _ in self.views():
+            if x < x0 + vw:
+                return x0, vw
+        x0, vw, _ = self.views()[-1]
+        return x0, vw
+
+    def characters(self) -> dict:
+        snap = self.snapshot
+        chars = snap.characters if snap is not None and getattr(snap, "characters", None) else {}
+        return {n: c for n, c in chars.items() if n not in self.hidden}
+
+    def update_compare_labels(self) -> None:
+        """Labels over each half in Compare: which output it shows, or why it is empty."""
+        views = self.views()
+        compare = len(views) > 1
+        if compare and not self._compare_labels:
+            for _ in range(2):
+                lab = QLabel(self)
+                lab.setObjectName("compareLabel")
+                lab.setAttribute(Qt.WA_TransparentForMouseEvents)
+                self._compare_labels.append(lab)
+            self._compare_divider = QWidget(self)
+            self._compare_divider.setStyleSheet(f"background: {TOKENS['bg.app']};")
+            self._compare_divider.setAttribute(Qt.WA_TransparentForMouseEvents)
+        for lab in self._compare_labels:
+            lab.setVisible(compare)
+        if hasattr(self, "_compare_divider"):
+            self._compare_divider.setVisible(compare)
+        if not compare:
+            return
+        chars = self.characters()
+        texts = []
+        for _x0, _vw, what in views:
+            if "mesh" in what:
+                n = sum(len(c["mesh"]["triangles"]) for c in chars.values() if c.get("mesh"))
+                texts.append(("pipe.poly", "POLY  ·  posed mesh", f"{n:,} triangles" if n else "no mesh yet"))
+            else:
+                n = sum(len(c["surfels"]["centres"]) for c in chars.values() if c.get("surfels"))
+                texts.append(("pipe.splat", "SPLAT  ·  posed surfels",
+                              f"{n:,} surfels" if n else "no surfels yet: a dim mesh stands in until the character core makes them"))
+        for lab, (x0, vw, _), (token, title, sub) in zip(self._compare_labels, views, texts, strict=True):
+            lab.setText(f"<span style='color:{TOKENS[token]}; font-weight:600'>{title}</span>"
+                        f"<br><span style='color:{TOKENS['text.dim']}'>{sub}</span>")
+            lab.adjustSize()
+            lab.move(x0 + 12, 10)
+            lab.raise_()
+        self._compare_divider.setGeometry(views[1][0] - 1, 0, 2, self.height())
+        self._compare_divider.raise_()
+
+    def character_bounds(self):
+        return CV.bounds(self.characters())
 
     def set_display(self, what: str, on: bool) -> None:
         setattr(self, f"show_{what}", bool(on))
         self.update()
 
     def frame_all(self) -> None:
+        """Frame the tank, the objects and the characters together."""
         if self.scene is None:
             return
+        lo, hi = [], []
         if self.scene.tank is not None:
-            self.camera.frame(self.scene.tank.lo, self.scene.tank.hi)
+            lo.append(np.array(self.scene.tank.lo, float))
+            hi.append(np.array(self.scene.tank.hi, float))
         elif self.scene.rigid_boxes or self.scene.fluids:
             pts = [np.array(b.position) for b in self.scene.rigid_boxes]
             pts += [np.array(f.lo) for f in self.scene.fluids] + [np.array(f.hi) for f in self.scene.fluids]
-            self.camera.frame(np.min(pts, 0) - 0.1, np.max(pts, 0) + 0.1)
+            lo.append(np.min(pts, 0) - 0.1)
+            hi.append(np.max(pts, 0) + 0.1)
+        cb = self.character_bounds()
+        if cb is not None:
+            lo.append(np.asarray(cb[0], float) - 0.05)
+            hi.append(np.asarray(cb[1], float) + 0.05)
+        if lo:
+            self.camera.frame(np.min(lo, 0), np.max(hi, 0))
         self.update()
 
     def set_view(self, name: str) -> None:
@@ -135,7 +212,8 @@ class ViewportControls:
 
     # -- mouse: MMB / Alt+LMB orbit, Shift+MMB / RMB pan, wheel zoom, LMB uses the tool ------
     def _ray(self, pos):
-        return self.camera.ray(pos.x(), pos.y(), max(1, self.width()), max(1, self.height()))
+        x0, vw = self.view_at(pos.x())  # in Compare each half is its own view of the same camera
+        return self.camera.ray(pos.x() - x0, pos.y(), max(1, vw), max(1, self.height()))
 
     def mousePressEvent(self, e):
         alt = e.modifiers() & Qt.AltModifier
@@ -239,26 +317,36 @@ class Viewport(ViewportControls, QWidget):
 
     def set_snapshot(self, snap) -> None:
         self.snapshot = snap
+        self.update_compare_labels()
         self.update()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        self.update_compare_labels()
 
     # -- drawing --------------------------------------------------------------------------
     def paintEvent(self, _):
         p = QPainter(self)
         p.setRenderHint(QPainter.Antialiasing)
-        w, h = self.width(), self.height()
+        h = self.height()
         g = QLinearGradient(0, 0, 0, h)
         g.setColorAt(0, QColor(TOKENS["vp.top"]))
         g.setColorAt(1, QColor(TOKENS["vp.bottom"]))
         p.fillRect(self.rect(), g)
-        if self.show_grid:
-            self._draw_grid(p, w, h)
-        tank = self.show_tank and self.scene is not None and self.scene.tank is not None
-        if tank:
-            self._draw_tank(p, w, h, back=True)
-        self._draw_contents(p, w, h)
-        if tank:
-            self._draw_tank(p, w, h, back=False)
-        self._draw_axes(p, h)
+        for x0, w, what in self.views():
+            p.save()
+            p.setClipRect(x0, 0, w, h)
+            p.translate(x0, 0)
+            if self.show_grid:
+                self._draw_grid(p, w, h)
+            tank = self.show_tank and self.scene is not None and self.scene.tank is not None
+            if tank:
+                self._draw_tank(p, w, h, back=True)
+            self._draw_contents(p, w, h, what)
+            if tank:
+                self._draw_tank(p, w, h, back=False)
+            self._draw_axes(p, h)
+            p.restore()
         p.end()
 
     def _line(self, p, a, b, w, h):
@@ -298,9 +386,33 @@ class Viewport(ViewportControls, QWidget):
             p.setPen(QPen(col, 1.2))
             self._line(p, corners[a], corners[b], w, h)
 
-    def _draw_contents(self, p, w, h):
+    def _draw_contents(self, p, w, h, what=("mesh",)):
         items = []  # (depth, kind, payload) drawn back to front
         snap = self.snapshot
+        eye = self.camera.eye()
+        fwd = self.camera.basis()[0]
+        for name, c in self.characters().items():  # characters: triangles (kind 2) or surfels (kind 3)
+            ghost = "surfels" in what and not c.get("surfels")  # no surfels yet: a dim mesh stands in
+            if ("mesh" in what or ghost) and c.get("mesh"):
+                pts3 = c["mesh"]["points"]
+                tris = c["mesh"]["triangles"]
+                xy, z = self.camera.project(pts3, w, h)
+                a, b, cc = pts3[tris[:, 0]], pts3[tris[:, 1]], pts3[tris[:, 2]]
+                n = np.cross(b - a, cc - a)
+                centre = (a + b + cc) / 3
+                facing = np.einsum("ij,ij->i", n, eye - centre) > 0
+                front = facing & (z[tris] > 0.01).all(1)
+                nn = n[front] / np.maximum(np.linalg.norm(n[front], axis=1, keepdims=True), 1e-12)
+                shade = (0.35 + 0.65 * np.clip(nn @ _LIGHT, 0, 1)) * (0.5 if ghost else 1.0)
+                depth = (centre[front] - eye) @ fwd
+                for t, s_, d in zip(tris[front], shade, depth, strict=True):
+                    items.append((d, 2, (xy[t], s_, name == self.selected)))
+            if "surfels" in what and c.get("surfels"):
+                sf = c["surfels"]
+                xy, z = self.camera.project(sf["centres"], w, h)
+                lit = 0.45 + 0.55 * np.clip(sf["normals"] @ _LIGHT, 0, 1)
+                for i in range(len(xy)):
+                    items.append((z[i], 3, (xy[i], z[i], float(sf["radii"][i]), sf["albedo"][i] * lit[i])))
         fluid_hidden = self.scene is not None and any(f.name in self.hidden for f in self.scene.fluids)
         if self.show_particles and not fluid_hidden and snap is not None and snap.points is not None and len(snap.points):
             off = self.ghost_offset(self.scene.fluids[0].name) if self.scene is not None and self.scene.fluids else None
@@ -348,6 +460,22 @@ class Viewport(ViewportControls, QWidget):
                     0.28 + 0.4 * t,
                 )
                 p.setBrush(col)
+                p.drawEllipse(QPointF(*xy), r, r)
+            elif kind == 2:  # a character triangle, clay shaded
+                poly, shade, sel = payload
+                col = QColor(TOKENS["char.clay"])
+                col = QColor.fromRgbF(min(1, col.redF() * shade), min(1, col.greenF() * shade),
+                                      min(1, col.blueF() * shade), 1.0)  # fmt: skip
+                p.setBrush(col)
+                p.setPen(QPen(QColor(TOKENS["active"]) if sel else col, 0.6))
+                p.drawPolygon(QPolygonF([QPointF(*v) for v in poly]))
+                p.setPen(Qt.NoPen)
+            elif kind == 3:  # a surfel, as a round splat facing the camera
+                xy, z, radius3, rgb = payload
+                if z <= 0.01:
+                    continue
+                r = max(0.8, radius3 * s / z)
+                p.setBrush(QColor.fromRgbF(*np.clip(rgb[:3], 0, 1), 0.9))
                 p.drawEllipse(QPointF(*xy), r, r)
             else:
                 self._draw_box(p, w, h, *payload)
