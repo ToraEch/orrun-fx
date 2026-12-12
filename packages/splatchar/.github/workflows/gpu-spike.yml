@@ -3,6 +3,8 @@
 # image because gsplat compiles its CUDA kernels on first use. Results are uploaded as the
 # "spike-results" artifact (report.json, render.json, PNGs).
 #
+# Then the full-body frame benchmark (splatchar run-frame-benchmark; results in bench-out/).
+#
 # Runs on PRs labelled "gpu-spike" and by hand.
 name: gpu-spike
 
@@ -110,7 +112,7 @@ jobs:
     needs: start
     if: needs.start.outputs.target == 'cloud'
     runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
-    timeout-minutes: 60
+    timeout-minutes: 85
     defaults:
       run:
         shell: bash
@@ -127,7 +129,7 @@ jobs:
           VPY=$PWD/.venv/bin/python
           "$VPY" -m pip install -q -U pip
           "$VPY" -m pip install -q torch --index-url https://download.pytorch.org/whl/cu128
-          "$VPY" -m pip install -q gsplat mhr ninja -e ".[dev,spike]"
+          "$VPY" -m pip install -q gsplat mhr ninja -e ".[dev,spike,gpu]"
           echo "VPY=$VPY" >> "$GITHUB_ENV"
           echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
       - name: MHR assets (LOD 1)
@@ -159,6 +161,27 @@ jobs:
               naive = max(g["images"].items(), key=lambda kv: kv[1]["interior_hole_fraction"] if "naive" in kv[0] else -1)
               print(f"::notice::image pin-holes: worst bound or field {worst[0]}={worst[1]['interior_hole_fraction']:.5f}; worst naive {naive[0]}={naive[1]['interior_hole_fraction']:.5f}")
           PY
+      - name: Full-body frame benchmark (background and hero sizes)
+        if: always()
+        run: |
+          set -o pipefail
+          "$VPY" -m pytest -q tests/test_bench.py tests/test_gpu_pose.py
+          splatchar run-frame-benchmark --out-dir bench-out --render yes | tee bench-out-summary.json
+      - name: Benchmark as annotations
+        if: always()
+        run: |
+          "$VPY" - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("bench-out/bench.json")
+          if not p.exists():
+              print("::warning::no bench.json"); raise SystemExit
+          r = json.loads(p.read_text())
+          for name, s in r["sizes"].items():
+              ms = s["ms"]
+              print(f"::notice::{name} on {r.get('gpu')}: {s['particles']} particles, {s['splats']} surfels, {s['rows']} field rows (culled mean {s['culled_rows']['mean']}, max {s['culled_rows']['max']}), {s['substeps']} substeps x {s['edge_iterations']} edge passes; GPU MB {s['gpu_mb']}")
+              print(f"::notice::{name} ms: " + ", ".join(f"{k}={v}" for k, v in ms.items()))
+              print(f"::notice::{name} frame: gpu_path={s['frame_ms_gpu_path']} ms, today={s['frame_ms_today']} ms; culled error mm {s.get('culled_error_mm')}; build s {s['build_s']}; sim {s['sim_check']}")
+          PY
       - if: always()
         uses: actions/upload-artifact@v4
         with:
@@ -167,6 +190,8 @@ jobs:
             spike-out/report.json
             spike-out/images/
             spike-out-summary.json
+            bench-out/
+            bench-out-summary.json
           if-no-files-found: warn
 
   cleanup:

@@ -222,7 +222,24 @@ No leader changes yet: no row has been run through both pipelines. What phase 1 
 | 1.5x stretch gate (forearm along; along and around; whole body) | Pass: holes 0.012 to 0.08%, the same as at rest; pattern blur at most 1.04x rest | Pass: the same hole rates; blur at most 1.03x | Stretched skin stays closed and sharp relative to its texture. Surfels that ignore stretch open holes in up to 11% of the skin, so the test is sensitive |
 | Real muscle field (stub arm, 90 degree elbow, biceps 1.27x thicker) | Not applicable: skin follows the mesh | Holes 0.04%, blur 1.04x; rest pull cuts the worst skin slide (99th percentile) from 7.2 to 4.0 mm | Field-riding skin slides over bulging muscle without tearing; the rest pull keeps painted detail in place |
 | Package size, one body | 21 MB | 30 MB | Splats stored binary in v0.2 (64 MB as text in v0.1). A polygon body with a 4K texture set is likely similar or smaller; not yet measured side by side |
-| Render speed and GPU memory | Pending | Pending | gsplat 2DGS at 1080p on a 4090: the GPU job is ready and waits on the `GH_RUNNER_PAT` Actions secret |
+| Render speed and GPU memory (RTX 4090, 1080p, gsplat 2DGS) | 200k surfels: 0.97 ms (about 1,000 fps), 135 MB | The same | Rendering is cheap: see the frame budget below for a full hero |
+
+#### Full-body frame budget (RTX 4090, 12 December 2026)
+
+Measured on the full Z-Anatomy body on the MHR skeleton (11,017 field rows: bones, muscles and organs) with the field-riding skin and phase 3's culled skin sim (about 43 nearby rows per particle), over 24 frames of a walking-style loop.
+
+| Stage, ms per frame | Background (20k particles, 100k surfels) | Hero (200k particles, 1.5M surfels) |
+| --- | --- | --- |
+| Skin sheet sim (fat and skin, 16 substeps) | 52.7 | 88.7 |
+| Posed field rows from the skeleton (CPU) | 11.3 | 11.6 |
+| Field distance and normal at every particle | 0.32 nearby rows (5.4 all rows) | 0.44 nearby rows (18.4 all rows) |
+| Skinning the particles (GPU) | 0.46 | 0.46 |
+| Posing the surfels (GPU) | 0.15 (numpy: 1.3 s) | 0.42 (numpy: 19 s) |
+| gsplat render, 1080p, whole body / close-up | 1.4 / 0.9 | 2.9 / 1.3 |
+| **Frame on the GPU path** | **55 (about 18 fps)** | **93 (about 11 fps)** |
+| GPU memory in use at the end | about 0.5 GB over the baseline | about 1.1 GB over the baseline |
+
+What it shows: splats are cheap. A hero's 1.5M surfels pose in 0.4 ms and render in under 3 ms, so splat count is not what limits speed. **The skin sim is almost the whole frame**, and most of it is a fixed cost from evaluating the 11k-row anatomy field every substep: the background character has a tenth of the particles but still takes 53 ms. Next steps: fewer substeps, a lighter field for background characters (a level of detail with about 1k rows took 29 ms on the earlier proxy run), or skipping the sim for crowds and riding the skin straight on the posed field; and, for heroes, fewer sim particles than surfels (they bind at any ratio). Rebuilding the nearby-row lists takes 12 ms at hero size, so the solver does it every 8 frames.
 
 Early read: hero photoreal stays open, and the deciding tests are skin realism (phase 4 renders) and relighting. For non-hero characters, file size and render speed decide, and splats have not yet shown they can beat a polygon body plus textures. Between the two splat versions, field-riding matches mesh-bound on every measured test and adds sliding skin, so it is the one to carry forward. Mesh-bound remains as a fallback and as the export path.
 

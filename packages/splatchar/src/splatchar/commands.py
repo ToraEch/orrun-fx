@@ -544,6 +544,41 @@ def create_mhr_character(
 
 
 @command
+def run_frame_benchmark(
+    out_dir: str,
+    sizes: str = "background,hero",
+    frames: int = 24,
+    muscle_scale: float = 1.0,
+    assets: str = "",
+    render: str = "auto",
+    field: str = "zanatomy",
+) -> dict:
+    """Frame time per stage (field, skin sim, splat posing, 1080p render) and GPU memory on the MHR body.
+
+    ``sizes``: comma-separated names from background (20k particles, 100k surfels) and hero
+    (200k particles, 1.5M surfels). ``field``: zanatomy (the full Z-Anatomy body, ~11k rows) or
+    proxy (~1k round-cone muscles around the MHR bones)."""
+    import warp as wp
+
+    from . import bench
+
+    wp.config.log_level = 30  # keep Warp's banner out of JSON output
+    chosen = {k: bench.SIZES[k] for k in (s.strip() for s in sizes.split(",")) if k}
+    want = render.lower()
+    try:
+        import torch
+
+        cuda = torch.cuda.is_available()
+    except ImportError:
+        cuda = False
+    if want == "yes" and not cuda:
+        raise RuntimeError("render='yes' needs torch with CUDA and gsplat")
+    return bench.run_bench(
+        out_dir, chosen, assets, float(muscle_scale), int(frames), render=want != "no" and cuda, field=field
+    )
+
+
+@command
 def run_stretch_spike(out_dir: str, splats: int = 200000, lod: int = 1, assets: str = "", render: str = "auto") -> dict:
     """Phase 1 gate: surfels on the MHR body under 1.5x skin stretch; reports holes and smearing.
 

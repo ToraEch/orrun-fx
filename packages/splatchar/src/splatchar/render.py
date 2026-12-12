@@ -86,20 +86,21 @@ def render(
 
     sc = np.asarray(scale, np.float64).copy()
     sc[:, 2] = np.maximum(sc[:, 2], 1e-7)
-    out = rasterization_2dgs(
-        t(pos),
-        t(quat),
-        t(sc),
-        t(opacity),
-        t(colors),
-        t(viewmat)[None],
-        t(K)[None],
-        width,
-        height,
-        backgrounds=torch.full((1, 3), float(background), device=device),
-    )
+    with torch.no_grad():
+        out = rasterization_2dgs(
+            t(pos),
+            t(quat),
+            t(sc),
+            t(opacity),
+            t(colors)[None],  # 2DGS wants per-camera colours (C, N, D); it does not broadcast (gsplat 1.5)
+            t(viewmat)[None],
+            t(K)[None],
+            width,
+            height,
+            backgrounds=torch.full((1, 3), float(background), device=device),
+        )
     rgb, alpha = out[0], out[1]
-    return rgb[0].float().cpu().numpy(), alpha[0, ..., 0].float().cpu().numpy()
+    return rgb[0].detach().float().cpu().numpy(), alpha[0, ..., 0].detach().float().cpu().numpy()
 
 
 def interior_holes(alpha: np.ndarray, threshold: float = 0.5, close: int = 7) -> float:
@@ -191,11 +192,12 @@ def render_spike(setup, out_dir: str | Path, width: int = 1920, height: int = 10
 
     sc = scale.copy()
     sc[:, 2] = 1e-7
-    args = (t(pos), t(quat), t(sc), t(s.opacity), t(colors), t(view)[None], t(Kc)[None], width, height)
+    args = (t(pos), t(quat), t(sc), t(s.opacity), t(colors)[None], t(view)[None], t(Kc)[None], width, height)
     torch.cuda.synchronize()
     t0 = time.perf_counter()
-    for _ in range(frames):
-        rasterization_2dgs(*args)
+    with torch.no_grad():
+        for _ in range(frames):
+            rasterization_2dgs(*args)
     torch.cuda.synchronize()
     dt = (time.perf_counter() - t0) / frames
     stats["render_ms_1080p"] = round(dt * 1000, 3)
