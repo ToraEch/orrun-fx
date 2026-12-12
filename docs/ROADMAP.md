@@ -106,9 +106,10 @@ Also approved (proposed by Claude):
 | Item | What it does | Status |
 | --- | --- | --- |
 | Set acoustics | Bake how a Blender set sounds with Steam Audio, from the same material tags as the sims; IRs per camera and source (docs/AUDIO.md) | Built |
-| Event-conditioned foley | Sim sound events (hits, scrapes, splashes) drive a fine-tuned Stable Audio SFX model so foley lands on the frame | Next |
-| Creature voice kit | Designed base voices, voice conversion and lip-sync retraining for the film's non-human species | After foley |
+| Event-conditioned foley | Sim sound events (hits, scrapes, splashes) become cues; Stable Audio 3 Small SFX (plus a foley LoRA) makes each sound, placed on the exact sample; stems + a DaVinci Resolve timeline (docs/AUDIO.md) | Built; LoRA waits for a licensed dataset |
+| Creature voice kit | Voice conversion of the cast's own takes plus a free effects chain, TTS for background roles, Audio2Face lip-sync into Blender shape keys (docs/AUDIO.md) | Built; MeanVC and Qwen3-TTS install separately |
 | Physical sound engine | Modal impact synthesis from the sims (`orrunfx.audio.modal`) | In progress |
+| Film sound assembly | Auto-spot dialogue, sim sounds, foley and music at their frames; a first mix (room reverb, music ducked under dialogue, loudness targets); D/M/E stems; plain-language mix changes; OTIO for DaVinci Resolve (free); Ardour or any DAW takes the stems (docs/AUDIO.md) | Built |
 
 ## Windows app track (runs alongside every phase)
 

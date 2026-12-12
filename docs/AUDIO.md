@@ -1,6 +1,6 @@
 # Film audio tools
 
-`orrunfx.audio` holds the film's audio tools. This page covers **set acoustics**: how a set sounds, baked from the same Blender scene the shot is rendered from. Foley from sim events and the creature voice kit come next (see the roadmap); the physical sound engine lives in `orrunfx.audio.modal`.
+`orrunfx.audio` holds the film's audio tools: **set acoustics** (how a set sounds, baked from the same Blender scene the shot is rendered from) and **foley from sim events** (below). The creature voice kit comes next (see the roadmap); the physical sound engine lives in `orrunfx.audio.modal`. Everything here is free software or free-to-use models; the editor hand-off targets DaVinci Resolve's free edition.
 
 ## Set acoustics in one minute
 
@@ -65,3 +65,84 @@ An 8 x 6 x 3 m room bakes in about 0.2 s per listener on 4 CPU cores (16k rays, 
 ## Licences
 
 Steam Audio is Apache 2.0 (its Intel IPP part is under the Intel Simplified Software License, use and redistribution allowed). It is downloaded at setup, not stored in this repository, with its SHA-256 pinned in `steam.py`.
+
+# Foley from sim events
+
+Every hit, scrape, roll, splash and tear the simulation makes is a sound event (`orrunfx.audio.events`). Foley turns those into sound that lands on the exact sample of the contact.
+
+```
+orrunfx-audio foley-spot sh010_events.json                          # the cue sheet: what will sound, when, how loud
+orrunfx-audio foley-render sh010_events.json sh010_foley/           # Stable Audio 3 Small SFX makes each sound
+orrunfx-audio foley-render sh010_events.json sh010_foley/ --room-ir sh010_irs/Speaker__Camera.stereo.wav
+```
+
+MCP group `foley`: `foley_spot`, `foley_render`, `foley_build_dataset`, `foley_train_plan`.
+
+**Spotting** (`foley/spotting.py`) reads events as JSON, JSON lines or CSV (`time`, `kind`, `materials`, `objects`, `impulse`, speeds, `duration`). Inaudible contacts (impulse under 0.005 N*s) are dropped, bounces of the same pair within 30 ms merge into one cue, continuous contacts (scrape, slide, roll, cloth) become one cue of their real length, and at most 40 cues sound per second (loudest win). Each cue gets a prompt in a fixed vocabulary built from the physical presets (`hard, metal impact on stone, close perspective, dry studio foley, single sound`), a level from the impulse (20 dB per decade, a 2 N*s hit is 0 dB), and a seed from its time and prompt, so a re-render gives the same sounds.
+
+**Placement does not trust the model.** Each generated clip's onset is detected and put on `round(time x 48000)`, so a hit is on its frame whatever the generator does (tests check within 3 samples). Continuous cues are cut or looped with crossfades to their exact length.
+
+**Generators**: `sa3` is Stable Audio 3 Small SFX (Stability AI Community Licence: free for commercial use under US$1M annual revenue; its training data is licensed), optionally with a foley LoRA (`--lora`). The model makes whole seconds and very short requests come out as noise, so each sound is asked for as at least 3 whole seconds and trimmed to its cue. Measured on the 4090: four sounds in about 20 s, 3 GB VRAM. Accepting the model's licence on Hugging Face (and `hf auth login`) is needed once before the first download. `library` picks the best-matching recording from a folder of one-shots by caption words: no AI, for temp tracks and tests.
+
+**Output** in the folder: `stem_<group>.wav` per sound group (metal+stone, glass+stone, fabric, water ...), `foley_mix.wav`, `cues.json` (cue sheet with timecode), `clips/`, and `foley.otio`, an OpenTimelineIO timeline for **DaVinci Resolve (free)**: File > Import > Timeline. Every cue is its own clip on its group's track (overlapping cues spill onto `... 2` tracks), every cue is a marker, and the stems come along on disabled tracks. Editors snap clips to frames, so each clip file starts on the frame at or before its hit with silence up to the hit: snapped, it is still sample exact. Any other editor or DAW (Ardour, Audacity) can simply take the stems, which all start at 0.
+
+## Training the foley LoRA
+
+`foley-dataset` slices recordings into one-shots at their onsets, captions them in the same vocabulary (from a sidecar `.txt` or the file name; UCS names work), resamples to 44.1 kHz and writes Stable Audio 3's `clip.wav` + `clip.txt` pairs with a `manifest.json` of where every clip came from. **Every source folder needs a `licence.json`** with `commercial` and `ai_training` both true, or it is refused: most commercial sound libraries forbid AI training. Good sources: your own foley sessions, CC0 recordings, and sounds made by the physical sound engine.
+
+`foley-train-plan` prints the `scripts/train_lora.py` command (Small SFX base, DoRA rank 16, 2000 steps, 3 s clips, `seconds_total` excluded so a small dataset does not hijack the length conditioner) with a time and cost estimate. Small SFX trains in about 2.5 GB of VRAM, so the local 4090 does it in minutes; a 4090 pod costs well under US$1.
+
+# Voice kit: dialogue, creatures, lip-sync
+
+The cast records most roles themselves; the kit keeps their performance and changes only what has to change. Text to speech is for background characters. Everything is free and runs on the local GPU.
+
+```
+orrunfx-audio voice-profiles voices/                          # check every character's voice profile
+orrunfx-audio voice-lines sc12_lines.csv voices/ sc12_dialogue/  # takes -> levelled lines, stems, dialogue.otio
+orrunfx-audio voice-fx take.wav creature_take.wav --chain large_creature
+orrunfx-audio voice-design "We should not be here." "a huge creature, slow, deep, gravelly, calm" voices/beast_ref.wav
+orrunfx-audio voice-a2f                                       # where the Blender lip-sync importer is
+```
+
+MCP group `voice`: `voice_fx`, `voice_profiles`, `voice_lines`, `voice_design_reference`, `voice_a2f_importer`.
+
+**Voice profiles** (one JSON per character, kept with the film's files, not in this repository) say what happens to that character's lines. `kind` is `actor` (the take as recorded, levelled), `creature` (the take converted to the profile's `reference` voice with MeanVC, then the `fx` chain) or `background` (Qwen3-TTS speaks the line's `text`: `tts.instruct` designs a voice from a description, `tts.ref_audio` + `tts.ref_text` clone one so the character keeps one voice all film). `loudness` sets the target (default -27 LUFS, a usual dialogue stem level).
+
+**Line sheet**: CSV or JSON with `id`, `character`, `start` (seconds), and `take` (a WAV, relative to the sheet) or `text`. Out come `lines/<id>.wav`, `dialogue_<character>.wav` stems, `dialogue_mix.wav` and `dialogue.otio` (one track per character, frame-aligned and sample exact as with foley) for DaVinci Resolve.
+
+**Creature chain** (`voice/fx.py`): pitch and formants (vocal-tract size) move separately, which is what makes a voice sound big or small: `pitch_semitones`, `formant_ratio` (under 1 = bigger), `growl`, `breath`, `sub_octave`, then any Spotify pedalboard effects (filters, distortion, chorus, compressor ...) and `gain_db`. Presets: `neutral`, `large_creature`, `small_creature`, `growl`, `hollow`, `radio`; a character's own chain is a JSON file next to its profile. The engine is WORLD (`pyworld`) when installed, else Praat's Change Gender (`praat-parselmouth`, installed by default, wheels for every platform), else a numpy-only fallback whose formant shifts come out weaker. Tests measure the pitch interval within 3 % on every engine and the formant direction.
+
+**Voice conversion** runs MeanVC (Apache 2.0) from its own checkout as a subprocess, so its PyTorch stack stays separate: clone github.com/ASLP-lab/MeanVC, run its `download_ckpt.py`, put `wavlm_large_finetune.pth` where its README says, and set `ORRUNFX_MEANVC_ROOT` (and `ORRUNFX_MEANVC_PYTHON` if it has its own environment). Get each cast member's written consent before making a model of their voice.
+
+**Background TTS**: `pip install qwen-tts` (Apache 2.0, CUDA GPU; the 1.7B models fit the 4090). qwen-tts and Stable Audio 3 pin different versions of the same libraries, so install qwen-tts in its own environment and set `ORRUNFX_TTS_PYTHON` to that environment's python; the models then run there as a subprocess. Measured on the 4090: a 4 s designed line in about 27 s, 4.6 GB VRAM.
+
+**Lip-sync**: `src/orrunfx/audio/voice/blender/a2f_import.py` is a plain Blender module (bpy only). It reads Audio2Face's blendshape JSON (`facsNames`, `weightMat`, `exportFps`) or CSV (`timeCode`, `blendShapes.*`) and keys a mesh's shape keys by ARKit name (case-insensitive, any `blendShapes.` prefix), resampled to the scene's frame rate, with an optional `name_map` and `strength`. Channels the mesh lacks are reported, never guessed.
+
+```python
+import a2f_import
+a2f_import.apply(bpy.data.objects["Head"], a2f_import.load("line_042_a2f.json"), start_frame=101)
+```
+
+Licences: MeanVC, Qwen3-TTS: Apache 2.0. Praat/parselmouth, pedalboard: GPL-3. WORLD: modified BSD. Audio2Face-3D: MIT SDK, NVIDIA Open Model licence (commercial use allowed).
+
+# Film sound assembly: a first mix for DaVinci Resolve
+
+Not a DAW: it puts every sound of a scene on its frame, mixes a first pass by rule, and hands Resolve (free) the dialogue, music and effects stems on one timeline. Changes in plain language are saved in the assembly file, so a re-run always gives the same mix.
+
+```
+orrunfx-audio assembly-render sc12.json                       # -> sc12_mix/: stems, mix, report.json, sc12.otio
+orrunfx-audio assembly-change sc12.json "make the crash louder"   # saved as an edit, then re-rendered
+orrunfx-audio assembly-change sc12.json "duck the music more"
+orrunfx-audio assembly-undo sc12.json
+orrunfx-audio assembly-elements sc12.json                     # everything it gathered, with ids and times
+```
+
+MCP group `assembly`: `assembly_elements`, `assembly_render`, `assembly_change`, `assembly_edit` (structured), `assembly_undo`.
+
+**The assembly file** lists inputs, each on a bus (D dialogue, M music, E effects): `otio` (a timeline from foley or the voice kit, or any OTIO with audio clips), `lines` + `voices` (a line sheet: the voice kit runs it), `events` (sim sound events: foley runs them), `file` (a WAV at `start`, for example a physical sound engine stem), `music` (a WAV, or a CSV cue sheet: `file,start,name,fade_in,fade_out,gain_db`), `sound` (a physical sound engine `report.json`: its stems, all from 0, without its own mixes; `stems` picks some by name). Rendered inputs are cached in `<name>_work/` and redone only when their files change. `rooms` gives a bus a baked IR from `acoustics_bake` and a wet amount; an input can carry its own `room`.
+
+**The first mix**, in order: each element at its gain and fades; room sends convolved once per IR (normalised to unit energy, so reverb is about as loud as the dry sound); each bus gained to its loudness target (dialogue -27 LUFS, music bed -30, effects -28; `null` keeps a bus as it comes), one gain per bus so its own dynamics stay; music ducked under the dialogue (-10 dB, 80 ms look-ahead attack, 0.6 s release, 0.25 s hold over gaps between words); an optional whole-mix target (`integrated_lufs`, for example -24 for streaming); then one linked look-ahead limiter at -2 dBTP measured on 4x oversampled peaks, applied to every stem so D + M + E sums exactly to the mix. `report.json` has every bus's loudness, the true peak, how long the music was ducked, and warnings where music comes within 3 dB of the dialogue (or effects go over it) in any 3 s stretch.
+
+**Plain-language changes**: louder / quieter (3 dB, "a bit" 2, "a lot" 6, or "N dB"), mute / unmute, more or less reverb, fade in / out over N seconds, duck the music more or less, the whole mix up or down. Targets: dialogue / music / effects, a character, or any word in a sound's name, track or prompt ("crash" also finds impacts and smashes), narrowed by a time ("the sound at 0:14"). If nothing matches it says so with close names and saves nothing. An agent can send exact edits with `assembly_edit` (`{"ids": [...]}`, `{"bus": "E"}`, `{"match": ["glass"], "near": 41}`, `{"mix": "duck.depth_db"}`).
+
+**Into Resolve**: File > Import > Timeline > `<name>.otio`. Media are referenced by absolute file:// URLs (Resolve does not reliably resolve relative ones); if the folder moves, use Resolve's Relink Media. The three stem tracks play the first mix; below them, disabled tracks hold every element on its own for hand changes, and every element is a marker. Ardour (free) or any other DAW can take the three stems directly: they all start at 0.

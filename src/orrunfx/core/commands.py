@@ -13,7 +13,13 @@ from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
-from ..audio.commands import ACOUSTICS_COMMANDS, AudioCommands
+from ..audio.commands import (
+    ACOUSTICS_COMMANDS,
+    ASSEMBLY_COMMANDS,
+    FOLEY_COMMANDS,
+    VOICE_COMMANDS,
+    AudioCommands,
+)
 from ..audio.modal.commands import SOUND_COMMANDS, SoundCommands
 from ..scene import presets
 from ..cloth import materials
@@ -769,5 +775,5 @@ COMMANDS = [
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
-    *SOUND_COMMANDS, *ACOUSTICS_COMMANDS,
+    *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS,
 ]  # fmt: skip
