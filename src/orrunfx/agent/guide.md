@@ -78,7 +78,7 @@ Two ways to build, and you can mix them:
 - `build` makes the simulation at frame 0; `step(frames=N)` advances it and returns stats. Editing the scene resets the simulation; step again afterwards.
 - `get_scene_stats` returns, per rigid body, its `position` and velocity, and for the fluid its particle count and `surface_height`.
 - Particle spacing sets detail and cost: 0.1 m is a fast preview, 0.04 m is the default, 0.02 m is detailed and much slower. Preview coarse, then refine.
-- To keep results: `start_recording`, step, then `export_cache(path)` writes USD (`.usda`): rigid bodies as transforms, fluid as points.
+- To keep results: `start_recording`, step, then `export_cache(path)` writes USD (`.usda`): rigid bodies as transforms, fluid as points, characters' skin as animated meshes.
 - `save_scene(path)` writes a `.orrun` file the app opens; `load_scene(path)` reads one.
 
 ## Sound
@@ -91,6 +91,14 @@ Rigid boxes ring with physically based impact sound (modal synthesis from their 
 - Sheet metal needs no scene. `panel_modes(width=1.2, height=0.8, thickness=0.004, material="steel", edges="clamped")` lists a panel's pitches; `strike_panel(width=1.2, height=0.8, thickness=0.004, strikes=[{"time": 0.0, "at": [0.1, 0.0], "speed": 4.0, "mass": 0.5}], room="hangar")` renders it being hit (debris on a hull plate). `edges` is clamped (welded in a frame), pinned or free (a loose sheet); `radius` curves it. Heavy strikers thump, light ones ping.
 - `crumple_sound(frames_file="sheet.npz", material="steel", thickness=0.001)` renders metal crumpling from a mesh animation (`frames`, `faces`, `fps` in an .npz); with no file it crushes a demo sheet. It writes `crumple.wav` and `crumple_events.json` (every snap).
 - Small chunky objects ring very high (a 6 cm glass cube is above hearing range); thin plates and long bars ring low. That is physics, not a bug.
+
+## Characters
+
+Anatomical characters are built from the inside out: a skeleton (Meta's MHR), bones, muscles and fat as a signed-distance field, and skin that slides over it with fat jiggle. Two kinds of tools:
+
+- **Package tools** (`char_*`, groups `char_body`, `char_look`, `char_model`) make and edit character packages: versioned USD folders in metres, Z up, A-pose. `char_create_stub_character(out_dir="...")` makes a small test arm in a second; `char_create_mhr_character(out_dir="...")` the full body (it needs the MHR assets). Call `char_validate(path=...)` after every change and fix what it reports. `char_list_commands` describes them all. Look tools that fit or render splats need torch and gsplat; without them they say so.
+- **In the scene**: `create_object(kind="character", name="hero", params={"package": path, "keys": [{"time": 0.0, "pose": {}}, {"time": 1.0, "pose": {"lowerarm01.L": [0, 0, 70]}}]})` puts a package in the scene. Keys pose the skeleton with joint-local XYZ Euler degrees on top of the rest pose and blend smoothly; the skin and fat follow. `tier` is hero (full sim), background, crowd or far. After `step`, `char_skin(name="hero")` reports the skin (frame, bounds, slide); `export_cache` writes it as an animated mesh.
+- Characters are one way for now: cloth, rigid bodies and fluids do not push them.
 
 ## Recipes
 

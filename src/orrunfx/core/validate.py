@@ -17,9 +17,10 @@ from typing import Any
 
 from . import params as P
 
-SOLVERS = ("rigid", "fluid", "cloth", "anim", "gas")
+SOLVERS = ("rigid", "fluid", "cloth", "anim", "gas", "character")
+CHARACTER_TIERS = ("hero", "background", "crowd", "far")  # splatchar FleshSettings.preset levels
 CLOTH_BACKENDS = ("auto", "vbd", "zozo", "nedo")
-COUPLING_MODES = ("one_way", "lagged", "strong")
+COUPLING_MODES = ("one_way", "lagged", "strong", "field")
 MAX_NAME = 128
 MAX_SEED = 2**32 - 1
 MAX_STEP_FRAMES = 100_000
@@ -141,7 +142,8 @@ def validate_scene(scene, known: set | None = None) -> None:
                 known.add(key)
     for kind, objs in (("garment", scene.garments), ("strap", scene.straps), ("hardware", scene.hardware),
                        ("animated_box", scene.animated_boxes),
-                       ("mesh_collider", getattr(scene, "mesh_colliders", []))):
+                       ("mesh_collider", getattr(scene, "mesh_colliders", [])),
+                       ("character", getattr(scene, "characters", []))):
         for o in objs:
             check_name(o.name)
             if o.name in seen:
@@ -149,6 +151,8 @@ def validate_scene(scene, known: set | None = None) -> None:
             seen.add(o.name)
             check_choice(o.solver, SOLVERS, "solver")
             _check_finite(o, f"{kind} {o.name!r}")
+            if kind == "character":
+                check_character(o)
     _check_gas(scene, seen)
     for a in scene.attachments:
         if a.object not in seen or (a.target != "world" and a.target not in seen):
@@ -259,3 +263,25 @@ __all__ = [
     "CLOTH_BACKENDS", "COUPLING_MODES", "MAX_STEP_FRAMES", "SOLVERS", "check_box", "check_choice", "check_device", "check_int",
     "check_name", "check_object_params", "check_vec", "is_number", "particle_estimate", "validate_scene",
 ]  # fmt: skip
+
+
+def check_character(c) -> None:
+    """Shape checks for a character object (the package itself is read when the object is created)."""
+    if not isinstance(c.package, str) or not c.package.strip():
+        raise ValueError(f"character {c.name!r} needs a package: the path of its root USD layer")
+    check_choice(c.tier, CHARACTER_TIERS, "character tier")
+    check_choice(c.output, ("mesh", "surfels"), "character output")
+    if c.solver != "character":
+        raise ValueError(f"character {c.name!r} is solved by the character solver")
+    if not isinstance(c.flesh, dict):
+        raise ValueError(f"character {c.name!r}: flesh holds solver settings by name")
+    last = -math.inf
+    for k in c.keys:
+        if not is_number(k.time) or k.time < 0 or k.time <= last:
+            raise ValueError(f"character {c.name!r}: key times must be numbers from 0 up, each later than the last")
+        last = k.time
+        if not isinstance(k.pose, dict):
+            raise ValueError(f"character {c.name!r}: a key's pose maps joint names to [x, y, z] degrees")
+        for j, v in k.pose.items():
+            if not isinstance(j, str) or len(v) != 3 or not all(is_number(x) and abs(x) <= 720 for x in v):
+                raise ValueError(f"character {c.name!r}: joint {j!r} needs [x, y, z] degrees (each within 720)")
