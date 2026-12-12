@@ -924,11 +924,11 @@ def _belt(o: Outfit, p: Piece, f: Frame, prof: Profile, out: Built) -> None:
     """A belt round the hips. With a buckle the band is threaded through it, as a real belt is.
 
     The buckle is a frame (cloth/hardware.py) standing at the front across the belt, its opening along
-    the belt. One end of the band is tied to the frame's bar; the band goes once round the body and its
-    other end passes out through the opening and on over the first end, a little further out, and the
-    band is held to the frame where it passes through it, as a prong through a hole holds a real belt.
-    Sewing shrinks the band to the waist, so the belt cinches. Without a buckle the two ends are sewn
-    together.
+    the belt, with a prong across the opening. One end of the band is tied to the frame's bar; the band
+    goes once round the body and its other end passes out through the opening and on over the first
+    end, a little further out. The prong goes through a hole punched in the band where it passes
+    through, which is all that holds it, as on a real belt. Sewing shrinks the band to the waist, so the
+    belt cinches against the prong. Without a buckle the two ends are sewn together.
     """
     mat = p.material or DEFAULT_SHEET["belt"]
     hb = 0.04
@@ -950,12 +950,15 @@ def _belt(o: Outfit, p: Piece, f: Frame, prof: Profile, out: Built) -> None:
         ramp = np.clip((phis - (2 * math.pi - 0.45)) / 0.35, 0.0, 1.0)
         r = R + rise * (3 * ramp**2 - 2 * ramp**3)
         path = np.column_stack([f.cx + r * np.sin(phis), f.cy - r * np.cos(phis)])  # angle 0 = front, +x next
-        L_ring = float(np.linalg.norm(np.diff(path, axis=0), axis=1).sum())
-        L = L_ring - 1e-4
+        arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])
+        L = float(arc[-1]) - 1e-4
         shrink = min(1.0, max(0.5, target / (L - tail)))
         outline = [(-L / 2, 0.0), (L / 2, 0.0), (L / 2, hb), (-L / 2, hb)]
+        s_through = float(np.interp(2 * math.pi, phis, arc))  # where the band passes through the frame
+        prong, hole = 0.003, 0.007
         panel = Panel("band", outline, position=(f.cx, f.cy + R, z_lo), rotation=rot, material=mat,
-                      path=[tuple(round(float(c), 6) for c in q) for q in path])  # fmt: skip
+                      path=[tuple(round(float(c), 6) for c in q) for q in path],
+                      holes=[(round(s_through - L / 2, 6), hb / 2, hole)])  # fmt: skip
         g = Garment(f"{o.name}_belt", [panel], [], resolution=min(o.resolution, 0.02), sew_time=0.6, shrink_weft=shrink)
         out.garments.append(g)
         # the frame: standing across the belt at the front, its opening along the belt (local z = +x),
@@ -964,10 +967,8 @@ def _belt(o: Outfit, p: Piece, f: Frame, prof: Profile, out: Built) -> None:
         name = f"{o.name}_buckle"
         frot = euler_from_matrix(np.column_stack([up, -out_v, np.cross(up, -out_v)]))
         out.hardware.append(Hardware(name, (f.cx, f.cy - (R + rise), zc), he, frot, material=p.buckle, shape="frame",
-                                     bar=bar))  # fmt: skip
-        out.attachments.append(Attachment(g.name, "band:3", name))  # the tied end
-        s_through = float(np.interp(2 * math.pi, phis, np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])))
-        out.attachments.append(Attachment(g.name, f"band:@{s_through / L:.5f}", name))  # held where it goes through
+                                     bar=bar, prong=prong))  # fmt: skip
+        out.attachments.append(Attachment(g.name, "band:3", name))  # the tied end; the prong holds the rest
         rad = np.hypot(path[:, 0] - f.cx, path[:, 1] - f.cy)
     else:
         L = 0.97 * 2 * math.pi * R  # leaves a gap at the front where the ends are sewn
@@ -985,7 +986,6 @@ def _belt(o: Outfit, p: Piece, f: Frame, prof: Profile, out: Built) -> None:
     if path is None:
         ang_of_u = 180.0 + np.degrees(us / R)  # degrees from the front; u = 0 is at the back, +u towards the right
     else:  # along the threaded band: the angle of its line there (the tail, past a full turn, is left out)
-        arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])
         x, y = np.interp(us + L / 2, arc, path[:, 0]) - f.cx, np.interp(us + L / 2, arc, path[:, 1]) - f.cy
         ang_of_u = np.degrees(np.arctan2(x, -y))
     ang_of_u = (ang_of_u + 180.0) % 360.0 - 180.0

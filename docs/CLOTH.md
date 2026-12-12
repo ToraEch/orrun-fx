@@ -73,9 +73,12 @@ canteen, and a wool cloak")` builds the outfit in three steps:
    short strap from a ring. A belt with a buckle is threaded through it like a real one: the buckle is a frame
    standing across the belt at the front, one end of the band is tied to its bar, and the band goes once round
    (`Panel.path`, a row laid along a line by arc length) and out through the frame's opening, its 7 cm tail
-   lying over the tied end. The band is held to the frame where it passes through (`Attachment.where`
-   "band:@share", a line across the panel), as a prong through a hole holds it; ZOZO ties those points, which sit
-   in the opening away from every bar, to the frame's eight outer corners.
+   lying over the tied end. The frame has a prong across its opening, and the band a hole punched where it passes
+   through (`Panel.holes`, square holes in any pattern piece, the mesh graded finer round each), laid round the
+   prong with clearance on every side. Nothing else holds the band: sewing shrinks it to the waist, it cinches
+   against the prong and stays up, on the mannequin and on a real body (base body: seams 9 mm, belt settles 2.5 cm
+   onto the hips over 3 s). `Attachment.where` "panel:@share" (a line across a panel) can still hold a band to
+   hardware directly; ZOZO ties points inside a frame's opening to its eight outer corners.
 
 **Trousers start around each leg.** Rolled around the whole body, a trouser panel's inseam would have to pass
 between the thighs to close, and the solver locks up there. So each panel's rows are laid around the body's parts

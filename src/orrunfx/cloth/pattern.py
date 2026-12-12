@@ -94,11 +94,27 @@ def default_edge_counts(outline, h: float) -> list[int]:
 
 
 # -- meshing --------------------------------------------------------------------------
-def mesh_panel(outline, h: float, edge_counts: list[int] | None = None) -> PanelMesh:
+def _hole_points(holes) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """For each square hole (u, v, size): its edge points, and a graded ring of points around it."""
+    edge, ring = [], []
+    for u, v, d in holes:
+        for side, n in ((d, 3), (2.6 * d, 4)):  # 3 segments a side on the hole, 4 on the ring at 2.6x
+            t = np.linspace(-0.5, 0.5, n + 1)[:-1] * side
+            half = side / 2
+            sq = np.concatenate([
+                np.column_stack([t, np.full(n, -half)]), np.column_stack([np.full(n, half), t]),
+                np.column_stack([-t, np.full(n, half)]), np.column_stack([np.full(n, -half), -t]),
+            ]) + (u, v)  # fmt: skip
+            (edge if side == d else ring).append(sq)
+    return edge, ring
+
+
+def mesh_panel(outline, h: float, edge_counts: list[int] | None = None, holes=()) -> PanelMesh:
     """Triangulate a simple polygon (any winding) with target edge length ``h``.
 
     ``edge_counts`` forces the number of segments on each outline edge; edge i
-    runs from outline[i] to outline[i + 1].
+    runs from outline[i] to outline[i + 1]. ``holes``: (u, v, size) of square holes punched through
+    the panel (a belt's holes for a buckle's prong); the mesh is graded finer around each one.
     """
     from scipy.spatial import Delaunay
 
@@ -142,10 +158,25 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None) -> Panel
         inner = inner[_inside(inner, poly)]
         inner = inner[_dist_to_polygon(inner, poly) > 0.6 * max(h, seg)]
 
-    uv = np.concatenate([np.array(pts), inner]) if len(inner) else np.array(pts)
+    holes = [(float(u), float(v), float(d)) for u, v, d in holes]
+    hole_edge, hole_ring = _hole_points(holes)
+    for (u, v, d), ring in zip(holes, hole_ring, strict=True):
+        if d <= 0 or not _inside(ring, poly).all() or (_dist_to_polygon(ring, poly) < 0.25 * d).any():
+            raise ValueError(f"a hole of {d * 1000:.0f} mm at ({u:.3f}, {v:.3f}) does not fit in the panel")
+        if len(inner):
+            inner = inner[np.max(np.abs(inner - (u, v)), axis=1) > 1.3 * d + 0.5 * h]
+    for i, (u, v, d) in enumerate(holes):
+        for u2, v2, d2 in holes[i + 1 :]:
+            if max(abs(u - u2), abs(v - v2)) < 1.3 * (d + d2):
+                raise ValueError(f"holes at ({u:.3f}, {v:.3f}) and ({u2:.3f}, {v2:.3f}) are too close together")
+
+    uv = np.concatenate([np.array(pts), inner, *hole_edge, *hole_ring]) if len(inner) or holes else np.array(pts)
     tri = Delaunay(uv, qhull_options="QJ Pp" if len(uv) < 4 else "Qbb Qc Qz").simplices
     cent = uv[tri].mean(1)
-    tri = tri[_inside(cent, poly)]
+    keep = _inside(cent, poly)
+    for u, v, d in holes:
+        keep &= np.max(np.abs(cent - (u, v)), axis=1) > d / 2
+    tri = tri[keep]
     # counter-clockwise in uv
     e1, e2 = uv[tri[:, 1]] - uv[tri[:, 0]], uv[tri[:, 2]] - uv[tri[:, 0]]
     flip = (e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) < 0
@@ -531,7 +562,7 @@ def build_garment(panels, seams, h: float) -> GarmentMesh:
     rest, pos, tris, tri_panel, vpanel, offsets, pedges = [], [], [], [], [], [], []
     off = 0
     for i, p in enumerate(panels):
-        m = mesh_panel(p.outline, h, counts[i])
+        m = mesh_panel(p.outline, h, counts[i], getattr(p, "holes", None) or ())
         rest.append(m.uv)
         pos.append(arrange(m.uv, p))
         tris.append(m.triangles + off)

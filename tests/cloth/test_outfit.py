@@ -193,7 +193,8 @@ def test_belt_shrinks_to_the_waist_and_is_threaded_through_its_buckle():
     buckle = next(h for h in s.hardware if h.name.endswith("buckle"))
     assert buckle.position[1] < -0.2 and buckle.material == "steel" and buckle.shape == "frame"
     ties = [a for a in s.attachments if a.target == buckle.name]
-    assert ties[0].where == "band:3" and ties[1].where.startswith("band:@")  # tied end; held where it runs through
+    assert [a.where for a in ties] == ["band:3"]  # the tied end; the prong through the band's hole holds the rest
+    assert buckle.prong > 0 and len(belt.panels[0].holes) == 1
     # the band where it crosses the buckle's plane is inside the frame's opening: the tail, threaded
     line = np.array(belt.panels[0].path)
     x = line[:, 0] - buckle.position[0]
@@ -204,13 +205,23 @@ def test_belt_shrinks_to_the_waist_and_is_threaded_through_its_buckle():
     z_lo, z_hi = belt.panels[0].position[2], belt.panels[0].position[2] + belt.panels[0].outline[2][1]
     m = euler_matrix(buckle.rotation)
     local = (np.array([[0.0, y, z_lo], [0.0, y, z_hi]]) + (buckle.position[0], 0, 0) - np.asarray(buckle.position)) @ m
-    (xr, yr), = opening(buckle)
+    (xr, yr), (xr2, _) = opening(buckle)  # the slot either side of the prong
+    xr = (xr[0], xr2[1])
     assert np.all((local[:, 0] > xr[0]) & (local[:, 0] < xr[1]) & (local[:, 1] > yr[0]) & (local[:, 1] < yr[1]))
     gm = build_garment(belt.panels, belt.seams, belt.resolution)
     tail = gm.positions[gm.rest[:, 0] > gm.rest[:, 0].max() - 0.05]
     end = gm.positions[gm.rest[:, 0] < gm.rest[:, 0].min() + 0.05]
     r = lambda x: np.hypot(x[:, 0] - f.cx, x[:, 1] - f.cy)  # noqa: E731
     assert r(tail).min() > r(end).max() + 0.005  # the tail lies over the tied end, clear of it
+    # the hole is laid round the prong, clear of it on every side
+    hu, hv, size = belt.panels[0].holes[0]
+    rim = gm.positions[np.max(np.abs(gm.rest - (hu - gm.rest[:, 0].min() + belt.panels[0].outline[0][0], hv)), axis=1)
+                       < size / 2 + 1e-6]  # fmt: skip
+    assert len(rim) == 12
+    rim_local = (rim - np.asarray(buckle.position)) @ m
+    assert abs(rim_local[:, 0].mean()) < 1e-3 and abs(rim_local[:, 2].mean()) < 1e-3  # centred on the prong
+    assert np.abs(rim_local[:, 0]).min() < size / 2 + 1e-4 and np.abs(rim_local[:, 0]).max() > buckle.prong / 2 + 0.001
+    assert np.all((rim_local[:, 1] > yr[0]) & (rim_local[:, 1] < yr[1]))  # inside the opening
 
 
 def test_belt_without_buckle_is_sewn_closed():
