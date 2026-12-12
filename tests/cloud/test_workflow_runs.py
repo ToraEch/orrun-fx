@@ -51,3 +51,12 @@ def test_pod_install_picks_up_new_dev_dependencies():
     text = next(p for p in WORKFLOWS if p.name == "gpu-tests.yml").read_text(encoding="utf-8")
     assert "--no-deps" not in text
     assert '/opt/venv/bin/python\n            "$VPY" -m pip install -q -e ".[dev]"' in text
+
+
+def test_gpu_tests_on_the_pc_use_python_3_13():
+    """Obelisk's system Python (3.14) lacks wheels for some deps; the PC venv must come from uv's 3.13."""
+    wf = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github/workflows/gpu-tests.yml").read_text(encoding="utf-8"))
+    steps = wf["jobs"]["test"]["steps"]
+    assert any("setup-uv" in str(s.get("uses", "")) for s in steps)
+    install = next(s for s in steps if s.get("name") == "Install")["run"]
+    assert "uv venv --seed --python 3.13" in install
