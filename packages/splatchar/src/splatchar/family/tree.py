@@ -79,8 +79,17 @@ class Member:
         )
 
 
-def _species_from_json(d: dict) -> Species:
+def _species_from_json(d: dict, base_dir: Path | None = None) -> Species:
     kind = d.get("kind", "human")
+    if kind == "file":
+        from .species import load_species
+
+        p = Path(d["path"])
+        if not p.is_absolute() and base_dir is not None:
+            import os
+
+            p = Path(os.path.normpath(base_dir / p))  # lexical, so a symlinked folder doesn't break ".."
+        return load_species(p)
     if kind == "human":
         if d.get("assets") or d.get("lod"):
             from ..mhr import MHRModel
@@ -136,7 +145,7 @@ class Family:
         doc = json.loads((d / "family.json").read_text())
         if doc.get("format") != FORMAT:
             raise ValueError(f"{d / 'family.json'} is not a {FORMAT} file")
-        fam = cls(species or _species_from_json(doc["species"]), doc.get("name", "Family"), doc["species"])
+        fam = cls(species or _species_from_json(doc["species"], d), doc.get("name", "Family"), doc["species"])
         for m in doc["members"]:
             fam.members[m["id"]] = Member.from_json(m)
         fam.signature = dict(doc.get("signature", {}))
@@ -220,10 +229,7 @@ class Family:
     def _check_mods(self, mods: dict | None) -> dict:
         if not mods:
             return {}
-        from .modifiers import check_modifiers
-
-        self.species.sliders()  # raises for species without sliders
-        return check_modifiers(mods)
+        return self.species.sliders().check(mods)  # raises for species without sliders
 
     def set_modifiers(self, mid: str, **mods) -> Member:
         """Change a member's age, sex or health sliders. They are never inherited, so only this member

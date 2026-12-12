@@ -47,13 +47,25 @@ def _traits(fam: Family, traits) -> dict:
 @command
 def family_create(path: str, name: str = "Family", species: str = "human", assets: str = "", lod: int = 0) -> dict:
     """Start an empty family in folder ``path``. species "human" uses MHR topology: the bundled LOD 4 body,
-    or MHR's own LOD with its identity shapes when ``lod`` (and ``assets`` or MHR_ASSETS) is given."""
-    ref = {"kind": species}
-    if lod:
-        ref.update(lod=int(lod), assets=assets)
+    or MHR's own LOD with its identity shapes when ``lod`` (and ``assets`` or MHR_ASSETS) is given. Any
+    other species: the path of its ``species.json`` (see docs/characters/family-traits.md)."""
+    import os
+
     from .tree import _species_from_json
 
-    fam = Family(_species_from_json(ref), name, ref)
+    if species == "human":
+        ref = {"kind": "human"}
+        if lod:
+            ref.update(lod=int(lod), assets=assets)
+    else:
+        sfile = Path(species).resolve()
+        fdir = Path(path).resolve()
+        try:
+            rel = os.path.relpath(sfile, fdir)
+        except ValueError:  # another drive on Windows
+            rel = str(sfile)
+        ref = {"kind": "file", "path": rel.replace(os.sep, "/")}
+    fam = Family(_species_from_json(ref, Path(path).resolve()), name, ref)
     out = fam.save(path)
     return {"path": str(out), "species": fam.species.to_json()}
 
