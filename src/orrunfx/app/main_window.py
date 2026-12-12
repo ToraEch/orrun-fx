@@ -2261,17 +2261,26 @@ class MainWindow(QMainWindow):
             self._anim_edit("set_keyframe", node, chan, frame=frame, value=spin.value() if spin is not None else None)
 
     def edit_expression(self, node: str, chan: str, text: str | None = None) -> None:
-        """Ask for an expression (empty removes it). ``text`` skips the dialog (tests, scripts)."""
-        if text is None:
-            old = self.engine.scene.graph["nodes"].get(node, {}).get("expr", {}).get(chan, "")
-            text, ok = QInputDialog.getText(
-                self, f"Expression for {node}.{chan}",
-                "F = frame, T = seconds, value = keyed value, ch(\"node.param\") reads another parameter.\n"
-                "Functions: sin cos sqrt abs min max clamp lerp fit smoothstep noise rand floor ceil round…\n"
-                "Leave empty to remove the expression.", text=old)
-            if not ok:
-                return
-        self._anim_edit("set_expression", node, chan, expression=text)
+        """Ask for an expression (empty removes it). ``text`` skips the dialog (tests, scripts). The dialog is
+        window-modal but not blocking (open(), not exec()), so playback and cooking keep running behind it."""
+        if text is not None:
+            self._anim_edit("set_expression", node, chan, expression=text)
+            return
+        old = self.engine.scene.graph["nodes"].get(node, {}).get("expr", {}).get(chan, "")
+        prev = getattr(self, "expression_dialog", None)
+        if prev is not None:
+            prev.close()
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle(f"Expression for {node}.{chan}")
+        dlg.setLabelText("F = frame, T = seconds, value = keyed value, ch(\"node.param\") reads another parameter.\n"
+                         "Functions: sin cos sqrt abs min max clamp lerp fit smoothstep noise rand floor ceil round…\n"
+                         "Leave empty to remove the expression.")
+        dlg.setTextValue(old)
+        dlg.setAttribute(Qt.WA_DeleteOnClose)
+        dlg.textValueSelected.connect(lambda t: self._anim_edit("set_expression", node, chan, expression=t))
+        self.expression_dialog = dlg
+        dlg.destroyed.connect(lambda *_: setattr(self, "expression_dialog", None))
+        dlg.open()
 
     def _anim_edit(self, command: str, node: str, chan: str, **args) -> None:
         param, comp = A.split_channel(chan)

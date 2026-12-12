@@ -153,3 +153,16 @@ def test_curve_editor_normalizes_several_channels(app):
 
 def test_nice_steps():
     assert [_nice(x) for x in (0.3, 3, 7, 40)] == [0.5, 5, 10, 50]
+
+
+def test_expression_dialog_never_blocks(app, window):
+    w, b = window, box(window)
+    w.edit_expression(b, "density", "500")
+    wait(app, lambda: not w.busy)
+    w.toggle_key(b, "density")  # an expression channel: opens the editor without stopping the event loop
+    dlg = w.expression_dialog
+    assert dlg is not None and dlg.isVisible() and dlg.textValue() == "500"
+    dlg.setTextValue("600 + F")
+    dlg.accept()
+    wait(app, lambda: not w.busy)
+    assert w.engine.get_animation(b)["channels"]["density"]["expression"] == "600 + F"
