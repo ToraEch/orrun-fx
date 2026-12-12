@@ -398,7 +398,7 @@ AREAS = [Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea, Qt.TopDockWidgetArea, Qt
 
 
 def docks(w) -> list[QDockWidget]:
-    return [w.outliner_dock, w.params_dock, w.log_dock, w.node_dock]
+    return [w.outliner_dock, w.params_dock, w.log_dock, w.node_dock, w.pattern_dock]
 
 
 def a_panels(r, w):
@@ -446,6 +446,44 @@ def a_panels(r, w):
         w.restoreState(w.saveState())
 
 
+def a_pattern(r, w):
+    """The 2D pattern window: any tool, clicks, drags, double-clicks and keys, then the garment goes again
+    (a cloth sim on the CPU is too slow for the timeline steps of the rest of the run)."""
+    from orrunfx.app.pattern_editor import TOOLS
+
+    if r.random() < 0.3:
+        w.set_workspace("Cloth")
+    ed = w.pattern
+    for _ in range(r.randint(1, 6)):
+        ed.set_tool(r.choice([t[0] for t in TOOLS]))
+        op = r.choice(["click", "drag", "double", "key", "wheel", "fabric", "mirror"])
+        a = rand_point(r, ed)
+        if op == "click":
+            QTest.mouseClick(ed, Qt.LeftButton, Qt.NoModifier, a)
+        elif op == "drag":
+            b = rand_point(r, ed)
+            QTest.mousePress(ed, Qt.LeftButton, Qt.NoModifier, a)
+            QTest.mouseMove(ed, b)
+            QTest.mouseRelease(ed, Qt.LeftButton, Qt.NoModifier, b)
+        elif op == "double":
+            QTest.mouseDClick(ed, Qt.LeftButton, Qt.NoModifier, a)
+        elif op == "key":
+            QTest.keyClick(ed, r.choice([Qt.Key_Delete, Qt.Key_Return, Qt.Key_Escape, Qt.Key_F, Qt.Key_Home,
+                                         Qt.Key_W, Qt.Key_R, Qt.Key_S]))
+        elif op == "wheel":
+            ed.auto_frame = False
+            ed.scale = max(20.0, ed.scale * r.choice([0.5, 2.0]))
+        elif op == "fabric" and w.pattern_fabric.isEnabled():
+            w.pattern_fabric.setCurrentIndex(r.randrange(w.pattern_fabric.count()))
+            w._set_pattern_fabric()
+        elif op == "mirror":
+            w._mirror_pattern_panel()
+        pump(QApplication.instance(), 0.01)
+    settle(QApplication.instance(), w)
+    for g in list(w.engine.scene.garments):
+        w.send("delete_object", name=g.name)
+
+
 def a_scene(r, w):
     op = r.choice(["preset", "preset", "new"])
     if op == "new":
@@ -458,6 +496,7 @@ ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
     (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
+    (a_pattern, 3),
     (a_spreadsheet, 4), (a_geometry_chain, 3),
 ]  # fmt: skip
 

@@ -68,7 +68,7 @@ def test_neighbour_wraps_and_skips_disabled():
     names = [w.name for w in WS.enabled()]
     assert WS.neighbour(names[-1], 1) == names[0]
     assert WS.neighbour(names[0], -1) == names[-1]
-    assert "Cloth" not in names  # disabled until cloth shows in the viewport
+    assert "Cloth" in names  # the pattern window and the 3D view
 
 
 def test_character_workspaces_wear_their_pipeline(window):
@@ -121,7 +121,7 @@ def test_shortcuts_switch_workspaces(window, app):
 
 def test_palette_lists_workspaces_and_show_modes(window):
     titles = {e.title: e for e in window.palette_entries()}
-    assert titles["Poly workspace"].enabled and not titles["Cloth workspace"].enabled
+    assert titles["Poly workspace"].enabled and titles["Cloth workspace"].enabled
     assert "Import character…" in titles
     titles["Splat workspace"].run()
     assert window.workspace == "Splat"

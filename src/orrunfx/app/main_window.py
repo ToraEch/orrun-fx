@@ -46,6 +46,8 @@ from PySide6.QtWidgets import (
 from .. import __version__
 from ..core import nodegraph as G
 from ..core import params as P
+from ..cloth.commands import PATTERN_COMMANDS
+from ..cloth.materials import library as fabric_library
 from ..core.commands import PRESETS, CommandError, Engine
 from . import workspaces as WS
 from .character_panel import CharacterPanel
@@ -53,6 +55,8 @@ from .create_panel import CreatePanel, NewCharacterDialog
 from .icons import icon
 from .node_editor import NodeView
 from .palette import CommandPalette, Entry
+from .pattern_editor import TOOLS as PATTERN_TOOLS
+from .pattern_editor import PatternEditor
 from .spreadsheet import Spreadsheet
 from .theme import TOKENS, stylesheet
 from .timeline import TimelineWidget
@@ -90,7 +94,7 @@ CREATE_READS = ("character_sliders", "character_presets", "character_tiers")
 CREATE_EDITS = ("new_character", "set_character_sliders", "apply_character_preset", "set_character_outputs",
                 "create_character_batch", "reroll_character", "promote_character", "publish_character")
 CREATE_COMMANDS = CREATE_READS + CREATE_EDITS
-LAYOUT_VERSION = 3  # bump when the set of docks changes, so layouts saved by older builds are not restored
+LAYOUT_VERSION = 4  # bump when the set of docks changes, so layouts saved by older builds are not restored
 VIEWS = (("persp", "view_perspective", "Perspective"), ("front", "axis_front", "Front"),
          ("side", "axis_side", "Side"), ("top", "axis_top", "Top"))  # fmt: skip
 DISPLAY = (("grid", "grid", "Grid"), ("tank", "shading_bbox", "Tank"), ("particles", "particles", "Particles"),
@@ -107,13 +111,15 @@ TOOLS = (("select", "select_set", "Select  (W): click an object"),
 FALLBACK_LABELS = {"position": "Position", "friction": "Friction", "hold": "Hold first pose"}
 FALLBACK_HELP = {"hold": "Seconds the body keeps its first pose before the shot plays (dressing sews in that time)",
                  "friction": "How much cloth grips the body (0 slides, 1 sticks)"}
-SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim"}
+SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim", "cloth": "mod_cloth", "anim": "mesh_cube"}
 # Object properties grouped into panels, as Blender groups Transform, Physics...
 PANELS = {
     "rigid_box": (("Transform", ("position", "half_extents")), ("Rigid Body", ("density", "velocity")),
                   ("Sound", ("sound_material",))),
     "fluid_block": (("Domain", ("lo", "hi")), ("Fluid", ("spacing", "density", "viscosity"))),
     "mesh_collider": (("Transform", ("position",)), ("Collision", ("friction", "hold"))),
+    "garment": (("Sewing", ("resolution", "sew_time")), ("Shrinkage", ("shrink_weft", "shrink_warp")),
+                ("Pressure", ("pressure",))),
 }
 
 
@@ -214,6 +220,7 @@ class MainWindow(QMainWindow):
         self.worker.moveToThread(self.thread)
         self.command.connect(self.worker.run_command)
         self.worker.frameReady.connect(self._on_frame)
+        self.worker.previewReady.connect(self._on_preview)
         self.worker.commandDone.connect(self._on_done)
         self.worker.failed.connect(self._on_failed)
         self.thread.start()
@@ -461,7 +468,9 @@ class MainWindow(QMainWindow):
         self.outliner.setColumnWidth(1, 28)
         self.outliner.itemSelectionChanged.connect(self._on_select)
         self.outliner.itemClicked.connect(self._on_outliner_click)
+        self._build_pattern_dock()  # first, so it gets its own column left of the outliner and properties
         self.outliner_dock = self._dock("Outliner", "outliner", self.outliner, Qt.RightDockWidgetArea)
+        self.addDockWidget(Qt.RightDockWidgetArea, self.outliner_dock, Qt.Horizontal)
         self.outliner_dock.setMinimumHeight(150)
 
         # properties: vertical tabs (Scene, Object) and collapsible panels
@@ -561,6 +570,117 @@ class MainWindow(QMainWindow):
         self.coupling_list = QListWidget()  # shown in Scene properties
         self.coupling_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.coupling_list.setTextElideMode(Qt.ElideRight)
+
+    def _build_pattern_dock(self) -> None:
+        """The 2D pattern window (Cloth workspace): a garment's flat panels, edited through pattern commands."""
+        self.pattern = PatternEditor()
+        self.pattern.command.connect(lambda name, args: self.send(name, **args))
+        self.pattern.message.connect(lambda m: self.notice(m, 6000))
+        self.pattern.panelSelected.connect(self._on_pattern_panel)
+        body = QWidget()
+        body.setObjectName("panel")
+        outer = QVBoxLayout(body)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(0)
+        # a slim bar over the window: which garment, the selected panel's fabric, mirror, frame
+        bar = QFrame()
+        bar.setObjectName("toolbar")
+        bl = QHBoxLayout(bar)
+        bl.setContentsMargins(6, 3, 6, 3)
+        bl.setSpacing(4)
+        self.pattern_garment = QComboBox()
+        self.pattern_garment.setToolTip("The garment shown in the pattern window")
+        self.pattern_garment.currentTextChanged.connect(lambda n: n and self.pattern.set_garment(n))
+        self.pattern_fabric = QComboBox()
+        self.pattern_fabric.setToolTip("Fabric of the selected panel")
+        self.pattern_fabric.addItems(sorted(fabric_library()["sheet"]))
+        self.pattern_fabric.setEnabled(False)
+        self.pattern_fabric.activated.connect(self._set_pattern_fabric)
+        for combo in (self.pattern_garment, self.pattern_fabric):
+            combo.setSizeAdjustPolicy(QComboBox.AdjustToMinimumContentsLengthWithIcon)
+            combo.setMinimumContentsLength(6)
+        bl.addWidget(self.pattern_garment, 1)
+        bl.addWidget(self.pattern_fabric, 1)
+        bl.addWidget(icon_button("mod_mirror", "Mirror the selected panel: a linked left/right copy",
+                                 self._mirror_pattern_panel))  # fmt: skip
+        bl.addWidget(icon_button("zoom_all", "Frame the pattern  (Home)",
+                                 lambda: (setattr(self.pattern, "auto_frame", True), self.pattern.frame_all())))
+        outer.addWidget(bar)
+        row = QWidget()
+        lay = QHBoxLayout(row)
+        lay.setContentsMargins(0, 0, 0, 0)
+        lay.setSpacing(0)
+        outer.addWidget(row, 1)
+        shelf = QFrame()
+        shelf.setObjectName("toolbar")
+        sl = QVBoxLayout(shelf)
+        sl.setContentsMargins(3, 4, 3, 4)
+        sl.setSpacing(2)
+        self.pattern_tools: dict[str, QToolButton] = {}
+        group = QButtonGroup(self)
+        group.setExclusive(True)
+        for i, (tid, icon_name, label, key, hint) in enumerate(PATTERN_TOOLS):
+            if i in (3, 6):  # draw tools, then sewing and details
+                rule = QFrame()
+                rule.setObjectName("tabGroup")
+                rule.setFixedHeight(1)
+                sl.addWidget(rule)
+            b = icon_button(icon_name, f"{label}  ({key})\n{hint}", checkable=True, object_name="tool")
+            b.clicked.connect(lambda _=False, t=tid: self.pattern.set_tool(t))
+            group.addButton(b)
+            sl.addWidget(b)
+            self.pattern_tools[tid] = b
+        self.pattern_tools["select"].setChecked(True)
+        self.pattern.toolChanged.connect(lambda t: self.pattern_tools[t].setChecked(True))
+        sl.addStretch(1)
+        lay.addWidget(shelf)
+        lay.addWidget(self.pattern, 1)
+        self.pattern_dock = self._dock("Pattern", "mod_cloth", body, Qt.RightDockWidgetArea)
+        self.pattern_dock.hide()  # the Cloth workspace shows it
+
+    def _on_pattern_panel(self, garment: str, panel: str) -> None:
+        self.viewport.cloth_highlight = (garment, panel) if panel else None
+        self.viewport.update()
+        g = next((x for x in self.engine.scene.garments if x.name == garment), None)
+        p = next((x for x in g.panels if x.name == panel), None) if g is not None else None
+        self.pattern_fabric.setEnabled(p is not None)
+        if p is not None:
+            self.pattern_fabric.blockSignals(True)
+            self.pattern_fabric.setCurrentText(p.material)
+            self.pattern_fabric.blockSignals(False)
+            if self.selected != garment:
+                self.select(garment)
+
+    def _set_pattern_fabric(self, _index: int = 0) -> None:
+        g, panel = self.pattern.garment, self.pattern.selected_panel
+        if g and panel:
+            self.send("set_panel", garment=g, panel=panel, material=self.pattern_fabric.currentText())
+
+    def _mirror_pattern_panel(self) -> None:
+        g, panel = self.pattern.garment, self.pattern.selected_panel
+        if not (g and panel):
+            self.notice("Select a panel to mirror")
+            return
+        names = {p.name for x in self.engine.scene.garments if x.name == g for p in x.panels}
+        base = panel[:-2] if panel.endswith(("_l", "_r")) else panel
+        new = base + ("_l" if not panel.endswith("_l") else "_r")
+        i = 2
+        while new in names:
+            new, i = f"{base}_mirror{i}", i + 1
+        self.send("duplicate_panel", garment=g, panel=panel, name=new, mirror="u")
+
+    def _refresh_pattern(self) -> None:
+        scene = self.engine.scene
+        names = [g.name for g in scene.garments]
+        self.pattern.set_scene(scene)
+        self.pattern_garment.blockSignals(True)
+        if [self.pattern_garment.itemText(i) for i in range(self.pattern_garment.count())] != names:
+            self.pattern_garment.clear()
+            self.pattern_garment.addItems(names)
+        if self.pattern.garment:
+            self.pattern_garment.setCurrentText(self.pattern.garment)
+        self.pattern_garment.blockSignals(False)
+        self._on_pattern_panel(self.pattern.garment or "", self.pattern.selected_panel or "")
 
     def _build_viewport_area(self) -> QWidget:
         area = Area("view3d", "Viewport")
@@ -1125,7 +1245,7 @@ class MainWindow(QMainWindow):
 
     def docks(self) -> tuple:
         return (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock, self.character_dock,
-                self.create_dock, self.spreadsheet_dock)
+                self.create_dock, self.pattern_dock, self.spreadsheet_dock)
 
     def area_under_cursor(self):
         """The dock the mouse is over, or None (the viewport, timeline or outside the window)."""
@@ -1197,6 +1317,9 @@ class MainWindow(QMainWindow):
             if "Character" in WORKSPACE_DOCKS[name]:  # outliner, character and properties share the column
                 self.resizeDocks([self.outliner_dock, self.character_dock, self.params_dock], [230, 330, 300],
                                  Qt.Vertical)
+            if "Pattern" in WORKSPACE_DOCKS[name]:  # 3D and 2D side by side, as a pattern maker works
+                self.resizeDocks([self.pattern_dock, self.outliner_dock], [int(self.width() * 0.42), 300], Qt.Horizontal)
+                self.resizeDocks([self.outliner_dock, self.params_dock], [260, 600], Qt.Vertical)
             if "Create" in WORKSPACE_DOCKS[name]:
                 self.resizeDocks([self.create_dock], [380], Qt.Horizontal)
         for dock in self.pinned_docks():  # pinned areas stay open in every workspace
@@ -1654,12 +1777,12 @@ class MainWindow(QMainWindow):
         self.pending = max(0, self.pending - 1)
         if name in ("new_scene", "load_scene", "create_object", "delete_object", "set_param", "set_tank",
                     "set_coupling", "set_settings", "undo", "redo", "translate_object", "remove_coupling",
-                    "create_node", "delete_node", "connect", "disconnect", "set_node_param"):
+                    "create_node", "delete_node", "connect", "disconnect", "set_node_param") or name in PATTERN_COMMANDS:
             self._refresh_scene()
         if name in ("new_scene", "load_scene", "add_marker", "remove_marker", "undo", "redo", "set_param",
                     "set_settings", "create_object", "delete_object", "set_coupling", "set_tank", "translate_object",
                     "remove_coupling", "set_node_layout", "create_node", "delete_node", "connect", "disconnect",
-                    "set_node_param"):
+                    "set_node_param") or name in PATTERN_COMMANDS:
             self._refresh_markers()
             self._update_undo_buttons()
         if name in ("undo", "redo"):
@@ -1667,6 +1790,10 @@ class MainWindow(QMainWindow):
             if result.get("resimulate", True):
                 self._scene_changed(self.slider.value())
             self.notice(f"{'Undid' if name == 'undo' else 'Redid'} {label}")
+        if name in PATTERN_COMMANDS and isinstance(result, dict) and result.get("warnings"):
+            self.notice("  ·  ".join(result["warnings"]), 8000)
+        if name in PATTERN_COMMANDS and name != "describe_pattern":
+            self._clear_cache()  # the old frames show the old pattern; the 3D view shows the new start until simulated
         if name == "save_scene":
             self.notice(f"Saved {result['saved']}")
         if name == "import_character":
@@ -1727,6 +1854,15 @@ class MainWindow(QMainWindow):
             self.cook_bar.setValue(snap.frame)
             self.cook_label.setText(f"Cooking {snap.frame} / {self.cooking['target']}")
         self._show(snap)
+
+    def _on_preview(self, snap: Snapshot) -> None:
+        """The scene was edited and is not simulated: draw where everything starts (a garment fresh from the
+        pattern window), unless cooked frames are on show."""
+        if not self.frames:
+            first = not (self.viewport.snapshot is not None and getattr(self.viewport.snapshot, "cloth", None))
+            self.viewport.set_snapshot(snap)
+            if first and snap.cloth:
+                self.viewport.frame_all()
 
     def _scrub(self, frame: int) -> None:
         # scrub through cached frames instantly; nothing is re-simulated
@@ -1792,6 +1928,12 @@ class MainWindow(QMainWindow):
             group("Rigid Bodies", [b.name for b in scene.rigid_boxes], "rigid")
         if scene.fluids:
             group("Fluids", [f.name for f in scene.fluids], "fluid")
+        cloth = [o.name for o in (*scene.garments, *scene.straps, *scene.hardware, *scene.snaps)]
+        if cloth:
+            group("Cloth", cloth, "cloth")
+        moving = [o.name for o in (*scene.animated_boxes, *(m for m in scene.mesh_colliders if not m.source))]
+        if moving:
+            group("Animated Colliders", moving, "anim")
         chars = self.characters()
         if chars:  # each character lists its two outputs, so one body visibly feeds both pipelines
             g = QTreeWidgetItem(["Characters", ""])
@@ -1852,6 +1994,7 @@ class MainWindow(QMainWindow):
         self.character_panel.set_characters(chars)
         self._fill_create(self.create_name)
         self._show_pipeline()
+        self._refresh_pattern()
         self._fill_props()
 
     def _set_eye(self, item: QTreeWidgetItem, visible: bool) -> None:

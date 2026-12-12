@@ -290,6 +290,31 @@ when a timed snap engages are refused. Not on VBD. Tests: `tests/cloth/test_snap
 and part again, a swinging strap is caught as it passes, a sheet's corner is caught up, a charm hangs from a
 strap until it is let go).
 
+## The 2D pattern window
+
+The **Cloth** workspace (Ctrl+7) puts a garment's flat pattern beside the 3D view, the way a pattern maker works.
+The window draws the garment straight from the scene and sends pattern commands (`cloth/commands.py`, MCP group
+`pattern`), so anything you do there an agent can do too, and every edit is one undo step. Each edit is checked by
+meshing the garment before it is accepted. Before simulating, the 3D view shows where every panel starts, panel by
+panel in its fabric's colour, so edits show at once; the panel picked in 2D lights up in 3D.
+
+| Tool (key) | What it does |
+| --- | --- |
+| Select (Q) | Drag a panel to move it in the window (`Panel.layout`, the cloth is unchanged); click an edge to see its length; click a seam's edge, then Delete removes it and F flips it |
+| Edit Points (W) | Drag corners (Shift adds to the selection) and curve handles; double-click an edge to add a point; Delete removes the point |
+| Curve (C) | Drag an edge sideways to bow it; drag it back to straighten |
+| Rectangle (R), Ellipse (E), Polygon (P) | Draw a new panel (polygon: click the corners, double-click or Enter closes). In a scene with no garment the first panel starts one |
+| Seam (S) | Click an edge, then the edge to sew it to; the direction is chosen so the seam does not twist |
+| Dart (D), Hole (H), Notch (N), Internal Line (L) | Add those where you click (a line: drag across the panel) |
+
+The bar over the window picks the garment, sets the selected panel's fabric and mirrors a panel into a linked
+left/right copy (`Panel.mirror`). Seams show in matching colours on both of their edges, with a dot where each edge
+starts; a seam that would cross itself is drawn red. Panels with no `layout` sit in a row (`cloth.edit.layouts`).
+
+Edge numbers matter: inserting or deleting a corner renumbers the edges after it, and seams, darts, curves, notches,
+pins ("panel:edge"), tacks and snaps all follow. A point reference "panel:edge:k" keeps its k (the k-th meshed point
+along the edge), so after a split it may move along the cloth; the command warns when that happens.
+
 ## Instant preview: Orrun Drape
 
 Our own small drape network, trained on our ZOZO sims, previews a garment in well under a second;

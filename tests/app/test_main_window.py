@@ -135,15 +135,19 @@ def test_screenshot(window, tmp_path):
 
 
 def test_workspaces_switch_panels(app, window):
-    assert not window.workspace_buttons["Cloth"].isEnabled()
+    assert window.workspace_buttons["Cloth"].isEnabled()
     window.set_workspace("Review")
     assert not window.params_dock.isVisible() and not window.outliner_dock.isVisible()
     window.set_workspace("FX")
     assert window.params_dock.isVisible() and not window.log_dock.isVisible()
     window.set_workspace("Layout")  # back to its saved layout
     assert window.log_dock.isVisible() and window.outliner_dock.isVisible()
-    window.set_workspace("Cloth")  # not available yet: ignored
-    assert window.workspace == "Layout"
+    window.set_workspace("Cloth")  # the pattern window beside the 3D view
+    assert window.pattern_dock.isVisible() and not window.node_dock.isVisible()
+    window.set_workspace("Bogus")  # not a workspace: ignored
+    assert window.workspace == "Cloth"
+    window.set_workspace("Layout")
+    assert not window.pattern_dock.isVisible()
 
 
 def test_view_rails(window):
