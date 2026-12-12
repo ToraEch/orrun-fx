@@ -10,9 +10,9 @@ stems: they start at 0 and sum to the mix.
 from __future__ import annotations
 
 import math
-import os
 from pathlib import Path
 
+from ..foley.timeline import media_url
 from .project import BUS_NAMES, BUSES
 
 
@@ -31,7 +31,7 @@ def write_assembly_otio(path: Path, res, a, stem_files: dict[str, str]) -> Path:
         tr = otio.schema.Track(name=f"{BUS_NAMES[b]} stem", kind=otio.schema.TrackKind.Audio)
         f = stem_files[BUS_NAMES[b]]
         tr.append(otio.schema.Clip(name=Path(f).name, media_reference=otio.schema.ExternalReference(
-            target_url=f, available_range=rng(0, frames)), source_range=rng(0, frames)))
+            target_url=media_url(path.parent / f), available_range=rng(0, frames)), source_range=rng(0, frames)))
         tl.tracks.append(tr)
     for b in BUSES:
         lanes: list[list] = []
@@ -47,10 +47,7 @@ def write_assembly_otio(path: Path, res, a, stem_files: dict[str, str]) -> Path:
                 lanes.append(lane)
             if f0 > lane[1]:
                 lane[0].append(otio.schema.Gap(source_range=rng(0, f0 - lane[1])))
-            try:
-                url = Path(os.path.relpath(e.file, path.parent)).as_posix()
-            except ValueError:  # another drive on Windows
-                url = Path(e.file).as_posix()
+            url = media_url(e.file)
             c = otio.schema.Clip(name=e.name, media_reference=otio.schema.ExternalReference(
                 target_url=url, available_range=rng(0, dur)), source_range=rng(0, dur))
             c.metadata["orrunfx"] = {"id": e.id, "start": e.start, "gain_db": e.gain_db, "mute": e.mute,

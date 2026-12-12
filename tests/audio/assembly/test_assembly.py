@@ -8,6 +8,7 @@ import pytest
 from scipy.io import wavfile
 
 from orrunfx.audio.assembly import changes, mix
+from orrunfx.audio.foley.timeline import url_to_path
 from orrunfx.audio.assembly.project import Assembly, AssemblyError, Element, gather
 from orrunfx.audio.voice.loudness import integrated
 from orrunfx.core.commands import CommandError, Engine
@@ -282,7 +283,8 @@ def test_write_outputs_and_resolve_timeline(scene, tmp_path):
     assert len(tl.tracks.markers) == 5
     for t in tl.tracks:
         for c in t.find_clips():
-            assert (tmp_path / "mix" / c.media_reference.target_url).resolve().is_file()
+            assert c.media_reference.target_url.startswith("file:")
+            assert url_to_path(c.media_reference.target_url, tmp_path).is_file()
     crash = [c for t in tl.tracks for c in t.find_clips() if c.name == "metal crash"][0]
     assert crash.metadata["orrunfx"]["frame_offset_seconds"] == pytest.approx(8.25 - 198 / 24)
     rep = json.loads((tmp_path / "mix" / "report.json").read_text())
@@ -467,3 +469,25 @@ def test_sound_engine_report_input(tmp_path):
     (d / "report.json").write_text("{}")
     with pytest.raises(AssemblyError, match="files"):
         gather(load(tmp_path / "a.json"))
+
+
+@pytest.mark.parametrize("url, want", [
+    ("file:///tmp/a%20b.wav", "/tmp/a b.wav"),
+    ("clips/x.wav", "BASE/clips/x.wav"),
+    ("/abs/y.wav", "/abs/y.wav"),
+])
+def test_url_to_path(url, want):
+    import sys
+
+    if sys.platform == "win32" and url.startswith(("file:///tmp", "/abs")):
+        pytest.skip("POSIX paths")
+    assert url_to_path(url, "BASE").as_posix() == want
+
+
+def test_media_urls_round_trip_with_spaces_and_unicode(tmp_path):
+    from orrunfx.audio.foley.timeline import media_url
+
+    f = tmp_path / "scène 12" / "line #1.wav"
+    f.parent.mkdir()
+    f.write_bytes(b"")
+    assert url_to_path(media_url(f), "/elsewhere") == f.resolve()

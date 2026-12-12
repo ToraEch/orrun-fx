@@ -230,7 +230,7 @@ def test_outputs_and_resolve_timeline(tmp_path):
                 continue
             # snapped to a frame, and the sound inside the file starts exactly at the hit
             assert c["position"] * 25 == pytest.approx(round(c["position"] * 25))
-            clip, rate = read_wav(tmp_path / c["url"])
+            clip, rate = read_wav(c["path"])
             lead = render.onset(clip, rate)
             assert c["position"] * SR + lead == pytest.approx(c["meta"]["start_sample"], abs=2)
             checked += 1

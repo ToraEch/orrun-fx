@@ -212,8 +212,9 @@ def _from_otio(path: Path, inp: dict, prefix: str) -> list[Element]:
             url = getattr(ref, "target_url", None)
             if not url:
                 continue
-            f = Path(url.removeprefix("file://"))
-            f = f if f.is_absolute() else path.parent / f
+            from ..foley.timeline import url_to_path
+
+            f = url_to_path(url, path.parent)
             rng = tr.range_of_child(c)
             meta = c.metadata.get("orrunfx", {}) if hasattr(c.metadata, "get") else {}
             skip = c.source_range.start_time.to_seconds() if c.source_range else 0.0
