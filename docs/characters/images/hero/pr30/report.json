@@ -1,0 +1,173 @@
+{
+ "gpu_before": {
+  "time": "04:24:55",
+  "gpu": "NVIDIA GeForce RTX 4090, 0 %, 1 MiB, 24564 MiB, 33, 210 MHz, 3105 MHz, 19.66 W",
+  "compute_apps": []
+ },
+ "build_s": 5.4,
+ "splats": 600000,
+ "sheet_particles": 52653,
+ "field_rows_hint": "~11k",
+ "generate": {
+  "model": "stable-diffusion-v1-5/stable-diffusion-v1-5",
+  "controlnet": "lllyasviel/control_v11f1p_sd15_depth",
+  "views": [
+   {
+    "name": "view_00",
+    "view": "front view",
+    "s": 2.33,
+    "flagged": false
+   },
+   {
+    "name": "view_01",
+    "view": "three-quarter front view",
+    "s": 1.54,
+    "flagged": false
+   },
+   {
+    "name": "view_02",
+    "view": "three-quarter back view",
+    "s": 1.51,
+    "flagged": false
+   },
+   {
+    "name": "view_03",
+    "view": "back view",
+    "s": 1.56,
+    "flagged": false
+   },
+   {
+    "name": "view_04",
+    "view": "three-quarter back view",
+    "s": 1.51,
+    "flagged": false
+   },
+   {
+    "name": "view_05",
+    "view": "three-quarter front view",
+    "s": 1.56,
+    "flagged": false
+   }
+  ],
+  "nsfw_flagged": 0
+ },
+ "generate_s": 29.7,
+ "fit_s": 130.9,
+ "fit": {},
+ "poses": {
+  "rest": {},
+  "action": {
+   "l_lowarm": [
+    175.9878,
+    -59.973,
+    -177.6843
+   ],
+   "l_upleg": [
+    -89.5102,
+    84.7743,
+    -81.09
+   ],
+   "l_lowleg": [
+    175.5803,
+    -69.9696,
+    -176.9063
+   ],
+   "c_neck": [
+    0.0,
+    35.0,
+    0.0
+   ],
+   "c_head": [
+    0.0,
+    20.0,
+    0.0
+   ]
+  },
+  "neck_extension": {
+   "c_neck": [
+    0.0,
+    35.0,
+    0.0
+   ],
+   "c_head": [
+    0.0,
+    20.0,
+    0.0
+   ]
+  }
+ },
+ "gpu_mid": {
+  "time": "04:27:59",
+  "gpu": "NVIDIA GeForce RTX 4090, 44 %, 1964 MiB, 24564 MiB, 44, 2700 MHz, 3105 MHz, 166.20 W",
+  "compute_apps": [
+   "325, /opt/venv/bin/python, 1954 MiB"
+  ]
+ },
+ "pose_s": {
+  "rest": 0.0,
+  "action": 7.6,
+  "neck_extension": 2.26
+ },
+ "renders": [
+  {
+   "shot": "rest_body_studio",
+   "splat_render_ms": 2722.36,
+   "poly_cpu_s": 4.3
+  },
+  {
+   "shot": "rest_face_studio",
+   "splat_render_ms": 2736.43,
+   "poly_cpu_s": 4.0
+  },
+  {
+   "shot": "action_body_studio",
+   "splat_render_ms": 2760.21,
+   "poly_cpu_s": 4.2
+  },
+  {
+   "shot": "action_body_sunset",
+   "splat_render_ms": 2759.36,
+   "poly_cpu_s": 4.1
+  },
+  {
+   "shot": "action_body_overcast",
+   "splat_render_ms": 2764.83,
+   "poly_cpu_s": 4.1
+  },
+  {
+   "shot": "neck_extension_neck_back_studio",
+   "splat_render_ms": 2776.87,
+   "poly_cpu_s": 6.4
+  },
+  {
+   "shot": "rest_neck_back_studio",
+   "splat_render_ms": 2719.51,
+   "poly_cpu_s": 5.9
+  }
+ ],
+ "implant": {
+  "neck_extension": {
+   "splat_skin_points_near": 157,
+   "splat_deepest_into_metal_mm": 0.35,
+   "splat_fraction_clipping": 0.0,
+   "polygon_vertices_near": 18,
+   "polygon_deepest_into_metal_mm": 3.38,
+   "polygon_fraction_clipping": 0.1111
+  },
+  "rest": {
+   "splat_skin_points_near": 134,
+   "splat_deepest_into_metal_mm": -0.0,
+   "splat_fraction_clipping": 0.0,
+   "polygon_vertices_near": 31,
+   "polygon_deepest_into_metal_mm": -0.0,
+   "polygon_fraction_clipping": 0.0
+  }
+ },
+ "gpu_after": {
+  "time": "04:30:20",
+  "gpu": "NVIDIA GeForce RTX 4090, 0 %, 1964 MiB, 24564 MiB, 32, 2520 MHz, 3105 MHz, 57.73 W",
+  "compute_apps": [
+   "325, /opt/venv/bin/python, 1954 MiB"
+  ]
+ }
+}

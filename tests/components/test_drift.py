@@ -20,6 +20,8 @@ from orrunfx.components import manifest
 
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "orrunfx"
+# workspace packages count too: once the app imports them, what they download is Orrun FX's download
+PACKAGES = [ROOT / "packages" / "splatchar" / "src" / "splatchar"]
 NETWORK = re.compile(r"\burlopen\(|\burlretrieve\(|\brequests\.(get|post|Session)\b|\bhttpx\.|"
                      r"\bhf_hub_download\(|\bsnapshot_download\(|\bfrom_pretrained\(|\bhttp\.client\b|\bwget\b|\bcurl\b|"
                      r"git\+https://|\bgit clone\b")
@@ -34,11 +36,12 @@ def exists(mod: str) -> bool:
 
 def downloading_modules() -> dict[str, list[str]]:
     hits = {}
-    for p in sorted(SRC.rglob("*.py")):
+    for p in sorted(p for d in (SRC, *PACKAGES) for p in d.rglob("*.py")):
         lines = [f"{i}: {ln.strip()}" for i, ln in enumerate(p.read_text(encoding="utf-8").splitlines(), 1)
                  if NETWORK.search(ln) and not ln.lstrip().startswith("#")]
         if lines:
-            mod = ".".join(p.relative_to(SRC.parent).with_suffix("").parts)
+            base = next(d for d in (SRC, *PACKAGES) if p.is_relative_to(d)).parent
+            mod = ".".join(p.relative_to(base).with_suffix("").parts)
             hits[mod.removesuffix(".__init__")] = lines
     return hits
 

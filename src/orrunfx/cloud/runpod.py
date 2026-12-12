@@ -17,14 +17,17 @@ Usage::
     python -m orrunfx.cloud.runpod wait-runner --repo OWNER/NAME --label L
     python -m orrunfx.cloud.runpod terminate POD_ID
     python -m orrunfx.cloud.runpod pick --repo OWNER/NAME [--local-label local-gpu] [--kind short|long]
-    python -m orrunfx.cloud.runpod pick-gpu [--est-minutes N] [--approved]
+    python -m orrunfx.cloud.runpod pick-gpu [--tier light|heavy] [--est-minutes N] [--approved]
+    python -m orrunfx.cloud.runpod pick-image [--image ghcr.io/toraech/splatchar-gpu-runner:latest]
 
 Routing (Tora's rules, docs/CLOUD_GPU.md): only big renders, expected to run
 longer than 30 minutes, wait for the free local 4090 when it is busy. Every
 other job (checks, nightly, soak, big sims, short renders) uses it only when it
 is idle with nothing queued; otherwise each starts its own 4090 pod at once,
 with no cap on how many run together.
-Faster cards only for jobs that would take over an hour on a 4090.
+Faster cards only for jobs that would take over an hour on a 4090. Jobs can also name a
+``tier``: "light" (the rules above) or "heavy" (an L40S, for big splat fits and long
+character sweeps from packages/splatchar).
 
 Environment: ``RUNPOD_API_KEY`` (scope pods:write), and for ``wait-runner``
 ``GH_RUNNER_PAT`` (fine-grained token, repository Administration: read/write).
@@ -47,6 +50,8 @@ API_URL = "https://api.runpod.io/v2"
 GITHUB_API = "https://api.github.com"
 DEFAULT_GPU = "NVIDIA GeForce RTX 4090"
 FAST_GPU = "NVIDIA GeForce RTX 5090"  # render-safe and cheapest of the faster cards; H100/B200 only by hand, never for renders
+HEAVY_GPU = "NVIDIA L40S"  # tier "heavy": 48 GB for big splat fits; H100 or bigger only by hand (gpu input)
+TIERS = ("light", "heavy")
 FAST_GPU_SPEEDUP = 1.6  # rough RTX 5090 vs 4090 speed on our kernels, used only for the routing estimate
 FAST_GPU_AFTER_MINUTES = 60.0  # a faster card only for jobs longer than this on a 4090
 ASK_ABOVE_MINUTES = 30.0  # ask Tora before a faster-card job longer than this
@@ -349,6 +354,15 @@ def pick_gpu(est_4090_minutes: float = 0.0, approved: bool = False) -> GpuChoice
     return GpuChoice(FAST_GPU, fast, False)
 
 
+def pick_gpu_for_tier(tier: str = "light", est_4090_minutes: float = 0.0, approved: bool = False) -> GpuChoice:
+    """Light jobs follow ``pick_gpu`` (a 4090 unless very long); heavy jobs get HEAVY_GPU."""
+    if tier not in TIERS:
+        raise ValueError(f"tier must be one of {TIERS}, not {tier!r}")
+    if tier == "heavy":
+        return GpuChoice(HEAVY_GPU, est_4090_minutes, False)
+    return pick_gpu(est_4090_minutes, approved)
+
+
 def wait_for(predicate: Callable[[], bool], timeout_s: float, interval_s: float = 10.0,
              sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> bool:
     deadline = clock() + timeout_s
@@ -358,6 +372,43 @@ def wait_for(predicate: Callable[[], bool], timeout_s: float, interval_s: float 
         if clock() >= deadline:
             return False
         sleep(interval_s)
+
+
+def launch_runner(
+    client: RunPodClient,
+    make_spec: Callable[[str], dict[str, Any]],
+    online: Callable[[], bool],
+    wait_online_s: float,
+    retries: int,
+    clouds: tuple[str, ...] = ("SECURE", "COMMUNITY"),
+    wait: Callable[[Callable[[], bool], float], bool] | None = None,
+    log: Callable[[str], None] = lambda m: print(m, file=sys.stderr),
+) -> str:
+    """Start a runner pod; if its runner is not online within ``wait_online_s``, terminate it and
+    try again (alternating secure and community cloud), up to ``retries`` more times. A normal
+    start takes about 2.3 minutes with the prebuilt image, so a pod still offline after 5 is
+    usually stuck pulling or queued on a busy host (seen 12 December 2026: one took 14 minutes).
+    Returns the id of the pod whose runner came online (or of the last one tried).
+    Came with packages/splatchar; ``wait_online_s=0`` keeps the old one-pod behaviour."""
+    wait = wait or (lambda pred, t: wait_for(pred, t))
+    pod_id = ""
+    for attempt in range(retries + 1):
+        cloud = clouds[attempt % len(clouds)]
+        try:
+            pod_id = client.create_pod(make_spec(cloud))["id"]
+        except RunPodError as exc:  # e.g. HTTP 400 "This machine does not have the resources"
+            log(f"::warning::could not create a pod on {cloud}: {str(exc)[:200]}")
+            if attempt == retries:
+                raise
+            continue
+        if wait_online_s <= 0:
+            return pod_id
+        if wait(online, wait_online_s):
+            log(f"pod {pod_id} ({cloud}) online on attempt {attempt + 1}")
+            return pod_id
+        log(f"::warning::pod {pod_id} ({cloud}) not online after {wait_online_s:.0f} s; terminating it")
+        client.terminate_pod(pod_id)
+    raise RunPodError(f"no runner came online after {retries + 1} pods")
 
 
 def _env(name: str) -> str:
@@ -379,6 +430,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--image", default=DEFAULT_IMAGE)
     s.add_argument("--minutes", type=int, default=60)
     s.add_argument("--cloud", default="SECURE", choices=["SECURE", "COMMUNITY"])
+    s.add_argument("--wait-online", type=float, default=0.0,
+                   help="seconds to wait for the runner (needs GH_RUNNER_PAT); a pod not online by then is replaced")
+    s.add_argument("--retries", type=int, default=2, help="replacement pods to try after a stuck one")
     w = sub.add_parser("wait-runner", help="wait until the runner shows online on GitHub")
     w.add_argument("--repo", required=True)
     w.add_argument("--label", required=True)
@@ -393,6 +447,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="a render's expected minutes; over 30 makes it a long job, else short")
     g = sub.add_parser("pick-gpu", help="print the pod GPU type for a job of the given 4090 length")
     g.add_argument("--est-minutes", type=float, default=0.0, help="estimated run time on a 4090")
+    g.add_argument("--tier", default="light", choices=TIERS, help="light: RTX 4090 rules; heavy: an L40S")
     g.add_argument("--approved", action="store_true", help="Tora approved a long faster-card run")
     m = sub.add_parser("pick-image", help="print the pod image to use (prebuilt if pullable)")
     m.add_argument("--image", default=PREBUILT_IMAGE)
@@ -444,7 +499,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.cmd == "pick-gpu":
-        choice = pick_gpu(a.est_minutes, a.approved)
+        choice = pick_gpu_for_tier(a.tier, a.est_minutes, a.approved)
         if choice.needs_approval:
             print(f"::warning::about {a.est_minutes / FAST_GPU_SPEEDUP:.0f} min on a faster card needs Tora's "
                   "go-ahead (rerun with approved): staying on a 4090", file=sys.stderr)
@@ -459,13 +514,25 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "start-runner":
         if not a.token:
             raise SystemExit("runner registration token missing")
-        pod, gpu, cloud = create_with_fallback(
-            client, lambda g, c: runner_pod_spec(repo=a.repo, label=a.label, token=a.token, gpu=g,
-                                                 image=a.image, minutes=a.minutes, cloud=c),
-            a.gpu, a.cloud)
-        if (gpu, cloud) != (a.gpu, a.cloud):
-            print(f"::notice::Pod started on {gpu} ({cloud.lower()} cloud): no {a.gpu} was free", file=sys.stderr)
-        print(pod["id"])
+        def spec_for(g: str, c: str) -> dict[str, Any]:
+            return runner_pod_spec(repo=a.repo, label=a.label, token=a.token, gpu=g,
+                                   image=a.image, minutes=a.minutes, cloud=c)
+
+        def create(cloud: str) -> dict[str, Any]:
+            # capacity fallback (4090 secure, 4090 community, then L40S) for every pod we start
+            pod, gpu, c = create_with_fallback(client, spec_for, a.gpu, cloud)
+            if (gpu, c) != (a.gpu, cloud):
+                print(f"::notice::Pod started on {gpu} ({c.lower()} cloud): no {a.gpu} was free", file=sys.stderr)
+            return pod
+
+        class _Pods:  # launch_runner's client: creates with the fallback, terminates as usual
+            create_pod = staticmethod(lambda spec: create(spec["cloud"]))
+            terminate_pod = staticmethod(client.terminate_pod)
+
+        pat = os.environ.get("GH_RUNNER_PAT", "") if a.wait_online > 0 else ""
+        other = "COMMUNITY" if a.cloud == "SECURE" else "SECURE"
+        print(launch_runner(_Pods(), lambda cloud: {"cloud": cloud}, lambda: github_runner_online(a.repo, a.label, pat),
+                            a.wait_online if pat else 0.0, a.retries, clouds=(a.cloud, other)))
         return 0
     if a.cmd == "terminate":
         gone = client.terminate_pod(a.pod_id)

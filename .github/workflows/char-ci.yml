@@ -1,0 +1,88 @@
+name: char-ci
+
+on:
+  push:
+    # only character files (docs live in docs/characters, so docs-only changes skip this)
+    paths: ["packages/splatchar/**", "!packages/splatchar/**/*.md", ".github/workflows/char-ci.yml"]
+    branches: [main]
+  pull_request:
+    # only character files (docs live in docs/characters, so docs-only changes skip this)
+    paths: ["packages/splatchar/**", "!packages/splatchar/**/*.md", ".github/workflows/char-ci.yml"]
+
+# A newer push to the same PR (or to main) cancels the older run, so
+# superseded runs don't hold the account's shared job slots.
+concurrency:
+  group: char-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        working-directory: packages/splatchar
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+          cache: pip
+          cache-dependency-path: packages/splatchar/pyproject.toml
+      - name: Install
+        run: |
+          pip install -e ".[dev]"
+          # CPU torch runs the film renderer's shading tests (G-buffers from the numpy rasterizer)
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - name: Lint
+        run: |
+          ruff check .
+          ruff format --check .
+      - name: Test
+        run: pytest -q
+      - name: Stub character round trip
+        run: |
+          splatchar create-stub-character --out-dir out
+          splatchar validate --path out/StubArm/stub_arm_v001/stub_arm.usda
+      - name: Anatomy character round trip
+        run: |
+          splatchar create-anatomy-character --out-dir out
+          splatchar validate --path out/AnatomyArm/anatomy_arm_v001/anatomy_arm.usda
+          splatchar moment-arms --path out/AnatomyArm/anatomy_arm_v001/anatomy_arm.usda --joint lowerarm01.L --dof flexion
+
+  blender-addon:
+    defaults:
+      run:
+        working-directory: packages/splatchar
+    # Splat Painter add-on, headless in Blender 5.3 (the bpy wheel, about 380 MB, cached)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+          cache-dependency-path: packages/splatchar/pyproject.toml
+      - name: Install Blender as a Python module, and splatchar for the add-on's sidecar
+        run: pip install "bpy==5.3.1" numpy -e ".[dev]"
+      - name: Build the add-on
+        run: python scripts/build_blender_addon.py --out-dir dist
+      - name: Install the extension zip and run the add-on test
+        run: |
+          python -I - dist/splat_painter-*.zip <<'PY'
+          import sys, bpy
+          bpy.ops.wm.read_factory_settings(use_empty=True)
+          r = bpy.ops.extensions.package_install_files(filepath=sys.argv[1], repo="user_default", enable_on_install=True)
+          assert r == {"FINISHED"} and bpy.ops.splatpaint.add_demo_prop.poll(), "extension did not install"
+          print("extension installs and registers")
+          PY
+          python -I tests/blender/run_addon_test.py dist --splatchar "$(which splatchar)"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: splat_painter-addon
+          path: packages/splatchar/dist/splat_painter-*.zip
