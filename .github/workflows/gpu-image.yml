@@ -6,6 +6,7 @@ name: gpu-image
 
 on:
   push:
+    branches: [main]  # a branch push must never overwrite :latest
     paths: ["pyproject.toml", "docker/gpu-runner/**", ".github/workflows/gpu-image.yml"]
   schedule:
     - cron: "17 6 * * 1"  # weekly, keeps the GitHub runner inside it current

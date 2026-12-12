@@ -43,15 +43,17 @@ permissions:
 
 concurrency:
   # PR runs replace older runs of the same PR; every other run gets its own group, so none waits behind another
-  group: gpu-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: gpu-tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
 
 env:
   RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
 
 jobs:
   start:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'gpu')
+    # Fork PRs never reach the PC's runners (the repo is public); only same-repo PRs with the gpu label.
+    # Adding some other label doesn't start a second run.
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'gpu') && github.event.pull_request.head.repo.full_name == github.repository && (github.event.action != 'labeled' || github.event.label.name == 'gpu'))
     runs-on: ubuntu-latest
     outputs:
       target: ${{ steps.pick.outputs.target }}
