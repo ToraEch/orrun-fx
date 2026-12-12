@@ -106,6 +106,7 @@ class AgentPanel(QWidget):
         self.calls.setObjectName("agentCalls")
         self.calls.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
         self.calls.setTextElideMode(Qt.ElideRight)
+        self.calls.setMinimumHeight(150)  # several calls stay readable even in a short dock
         lay.addWidget(self.calls, 1)
         self.undo_btn = QPushButton("Undo last agent change")
         self.undo_btn.setEnabled(False)
