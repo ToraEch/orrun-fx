@@ -54,6 +54,16 @@ BEND_SCALE = 1.2e5  # ZOZO "bend" per (N m of rigidity / kg m^-2 of areal densit
 # piece moves as if through syrup (at 1e6 a dropped buckle fell at 1 cm/s instead of in free fall).
 HARDWARE_STIFFNESS = 3.0e4
 COLLIDER_FRICTION = 0.5
+# Snaps are two-point rods tied to the points they join (ZOZO cannot add a constraint to a running
+# simulation, so the rod is there from the start, slack, and its stiffness and rest length are keyed).
+SNAP_GAP = 0.001  # m: how far apart a shut snap holds its two points
+SNAP_SPEED = 0.5  # m/s: how fast a shutting snap draws them together
+SNAP_DENSITY = 1.0e-4  # kg/m2: the snap's own mass is next to nothing
+SNAP_OFF = 1.0e-6  # young-mod of an open snap: no force to speak of
+SNAP_ARM = 0.004  # m: the least length of the two arms a snap holds on to its first half's cloth with
+SNAP_ARM_MAX = 0.05  # m: the most
+SNAP_POISSON = 0.25
+SNAP_RAMP = 0.02  # s over which a snap's hold comes on or lets go
 # ZOZO "pressure" per pascal: a free sheet under ZOZO pressure p accelerates at p / (3 x its areal density),
 # measured on silk and denim without air drag, so a pressure in pascals is passed three times over
 PRESSURE_SCALE = 3.0
@@ -311,6 +321,66 @@ def stitch_stiffness(m: mats.SheetMaterial) -> float:
     return float(min(max(1.0 + 6.0 * (ratio - 1.0), 1.0), 10.0))
 
 
+def _snap_frame(a: np.ndarray, a2: np.ndarray, a3: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The cloth's own directions at a snap's first half: two square to each other in the cloth, and its normal."""
+    e1 = (a2 - a) / np.linalg.norm(a2 - a)
+    e2 = (a3 - a) - ((a3 - a) @ e1) * e1
+    e2 = e2 / np.linalg.norm(e2)
+    return e1, e2, np.cross(e1, e2)
+
+
+def _snap_turn(shapes: list[np.ndarray]) -> float:
+    """How far to turn a snap's two arms in the cloth so neither points at the second half [rad].
+
+    ``shapes`` are the snap's four points (first half, its two neighbours, second half) at each moment
+    that matters: at the start, and when it engages.
+    """
+    toward = []
+    for a, a2, a3, b in shapes:
+        e1, e2, _ = _snap_frame(a, a2, a3)
+        p = np.array([(b - a) @ e1, (b - a) @ e2])
+        if np.linalg.norm(p) > 1e-3 * np.linalg.norm(b - a):
+            toward.append(math.atan2(p[1], p[0]))
+    turns = np.radians(np.arange(0.0, 90.0, 5.0))
+    clear = [min((abs(math.sin(t + k * math.pi / 2 - th)) for th in toward for k in (0, 1)), default=1.0) for t in turns]
+    return float(turns[int(np.argmax(clear))])
+
+
+def _snap_arms(start: np.ndarray, turn: float, arm: float) -> np.ndarray:
+    """Weights on the first half's point and its two neighbours that place the snap's two arm ends.
+
+    The arms lie in the cloth, square to each other and ``arm`` long, turned by ``turn`` from the first
+    neighbour; the same weights follow the cloth wherever it goes.
+    """
+    a, a2, a3, _ = start
+    o2, o3 = a2 - a, a3 - a
+    l2 = float(np.linalg.norm(o2))
+    q = float(o3 @ o2) / l2
+    r = float(np.linalg.norm(o3 - q * o2 / l2))
+    out = []
+    for t in (turn, turn + math.pi / 2):
+        al = arm * (math.cos(t) / l2 - math.sin(t) * q / (r * l2))
+        be = arm * math.sin(t) / r
+        out.append((1.0 - al - be, al, be))
+    return np.array(out)
+
+
+def _snap_rest(shape: np.ndarray, arms: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """A snap's rest shapes (first half, two arm ends, second half): as it engaged, and shut.
+
+    Shut, the second half sits SNAP_GAP off the first, square to the cloth there, so neither of the
+    snap's two triangles (each on one arm) is ever flat, however the cloth lies.
+    """
+    a, a2, a3, b = np.asarray(shape, float)
+    ends = arms @ np.array([a, a2, a3])
+    n = _snap_frame(a, a2, a3)[2]
+    up = float((b - a) @ n)
+    side = 1.0 if up >= 0 else -1.0
+    rest0 = np.array([a, ends[0], ends[1], b + n * side * max(0.0, SNAP_GAP - abs(up))])
+    rest1 = np.array([a, ends[0], ends[1], a + n * side * SNAP_GAP])
+    return rest0, rest1
+
+
 class ZozoClothSolver:
     """Same objects and data-out API as ``ClothSolver``, solved by ZOZO."""
 
@@ -358,6 +428,9 @@ class ZozoClothSolver:
         self.objects: dict[str, dict] = {}
         self.order: list[tuple[str, int]] = []  # (object name, vertex count) in ZOZO order
         self.attachment_records: list[tuple] = []
+        self.snaps = [sn for sn in scene.snaps if sn.solver == self.name]
+        self._snap_events: dict[str, tuple[float, np.ndarray]] = {}  # snap -> (time it engaged, its triangle then)
+        self._snap_missed: set[str] = set()  # released before ever engaging
         self._start_session()
 
     def _start_session(self) -> None:
@@ -446,8 +519,12 @@ class ZozoClothSolver:
             if a.object in self.objects and self.objects[a.object]["kind"] in ("garment", "strap"):
                 self._attach(zs, a, sew_time)
 
+        self._anims: list[tuple[object, str, list[tuple[float, float]]]] = []  # (ZOZO object, key, (time, value) keys)
+        n_total += self._add_snaps(app, zs, n_total)
+
         self.sew_time = sew_time
-        if self._laid:
+        if self._laid or (self.snaps and self._shrinking):
+            # A snap's triangle keys its rest shape too.
             # A garment laid around the body's parts (trousers) starts out of its cut shape, so its rest
             # shape is given as the flat pattern; a keyframed shrink cannot share the scene with that,
             # so shrinking garments then shrink through their rest shape too.
@@ -464,17 +541,25 @@ class ZozoClothSolver:
         if sew_time > 0:
             # frictionless sewing: friction against the body would lock the panels apart (friction-mode
             # "min" takes the smaller coefficient, so zero on the colliders and garments is enough)
-            zs.set_param_anim_times([0.0, sew_time, sew_time + 0.05])
+            sewn = (0.0, sew_time, sew_time + 0.05)
             for name, o in self.objects.items():
                 if self._still(name):
                     continue  # a still collider is a static mesh with fixed parameters; the garment's zero friction is enough
                 if o["kind"] in ("collider", "garment"):
                     mu = o.get("friction", COLLIDER_FRICTION)
-                    self._zobj[name].set_param_anim("friction", [0.0, 0.0, mu])
+                    self._anims.append((self._zobj[name], "friction", list(zip(sewn, (0.0, 0.0, mu), strict=True))))
             for name, ks in self._shrinking.items():
                 # shrink while sewing, in step with the seams, so a belt cinches before gravity comes on
                 for key, k in zip(("shrink-x", "shrink-y"), ks, strict=True):
-                    self._zobj[name].set_param_anim(key, [1.0, k, k])
+                    self._anims.append((self._zobj[name], key, list(zip(sewn, (1.0, k, k), strict=True))))
+        if self._anims:
+            # ZOZO keys every animated parameter at one shared list of times: each one is sampled at all of
+            # them (exact, since each is linear between its own keys and those are among the times)
+            times = sorted({float(t) for _, _, keys in self._anims for t, _ in keys})
+            zs.set_param_anim_times(times)
+            for zo, key, keys in self._anims:
+                ts, vs = zip(*keys, strict=True)
+                zo.set_param_anim(key, np.interp(times, ts, vs).tolist())
         fixed = zs.build()
         ses = app.session.create(fixed)
         g = list(scene.settings.gravity)
@@ -814,6 +899,181 @@ class ZozoClothSolver:
                 raise RuntimeError(f"ZOZO wrote no frame {target}: " + " | ".join(self.session.get.log.stderr()[-5:]))
             self._x = self._full(np.asarray(got[0], np.float64))
             self._frame = target
+            if self._snaps_engaging():
+                self._replay()
+
+    def _snap_point(self, obj: str, where: str, near: np.ndarray | None) -> tuple[int, np.ndarray]:
+        """One vertex of an object for a snap's half (its id inside the object, and where it starts)."""
+        if obj not in self.objects or self.objects[obj]["kind"] not in ("garment", "strap", "hardware"):
+            raise ValueError(f"a snap joins garments, straps and hardware; {obj!r} is none of them (or not on this solver)")
+        o = self.objects[obj]
+        x = np.asarray(self._zobj[obj].vertex(True), float)
+        if o["kind"] == "hardware":
+            if o.get("fixed"):
+                raise ValueError(f"snap: {obj!r} is fixed hardware; attach the cloth to it instead")
+            if where:
+                raise ValueError(f"snap: hardware {obj!r} takes no location; its nearest point is used")
+            if near is None:
+                raise ValueError(f"snap: the first half must be on cloth, not on hardware {obj!r}")
+            i = int(np.argmin(np.linalg.norm(x - near, axis=1)))
+            return i, x[i]
+        ids = np.array(self.select(obj, where)) - o["start"]
+        i = int(ids[np.argmin(np.linalg.norm(x[ids] - x[ids].mean(axis=0), axis=1))])  # the middle of a row
+        return i, x[i]
+
+    def _add_snaps(self, app, zs, start: int) -> int:
+        """Each snap as two slack triangles tied to the points it joins; returns the vertices added.
+
+        ZOZO keys a shell's stiffness and its rest shape over time (a rod's it does not), so the snap is a
+        weightless pair of triangles: each has the first half's point and one of its neighbours for two
+        corners, and the second half's point for the third. They are limp until the snap engages; from
+        then their rest shape is drawn in from the shape they had at that moment until the second half
+        sits on the first.
+        """
+        self._snap: dict[str, dict] = {}
+        added = 0
+        for sn in self.snaps:
+            if sn.distance <= 0 or sn.stiffness <= 0:
+                raise ValueError(f"snap {sn.name!r}: distance and stiffness must be positive")
+            ia, xa = self._snap_point(sn.a, sn.a_where, None)
+            ib, xb = self._snap_point(sn.b, sn.b_where, xa)
+            if (sn.a, ia) == (sn.b, ib):
+                raise ValueError(f"snap {sn.name!r} joins a point to itself")
+            l0 = float(np.linalg.norm(xb - xa))
+            if l0 < 1e-4:
+                raise ValueError(f"snap {sn.name!r}: its halves start at the same place; tie them with a tack or seam")
+            # two neighbours of the first half's point give the cloth's own directions there
+            xs = np.asarray(self._zobj[sn.a].vertex(True), float)
+            d = np.linalg.norm(xs - xa, axis=1)
+            d[ia] = np.inf
+            near = np.argsort(d)[:8]
+            near = near[np.isfinite(d[near])]
+            off = (xs[near] - xa) / d[near, None]
+            ia2 = int(near[0])
+            square = np.linalg.norm(np.cross(off, off[0]), axis=1)
+            if len(near) < 2 or square.max() < 0.3:
+                raise ValueError(f"snap {sn.name!r}: its first half has no cloth around it to hold on to")
+            ia3 = int(near[int(np.argmax(square > 0.7 * square.max()))])  # the nearest one well off the first's line
+            start_shape = np.array([xa, xs[ia2], xs[ia3], xb])
+            shut_at_start = (sn.engage_time is not None and sn.engage_time <= 0) or (
+                sn.engage_time is None and l0 <= sn.distance)  # fmt: skip
+            if shut_at_start:
+                self._snap_events.setdefault(sn.name, (0.0, start_shape))
+            event = self._snap_events.get(sn.name)
+            # The arms: long enough for the gap the snap closes (ZOZO refuses a rest shape thinner than 1 in 100),
+            # and turned so neither points at the second half
+            gap0 = l0 if event is None else float(np.linalg.norm(event[1][3] - event[1][0]))
+            if 0.04 * gap0 > SNAP_ARM_MAX:
+                raise ValueError(
+                    f"snap {sn.name!r}: its halves are {gap0:.2f} m apart when it engages; bring them within "
+                    f"{SNAP_ARM_MAX / 0.04:.2f} m first"
+                )
+            arm = max(SNAP_ARM, 0.04 * gap0) if event is not None else SNAP_ARM
+            arms = _snap_arms(start_shape, _snap_turn([start_shape] + ([event[1]] if event is not None else [])), arm)
+            ends = arms @ start_shape[:3]
+            built = np.array([xa, ends[0], ends[1], xb])
+            area = 0.5 * arm * SNAP_GAP  # of each triangle shut: what ZOZO weighs its stiffness by (measured)
+            tri = f"{sn.name}__snap"
+            app.asset.add.tri(tri, built, np.array([[0, 1, 3], [0, 2, 3]], np.uint32))
+            zo = zs.add(tri)
+            # held in the cloth's plane by the triangles' shear (the softest way), with the stiffness asked for
+            on = 2.0 * (1.0 + SNAP_POISSON) * sn.stiffness * SNAP_GAP**2 / (max(area, 1e-12) * SNAP_DENSITY)
+            zo.param.set("density", SNAP_DENSITY).set("model", "stvk").set("young-mod", SNAP_OFF).set("friction", 0.0)
+            zo.param.set("poiss-rat", SNAP_POISSON).set("bend", 0.0)
+            zo.param.set("allow-inter-object-intersection", 1.0)  # a constraint, not a thing: nothing touches it
+            targets = [sn.a] if sn.a == sn.b else [sn.a, sn.b]
+            last = len(targets) - 1
+            trio = [ia, ia2, ia3]
+            zs.tie(tri, [0, 1, 2, 3], targets, [trio, trio, trio, [ib, ib, ib]],
+                   [[1.0, 0.0, 0.0], arms[0].tolist(), arms[1].tolist(), [1.0, 0.0, 0.0]],
+                   [[0, 0, 0]] * 3 + [[last] * 3])  # fmt: skip
+            if event is not None:
+                t0, shape = event
+                rest0, rest1 = _snap_rest(shape, arms)
+                closing = max(0.05, (gap0 - SNAP_GAP) / SNAP_SPEED)
+                hold = [(0.0, SNAP_OFF), (t0, SNAP_OFF), (t0 + SNAP_RAMP, on)] if t0 > 0 else [(0.0, on)]
+                if sn.release_time is not None and sn.release_time > t0:
+                    hold += [(max(sn.release_time, hold[-1][0] + 1e-4), on), (sn.release_time + SNAP_RAMP, SNAP_OFF)]
+                self._anims.append((zo, "young-mod", hold))
+                # ZOZO blends rest shapes by their inverses, which would shut a wide gap almost at once between
+                # two keys; keys a fifth closer each time keep the pace steady
+                left = 0.8 ** np.arange(1, 200)
+                left = left[left * gap0 > 0.2 * SNAP_GAP]
+                share = np.concatenate([[0.0], 1.0 - left, [1.0]])
+                times = t0 + share * closing
+                shapes = rest0[None] + share[:, None, None] * (rest1 - rest0)[None]
+                if t0 > 0:
+                    times, shapes = np.concatenate([[0.0], times]), np.concatenate([rest0[None], shapes])
+                zo.set_rest_vert_anim(times, shapes)
+            self._zobj[tri] = zo
+            self.objects[tri] = {"kind": "snap", "start": start + added, "count": 4}
+            self.order.append((tri, 4))
+            self._snap[sn.name] = {
+                "a": self.objects[sn.a]["start"] + ia, "near": [self.objects[sn.a]["start"] + ia2, self.objects[sn.a]["start"] + ia3],
+                "b": self.objects[sn.b]["start"] + ib, "length": l0,
+            }  # fmt: skip
+            added += 4
+        return added
+
+    def _snaps_engaging(self) -> bool:
+        """Note the snaps that have just met their condition; True if any did (the run is then replayed)."""
+        t = self._frame / self.fps
+        fresh = False
+        for sn in self.snaps:
+            if sn.name in self._snap_events or sn.name in self._snap_missed:
+                continue
+            if sn.release_time is not None and t >= sn.release_time:
+                self._snap_missed.add(sn.name)  # its time to open came before it ever shut
+                continue
+            s = self._snap[sn.name]
+            # the nearest the halves came since the last frame (they may pass each other between two frames)
+            r1 = self._x[s["b"]] - self._x[s["a"]]
+            r0 = s.get("apart", r1)
+            s["apart"] = r1
+            dr = r1 - r0
+            k = float(np.clip(-(r0 @ dr) / max(float(dr @ dr), 1e-30), 0.0, 1.0))
+            gap = float(np.linalg.norm(r0 + k * dr))
+            if (t >= sn.engage_time) if sn.engage_time is not None else (gap <= sn.distance):
+                self._snap_events[sn.name] = (t, self._x[[s["a"], *s["near"], s["b"]]].copy())
+                fresh = True
+        return fresh
+
+    def _replay(self) -> None:
+        """Run again from the start up to the present frame, with the snaps that engaged keyed in.
+
+        ZOZO cannot add or stiffen a constraint in a running simulation, so a snap that shuts when its
+        halves meet is found in one run and keyed into the next: nothing differs before the moment it
+        engaged, and from then on the snap's rod holds. On the CPU the replay retraces the first run; on
+        CUDA it may differ by a hair, which the rod takes up, since it draws the halves in from wherever
+        they are.
+        """
+        frame, t = self._frame, self._t
+        self.close()
+        self._start_session()
+        self.session.run_until_frame(frame)
+        got = self.session.get.vertex(frame)
+        if got is None:
+            raise RuntimeError(f"ZOZO wrote no frame {frame}: " + " | ".join(self.session.get.log.stderr()[-5:]))
+        self._x = self._full(np.asarray(got[0], np.float64))
+        self._frame, self._t = frame, t
+
+    def snap_gap(self, name: str) -> float:
+        """How far apart a snap's two halves are now [m]."""
+        s = self._snap[name]
+        return float(np.linalg.norm(self._x[s["a"]] - self._x[s["b"]]))
+
+    def snap_state(self, name: str) -> dict:
+        """Whether a snap is shut, when it engaged (None: not yet), and how far apart its halves are."""
+        sn = next(x for x in self.snaps if x.name == name)
+        event = self._snap_events.get(name)
+        t = self._frame / self.fps
+        released = sn.release_time is not None and t >= sn.release_time
+        return {
+            "engaged": event is not None and t >= event[0] and not released,
+            "engaged_at": None if event is None else event[0],
+            "released": bool(released and event is not None),
+            "gap": self.snap_gap(name),
+        }
 
     def close(self) -> None:
         ses, self.session = self.session, None

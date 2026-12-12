@@ -291,7 +291,31 @@ class MeshCollider:
     hold: float = 0.0
 
 
-CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes", "mesh_colliders")
+@dataclass
+class Snap:
+    """A snap, clasp or press stud: two points that join and hold, and can let go again.
+
+    One half sits at ``a_where`` on cloth object ``a`` (a garment point "panel:edge:k", or a strap's
+    "start" / "end"), the other at ``b_where`` on ``b``: another point of cloth, or a hardware piece
+    (``b_where`` empty: the point of it nearest the first half). With ``engage_time`` the snap shuts at
+    that time [s]; without, it shuts by itself the first time its halves come within ``distance`` of
+    each other. The halves are then drawn together at a steady pace and held with ``stiffness`` [N/m].
+    ``release_time`` opens it again. Solved on the ZOZO backend.
+    """
+
+    name: str
+    a: str
+    a_where: str
+    b: str
+    b_where: str = ""
+    engage_time: float | None = None
+    distance: float = 0.01
+    release_time: float | None = None
+    stiffness: float = 2000.0
+    solver: str = "cloth"
+
+
+CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes", "mesh_colliders", "snaps")
 
 
 @dataclass
@@ -305,6 +329,7 @@ class Scene:
     hardware: list[Hardware] = field(default_factory=list)
     animated_boxes: list[AnimatedBox] = field(default_factory=list)
     mesh_colliders: list[MeshCollider] = field(default_factory=list)
+    snaps: list[Snap] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     # Coupling rules: {"source": solver, "target": solver, "mode": "one_way" | "lagged" | "strong"}
     coupling: list[dict[str, str]] = field(default_factory=list)
@@ -326,6 +351,7 @@ class Scene:
             Hardware: self.hardware,
             AnimatedBox: self.animated_boxes,
             MeshCollider: self.mesh_colliders,
+            Snap: self.snaps,
         }
 
     def objects(self) -> list:
@@ -352,6 +378,7 @@ class Scene:
         obj = self.find(name)
         self._lists()[type(obj)].remove(obj)
         self.attachments = [a for a in self.attachments if name not in (a.object, a.target)]
+        self.snaps = [sn for sn in self.snaps if name not in (sn.a, sn.b)]  # a snap goes with either half
 
     def colliders(self) -> list:
         """Objects other solvers see as colliders, in a fixed order: rigid boxes, then animated boxes."""
@@ -382,6 +409,7 @@ class Scene:
             hardware=[hardware_from_dict(x) for x in data.get("hardware", [])],
             animated_boxes=[animated_box_from_dict(x) for x in data.get("animated_boxes", [])],
             mesh_colliders=[mesh_collider_from_dict(x) for x in data.get("mesh_colliders", [])],
+            snaps=[Snap(**x) for x in data.get("snaps", [])],
             attachments=[Attachment(**{k: _tup(v) for k, v in x.items()}) for x in data.get("attachments", [])],
             coupling=list(data.get("coupling", [])),
             markers=[dict(m) for m in data.get("markers", [])],

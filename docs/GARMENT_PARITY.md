@@ -68,7 +68,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 
 | MD feature | What it does | Orrun FX | Phase |
 | --- | --- | --- | --- |
-| Buttons, buttonholes | Rigid trims on cloth | **Built**: rigid hardware attached to cloth with real mass. **Add**: buttons that pass through buttonholes (hole edge as a loop constraint) | 2 |
+| Buttons, buttonholes | Rigid trims on cloth | **Built**: rigid hardware attached to cloth with real mass, and snaps (`Snap`: two points that join at a set time or when they meet, hold, and let go on cue, which MD's buttons cannot do mid-shot). **Add**: buttons that pass through buttonholes (hole edge as a loop constraint) | 2 |
 | Zippers, two-way zippers, custom zipper teeth (2025.0, 2026.0) | Closing garments | **Add**: zipper as a row of tacks that close in order (animatable), with optional teeth geometry | 2 to 3 |
 | Topstitch, piping, elastic, shirring / smocking | Decorative and functional stitches | **Add**: topstitch (stiffens internal lines, plus render geometry), elastic (shrinkage on a line), piping (a rod along an edge) | 3 |
 | Pleats tool (2025.2) | Knife, box and accordion pleats | **Add**: pleat node (internal lines with fold angles and tacks) | 3 |

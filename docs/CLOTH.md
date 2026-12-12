@@ -257,6 +257,27 @@ Checked in `tests/cloth/test_mesh_colliders.py` with a small package written by 
 (`tests/data/insideout`): a scarf hangs on the still body and rides along when the shot walks it and leans
 its spine. The real base body (13,718 points, 104 joints) reads in 0.3 s and builds in ZOZO cleanly.
 
+### Snaps
+
+A `Snap` (a press stud, clasp or magnet) joins two points and can let go again. One half sits on cloth (`a`,
+`a_where`: a garment point `"panel:edge:k"`, or a strap's `"start"` / `"end"`), the other on cloth or on a free
+hardware piece (`b`, `b_where`; for hardware the point of it nearest the first half). With `engage_time` it shuts
+at that time. Without, it shuts by itself the first time the halves come within `distance` of each other, also
+when they pass between two frames. The halves are drawn together at half a metre a second, then held 1 mm apart
+and square to the cloth; `stiffness` [N/m] is how firmly at first (the hold stiffens as it is pulled open).
+`release_time` lets go. `ZozoClothSolver.snap_state(name)` tells whether a snap is shut, when it engaged and how
+far apart its halves are.
+
+ZOZO cannot add a constraint to a running simulation, so each snap is in the scene from the start as two
+weightless, limp triangles tied to the two halves (two arms in the first half's cloth, square to each other, and
+the second half's point). A timed snap keys their stiffness on and their rest shape shut. A snap on touch is found
+by running: at the frame the halves meet, the run is built again with that snap keyed in at that time and
+replayed up to the present frame, which on the CPU retraces the first run exactly. A shot with touch snaps so
+costs one replay per snap that shuts (snaps shutting in the same frame share one). Halves more than 1.25 m apart
+when a timed snap engages are refused. Not on VBD. Tests: `tests/cloth/test_snaps.py` (two straps snap together
+and part again, a swinging strap is caught as it passes, a sheet's corner is caught up, a charm hangs from a
+strap until it is let go).
+
 ## Known limits (next milestones)
 
 1. **Stiff leather in VBD.** At 48 substeps and 10 iterations VBD does not fully converge on stiff, light strips: a

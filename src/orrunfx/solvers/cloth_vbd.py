@@ -271,6 +271,8 @@ class ClothSolver:
         self.objects: dict[str, dict] = {}
         self.attachment_records: list[tuple[int, int, tuple]] = []  # (particle, body, body-local point)
         self._springs: list[tuple[int, int]] = []
+        if any(sn.solver == self.name for sn in scene.snaps):
+            raise ValueError("snaps need the zozo cloth backend")
         for g in scene.garments:
             if g.solver == self.name:
                 self._add_garment(b, g)
