@@ -300,7 +300,10 @@ def main(argv: list[str] | None = None) -> int:
 
             ComponentsDialog(first_run=True).exec()
             return 0
-    w = MainWindow()
+    from PySide6.QtCore import QSettings
+
+    # layouts, shading, recent scenes and the start screen choice are kept between sessions
+    w = MainWindow(settings=QSettings("orrun-fx", "orrun-fx"))
     if args.scene:
         w.open_path(args.scene)
     else:
@@ -311,6 +314,8 @@ def main(argv: list[str] | None = None) -> int:
         except OSError as e:  # no local socket: the app still works, agents get a headless scene
             print(f"agent link not started: {e}", file=sys.stderr)
     w.show()
+    if not args.scene and not args.components:
+        w.maybe_show_start_screen()
     if args.components:
         w.show_components(first_run=True)  # from the installer: downloads run while the app is open
     else:
