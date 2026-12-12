@@ -43,3 +43,11 @@ def test_only_main_publishes_the_pod_image():
 def test_other_labels_do_not_start_a_run(name, label):
     text = next(p for p in WORKFLOWS if p.name == name).read_text(encoding="utf-8")
     assert f"github.event.label.name == '{label}'" in text
+
+
+def test_pod_install_picks_up_new_dev_dependencies():
+    # The prebuilt image lags behind pyproject.toml until gpu-image rebuilds it; --no-deps made
+    # pods fail on a dependency added in between (pyyaml, December 2026).
+    text = next(p for p in WORKFLOWS if p.name == "gpu-tests.yml").read_text(encoding="utf-8")
+    assert "--no-deps" not in text
+    assert '/opt/venv/bin/python\n            "$VPY" -m pip install -q -e ".[dev]"' in text

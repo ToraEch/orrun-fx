@@ -138,9 +138,10 @@ jobs:
       - name: Install
         run: |
           if [ -x /opt/venv/bin/python ]; then
-            # prebuilt pod image: dependencies are already in /opt/venv
+            # prebuilt pod image: dependencies are already in /opt/venv. Still resolve the dev extra, so a
+            # dependency added since the image was built is installed (pip skips what is already there).
             VPY=/opt/venv/bin/python
-            "$VPY" -m pip install -q --no-deps -e .
+            "$VPY" -m pip install -q -e ".[dev]"
           else
             PY=$(command -v python || command -v python3)
             "$PY" -m venv .venv
