@@ -35,6 +35,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "destruction": ("add_joint", "remove_joint", "list_joints", "import_sim_ready", "destruction_sound"),
     "run": ("build", "step", "reset", "get_scene_stats", "sim_health"),
     "cache": ("start_recording", "export_cache"),
+    "gas": ("list_pyro_presets", "create_pyro", "export_gas_vdb"),
     "history": ("undo", "redo", "get_history"),
     "images": ("capture_view", "scene_image", "contact_sheet", "compare_images", "graph_image"),
     "markers": ("add_marker", "remove_marker", "list_markers"),

@@ -81,6 +81,23 @@ def D_floor(scene: Scene) -> float:
     return floor_height(scene)
 
 
+INTERLEAVE = True
+
+
+class _GluedXPBD(newton.solvers.SolverXPBD):
+    """Newton's XPBD with our glue bonds swept inside its iterations, after each pass of contact (and joint)
+    corrections. Solved only after the step, glue let a heavy body push a small glued piece out of the way
+    every substep (the contact saw only the piece's own mass) and a slug went through a glass pane unbroken."""
+
+    glue = None
+
+    def _apply_body_deltas(self, model, state_in, state_out, body_deltas, dt, rigid_contact_inv_weight=None):
+        q, qd = super()._apply_body_deltas(model, state_in, state_out, body_deltas, dt, rigid_contact_inv_weight)
+        if self.glue is not None:
+            self.glue.sweep(model, q, qd, dt)
+        return q, qd
+
+
 class NewtonRigidSolver:
     def __init__(self, name: str = "rigid", substeps: int = 48, iterations: int = 8):
         self.name = name
@@ -124,14 +141,15 @@ class NewtonRigidSolver:
         # pressed between a heavy body and glued neighbours; a wall breaking under a ram gained 30 % energy at 8
         # iterations and none at 32 (docs/DESTRUCTION.md "Energy"). Scenes without breakables keep the default.
         iters = max(self.iterations, BREAKABLE_ITERATIONS) if bonds or self.breakables else self.iterations
-        self.solver = newton.solvers.SolverXPBD(
-            self.model, iterations=iters, deterministic=determinism.mode()
-        )
+        self.solver = _GluedXPBD(self.model, iterations=iters, deterministic=determinism.mode())
         self.pipeline = newton.CollisionPipeline(self.model, deterministic=determinism.mode())
         self.contacts = self.pipeline.contacts()
         self.control = self.model.control()
         n = self.model.body_count
         self._half = wp.array(np.array(half, dtype=np.float32).reshape(-1, 3), dtype=wp.vec3, device=device)
+        self._planes, self._plane_range = (None, None)
+        if self.breakables:  # pieces are not boxes: hand coupled solvers their real (convex) shapes
+            self._planes, self._plane_range = self._collider_planes(half, device)
         self._body_idx = wp.array(np.arange(n, dtype=np.int32), dtype=wp.int32, device=device)
         self._wrench = wp.zeros(n, dtype=wp.spatial_vector, device=device)
         self._gravity = wp.vec3(*scene.settings.gravity)
@@ -145,10 +163,23 @@ class NewtonRigidSolver:
 
             self.glue = GlueNetwork(bonds, self.model.body_q.numpy(), device, iterations=self.glue_iterations,
                                     inv_mass=self.model.body_inv_mass.numpy(), dt=self.max_dt)
+            self.solver.glue = self.glue if INTERLEAVE else None
         self.debris = self._make_debris(scene, len(bonds), device)
         self.reset()
 
     glue_iterations = 8
+
+    def _collider_planes(self, half: list, device: str):
+        from ..coupling.interfaces import box_planes, hull_planes
+
+        shapes = [box_planes(h) for h in half[: len(half) - sum(len(bb.fracture.pieces) for bb in self.breakables)]]
+        for bb in self.breakables:
+            shapes += [hull_planes(p.hull_vertices) for p in bb.fracture.pieces]
+        flat = [pl for sh in shapes for pl in sh]
+        starts = np.cumsum([0] + [len(sh) for sh in shapes[:-1]])
+        rng = np.stack([starts, [len(sh) for sh in shapes]], axis=1).astype(np.int32)
+        return (wp.array(np.asarray(flat, np.float32).reshape(-1, 4), dtype=wp.vec4, device=device),
+                wp.array(rng, dtype=wp.vec2i, device=device))
 
     def _add_breakables(self, b, scene: Scene, half: list, init_vel: list) -> list:
         """Pieces of every breakable as convex-hull bodies; returns the glue bonds between them."""
@@ -310,7 +341,7 @@ class NewtonRigidSolver:
         if n == 0:
             return None
         return BoxColliders(n, self.state_0.body_q, self._half, self.state_0.body_qd, self._body_idx,
-                            self.model.body_mass)
+                            self.model.body_mass, self._planes, self._plane_range)
 
     def apply_forces(self, batch: ForceBatch) -> None:
         n = self.model.body_count

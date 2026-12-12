@@ -241,7 +241,7 @@ def test_assembly_limits_are_clear_errors():
     g = build(("array", {"count": 2, "offset": [1, 0, 0]}))
     g.add_node("tank", "tank")
     g.connect("tank", "objects", "m0", "objects")
-    with pytest.raises(G.GraphError, match="tank cannot be copied"):
+    with pytest.raises(G.GraphError, match="cannot be copied"):
         g.cook()
 
 

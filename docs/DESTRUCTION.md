@@ -176,6 +176,24 @@ crumple synthesis (`audio/modal/crumple.py`) turns the fold history into snaps t
 Caches write each sheet as an animated, double-sided `Mesh` (`customData orrunfx = "metal_sheet"`, with
 `primvars:orrunfx:thickness` for the renderer).
 
+### 6. Real shapes for fluid, cloth and metal, and the gate (D5)
+
+Colliders handed between solvers (`BoxColliders`) can now carry each collider's real convex shape as face
+planes (`planes`, `plane_range`). The rigid solver sends them whenever it has breakable pieces (boxes as six
+planes, pieces as their hulls), so fluid particles fill the empty corner of a wedge-shaped shard, cloth drapes
+over its slope, and metal sheets are pushed by the piece itself, not its bounding box. Cloth mirrors every
+piece as a kinematic convex hull; before this a scene with cloth coupled to a rigid solver that had
+breakables failed on the collider count.
+
+The **destruction gate** (`python -m orrunfx.destruction.gate`, preset `destruction_gate`, "Hull hit") is a
+section of a ship's hull hit twice: a 9.75 kg steel slug at 10 m/s punches through a glass partition (a plain
+annealed pane, `strength` 0.1) whose shards fly into a cloth curtain hanging behind it, and a 31 kg block at
+9 m/s dents a 2 mm steel hull plate welded all round. It checks that the glass shatters round the hit and is
+not knocked out whole, shards reach and push the curtain, the curtain stays pinned, the plate dents for good
+and stops the block, the rigid bodies gain no energy, nothing goes NaN, and the breaks throw out debris. On a
+CPU (1.5 s simulated): 40 of 100 glass bonds broken with 15 pieces still standing, 23 shards through, the
+curtain pushed back 60 cm, a 19 cm dent, no energy gained, about 3 s a frame.
+
 ### In the app, the graph and the API
 
 - **Nodes:** Breakable (a box-shaped solid with all its settings), Fracture (sets piece count, style, impact and
@@ -206,17 +224,22 @@ One pull request per finished phase.
 | D2 | Constraint networks: hinges, ball and cone-twist joints, springs (soft glue), welds along seams and bolts that pop one by one; sim-ready USD import (UsdPhysics joints with `physics:breakForce` / `breakTorque`, `orrun:` materials) | **Built** (cone-twist limits and hinge angle limits later) |
 | D3 | Impact debris and dust: secondary chunks and dust points emitted where bonds break, feeding pyro later; breaking pieces drive the sound engine; pieces as colliders for fluid and cloth with their real shapes | **Built** except real-shape colliders for fluid and cloth (moved to D5, with the coupler work) and debris ticks in the sound |
 | D4 | Plastic metal crumple for hull damage: an elastoplastic thin-shell solver (stretch and bend yield, rest shape that remembers dents, tearing along welds) for sheet steel and aluminium plating, driving the sound engine's crumple synthesis (`audio/modal/crumple.py`, `shell.py`) | **Built** (tearing through the plate itself, sheet-to-sheet contact and USD shell import later) |
-| D5 | Destruction gate: a hull section breaks apart on impact while a strapped-in pilot is thrown about; cloth collides with debris through the coupler (ROADMAP phase 2 gate) | |
+| D5 | Destruction gate: a hull section breaks apart on impact while a strapped-in pilot is thrown about; cloth collides with debris through the coupler (ROADMAP phase 2 gate) | **Built**: real-shape colliders for fluid, cloth and metal; glue solved inside the rigid solver's iterations; gate passes on CPU (the strapped-in figure waits for the character solver to take rigid hits) |
 
 ## Known limits (now)
 
-- Fluid and cloth coupling still see each piece as its box (the `BoxColliders` interface); D5 gives them the
-  real shapes.
+- The ZOZO cloth backend still takes only scripted colliders (no rigid pieces yet); the VBD backend has them.
+- Fast, small bodies can still pass through thin parts between rigid substeps (24 a frame): keep a part
+  thicker than a body's travel in one substep (speed / 576 s at 24 fps).
 - Debris chunks only meet the ground, not the pieces; they make no sound of their own yet.
 - Pieces are convex hulls of their cells for collision; a piece of a hollow solid that is not convex collides as its
   hull.
 - Pieces exist from frame 0 (pre-fracture). Fracture computed at the moment of impact (dynamic fracture) is a
   later step; `impact` gives the same look when the hit point is known.
+- Glue is swept inside the rigid solver's iterations, between its contact passes (otherwise a fast body pushed
+  one small glued piece aside every substep and went through a pane unbroken). Bonds between parts that also
+  touch then hold against that contact too, so their force readings run 5 to 20 % over the load they carry and
+  they break a little early. Filtering contact between bonded parts until they break is the fix to come.
 - Glue bonds break; they do not bend for good. Bending for good is the metal sheets' (D4).
 - Metal sheets tear out of their welds but not through the plate: a hard hit stretches the plate (plastic
   stretch is reported) instead of ripping it. They do not hit each other or themselves yet, and sheet parts
