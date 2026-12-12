@@ -1,0 +1,192 @@
+# Appearance (phase 4) on a GPU pod. task "bench": gsplat parity with the numpy reference, gsplat
+# material fitting speed and accuracy, 1080p render timing. task "full-body": the full body's skin
+# posed by the flesh solver through the relight check, and a posed-capture fit. Pods use the
+# prebuilt image (docs/CLOUD_GPU.md) and are terminated by the cleanup job. Heavy tier by default.
+# Results: the "appearance-results" artifact and notices on the run.
+#
+# Runs on PRs labelled "gpu-appearance" and by hand.
+name: gpu-appearance
+
+on:
+  pull_request:
+    # docs and notes only: no tests (Tora, 2026-12-12)
+    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
+    types: [labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      task:
+        description: bench (gsplat parity, fit speed) or full-body (posed relight check and posed fit)
+        type: choice
+        options: [bench, full-body]
+        default: bench
+      tier:
+        description: light (RTX 4090) or heavy (L40S)
+        type: choice
+        options: [light, heavy]
+        default: heavy
+      steps:
+        description: gsplat optimisation steps
+        default: "4000"
+      minutes:
+        description: Hard pod deadline in minutes
+        default: "60"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: gpu-appearance-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  start:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'gpu-appearance')
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+      label: ${{ steps.pick.outputs.label }}
+      pod_id: ${{ steps.pod.outputs.pod_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: pick
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          FORCE_CLOUD: "true"
+          GH_ACTIONS_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          echo "::notice::secrets seen: RUNPOD_API_KEY=$([ -n "$RUNPOD_API_KEY" ] && echo yes || echo no) GH_RUNNER_PAT=$([ -n "$GH_RUNNER_PAT" ] && echo yes || echo no) (event ${{ github.event_name }}, actor ${{ github.actor }})"
+          if [ -z "$GH_RUNNER_PAT" ]; then
+            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)."
+            echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$FORCE_CLOUD" = "true" ]; then
+            target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
+          else
+            target=$(python -m splatchar.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind short)
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          case "$target" in
+            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT"; echo "::notice::Using the local GPU runner." ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Local GPU busy, queued or offline: starting this run's own RunPod pod." ;;
+            *) echo "::notice::GPU tests skipped: local GPU runner offline and no RUNPOD_API_KEY secret." ;;
+          esac
+      - id: pod
+        if: steps.pick.outputs.target == 'cloud'
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          TIER: ${{ inputs.tier || 'heavy' }}
+          MINUTES: ${{ inputs.minutes || '60' }}
+          PYTHONPATH: src
+        run: |
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then
+            echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code). Give the token 'Administration: Read and write' on this repository."
+            exit 1
+          fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$GH_RUNNER_TOKEN"
+          export GH_RUNNER_TOKEN
+          IMAGE=$(python -m splatchar.cloud.runpod pick-image)
+          GPU=$(python -m splatchar.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
+          POD_ID=$(python -m splatchar.cloud.runpod start-runner \
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
+          echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
+          echo "Started pod $POD_ID ($GPU, $IMAGE)"
+      - if: steps.pick.outputs.target == 'cloud'
+        env:
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: python -m splatchar.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+
+  appearance:
+    needs: start
+    if: needs.start.outputs.target == 'cloud'
+    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
+    timeout-minutes: 50
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: nvidia-smi
+      - name: Install
+        run: |
+          if [ -x /opt/venv/bin/python ]; then
+            # prebuilt pod image (docker/gpu-runner): torch, AOT gsplat and Warp are in /opt/venv
+            VPY=/opt/venv/bin/python
+            "$VPY" -m pip install -q -e ".[dev,gpu]"
+          else
+            apt-get install -y -qq build-essential ninja-build >/dev/null || true
+            python3 -m venv .venv
+            VPY=$PWD/.venv/bin/python
+            "$VPY" -m pip install -q -U pip
+            "$VPY" -m pip install -q torch --index-url https://download.pytorch.org/whl/cu128
+            "$VPY" -m pip install -q gsplat ninja -e ".[dev,gpu]"
+          fi
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: Full body, posed by the flesh solver (relight check and posed fit)
+        if: inputs.task == 'full-body'
+        run: |
+          set -o pipefail
+          "$VPY" scripts/appearance_full_body.py --out appearance-out --device cuda:0 --steps "${{ inputs.steps || '3000' }}" | tee appearance-summary.json
+      - name: GPU tests (gsplat parity and fit)
+        if: inputs.task != 'full-body'
+        run: '"$VPY" -m pytest -q tests/gpu/test_gsplat_appearance.py -rs'
+      - name: Benchmark
+        if: inputs.task != 'full-body'
+        run: |
+          set -o pipefail
+          "$VPY" scripts/appearance_gpu_bench.py --out appearance-out --steps "${{ inputs.steps || '4000' }}" | tee appearance-summary.json
+      - name: Results as annotations
+        if: always()
+        run: |
+          "$VPY" - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("appearance-out/report.json")
+          if not p.exists():
+              print("::warning::no report.json"); raise SystemExit
+          r = json.loads(p.read_text())
+          if "gate" in r:
+              g = r["gate"]
+              print(f"::notice::full body: {r['splats']} splats on {r['sheet_particles']} particles; gate ok={g['ok']} holes={g['worst_holes']} by pose {g['worst_holes_by_pose']} leak={g['shading_leak']}; pose s {g['pose_seconds']}; gate {r['gate_s']} s")
+              print(f"::notice::posed fit ({r['fit_backend']}, {r['captures']} captures, {r['fit_s']} s): " + json.dumps(r["fit"]))
+              raise SystemExit
+          print(f"::notice::{r['gpu']}: {r['splats']} splats, {r['captures_known']} captures; parity {[round(x, 4) for x in r['parity_mean_abs']]}; 1080p {r['render_ms_1080p_incl_transfer']} ms; peak {r['peak_gpu_mb']} MB")
+          for k in ("gsplat_known", "cpu_known", "cpu_unknown"):
+              print(f"::notice::{k}: " + json.dumps({kk: (round(v, 4) if isinstance(v, float) else v) for kk, v in r[k].items() if kk != "loss_log"}))
+          PY
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: appearance-results
+          path: |
+            appearance-out/
+            appearance-summary.json
+          if-no-files-found: warn
+
+  cleanup:
+    needs: [start, appearance]
+    if: always() && needs.start.outputs.pod_id != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: python -m splatchar.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"

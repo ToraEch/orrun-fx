@@ -1,0 +1,185 @@
+# GPU tests and GPU jobs on RunPod, ported from Orrun FX (docs/CLOUD_GPU.md).
+# 1. If a self-hosted runner labelled "local-gpu" is idle, the job runs there for free.
+# 2. Otherwise this run starts its own short-lived RunPod pod (a one-job ephemeral
+#    runner, terminated afterwards): an RTX 4090 for tier "light", a bigger card for "heavy".
+#
+# Runs on pushes to main, on PRs labelled "gpu", and by hand. Secrets:
+#   RUNPOD_API_KEY  RunPod API key with pods:write
+#   GH_RUNNER_PAT   fine-grained GitHub token for this repo only,
+#                   permission "Administration: Read and write" (registers the pod as a runner)
+name: gpu-tests
+
+on:
+  push:
+    # docs and notes only: no tests (Tora, 2026-12-12)
+    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
+    branches: [main]
+  pull_request:
+    # docs and notes only: no tests (Tora, 2026-12-12)
+    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
+    types: [labeled, synchronize, opened, reopened]
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: light (RTX 4090) or heavy (bigger card)
+        type: choice
+        options: [light, heavy]
+        default: light
+      est_minutes:
+        description: Estimated minutes on a 4090 (over 60 picks a faster pod card)
+        default: "0"
+      approved:
+        description: Tora approved a faster-card run over 30 minutes
+        type: boolean
+        default: false
+      gpu:
+        description: RunPod GPU type (empty = choose from est_minutes)
+        default: ""
+      minutes:
+        description: Hard pod deadline in minutes
+        default: "60"
+      force_cloud:
+        description: Skip the local GPU and use RunPod
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read  # to see which jobs are already queued for the local 4090
+
+concurrency:
+  # PR runs replace older runs of the same PR; every other run gets its own group, so none waits behind another
+  group: gpu-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  start:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'gpu')
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+      label: ${{ steps.pick.outputs.label }}
+      pod_id: ${{ steps.pod.outputs.pod_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: pick
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          FORCE_CLOUD: ${{ inputs.force_cloud || false }}
+          GH_ACTIONS_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          if [ -z "$GH_RUNNER_PAT" ]; then
+            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)."
+            echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$FORCE_CLOUD" = "true" ]; then
+            target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
+          else
+            target=$(python -m splatchar.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind short)
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          case "$target" in
+            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT"; echo "::notice::Using the local GPU runner." ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Local GPU busy, queued or offline: starting this run's own RunPod pod." ;;
+            *) echo "::notice::GPU tests skipped: local GPU runner offline and no RUNPOD_API_KEY secret." ;;
+          esac
+      - id: pod
+        if: steps.pick.outputs.target == 'cloud'
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          GPU_INPUT: ${{ inputs.gpu || '' }}
+          EST: ${{ inputs.est_minutes || '0' }}
+          TIER: ${{ inputs.tier || 'light' }}
+          APPROVED: ${{ inputs.approved || false }}
+          MINUTES: ${{ inputs.minutes || '60' }}
+          PYTHONPATH: src
+        run: |
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then
+            echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code). Give the token 'Administration: Read and write' on this repository."
+            exit 1
+          fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$GH_RUNNER_TOKEN"
+          export GH_RUNNER_TOKEN
+          IMAGE=$(python -m splatchar.cloud.runpod pick-image)
+          if [ -n "$GPU_INPUT" ]; then GPU="$GPU_INPUT"
+          else GPU=$(python -m splatchar.cloud.runpod pick-gpu --tier "$TIER" --est-minutes "$EST" $([ "$APPROVED" = "true" ] && echo --approved)); fi
+          POD_ID=$(python -m splatchar.cloud.runpod start-runner \
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
+          echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
+          echo "Started pod $POD_ID ($GPU, $IMAGE)"
+      - if: steps.pick.outputs.target == 'cloud'
+        env:
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: python -m splatchar.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+
+  test:
+    needs: start
+    if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
+    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - run: nvidia-smi
+      - name: Install
+        run: |
+          if [ -x /opt/venv/bin/python ]; then
+            # prebuilt pod image (docker/gpu-runner): dependencies are already in /opt/venv;
+            # install anything pyproject gained since the image was built, then splatchar itself
+            VPY=/opt/venv/bin/python
+            "$VPY" -m pip install -q -e ".[dev,gpu]"
+          else
+            PY=$(command -v python || command -v python3)
+            "$PY" -m venv .venv
+            if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
+            "$VPY" -m pip install -q -U pip
+            "$VPY" -m pip install -q -e ".[dev,gpu]"
+          fi
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: Warp sees the GPU
+        run: |
+          "$VPY" -c "import warp as wp; wp.init(); assert wp.is_cuda_available(), 'no CUDA device'; print(wp.get_cuda_device())"
+      - name: Test suite
+        run: |
+          "$VPY" -m pytest -q
+      - name: Fat and skin tuning (phase 3)
+        if: always()
+        run: |
+          "$VPY" scripts/tune_flesh.py --device cuda:0 --out flesh_tuning.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flesh-tuning
+          path: flesh_tuning.json
+          if-no-files-found: ignore
+
+  cleanup:
+    needs: [start, test]
+    if: always() && needs.start.outputs.pod_id != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: python -m splatchar.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"

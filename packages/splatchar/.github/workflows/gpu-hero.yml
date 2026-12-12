@@ -1,0 +1,205 @@
+# The go/no-go hero test (scripts/hero_e2e.py) on a GPU pod: full anatomy body, skin sim,
+# field-riding splats, colour fitted from AI-painted views, posed and relit, a rigid neck
+# implant, and the polygon twin on the same body. Pods use the prebuilt image and are
+# terminated by the cleanup job. The session proxy cannot download artifacts, so the job
+# commits its renders (JPEG) and report to docs/images/hero/ on the PR branch.
+#
+# Runs on PRs labelled "gpu-hero" and by hand.
+name: gpu-hero
+
+on:
+  pull_request:
+    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
+    types: [labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: light (RTX 4090) or heavy (L40S)
+        type: choice
+        options: [light, heavy]
+        default: light
+      splats:
+        description: Skin surfels
+        default: "600000"
+      minutes:
+        description: Hard pod deadline in minutes
+        default: "75"
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: gpu-hero-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  start:
+    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'gpu-hero')
+    runs-on: ubuntu-latest
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+      label: ${{ steps.pick.outputs.label }}
+      pod_id: ${{ steps.pod.outputs.pod_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: pick
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          FORCE_CLOUD: "true"
+          GH_ACTIONS_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          echo "::notice::secrets seen: RUNPOD_API_KEY=$([ -n "$RUNPOD_API_KEY" ] && echo yes || echo no) GH_RUNNER_PAT=$([ -n "$GH_RUNNER_PAT" ] && echo yes || echo no) (event ${{ github.event_name }}, actor ${{ github.actor }})"
+          if [ -z "$GH_RUNNER_PAT" ]; then
+            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)."
+            echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$FORCE_CLOUD" = "true" ]; then
+            target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
+          else
+            target=$(python -m splatchar.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind short)
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          case "$target" in
+            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT"; echo "::notice::Using the local GPU runner." ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Local GPU busy, queued or offline: starting this run's own RunPod pod." ;;
+            *) echo "::notice::GPU tests skipped: local GPU runner offline and no RUNPOD_API_KEY secret." ;;
+          esac
+      - id: pod
+        if: steps.pick.outputs.target == 'cloud'
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          TIER: ${{ inputs.tier || 'light' }}
+          MINUTES: ${{ inputs.minutes || '75' }}
+          PYTHONPATH: src
+        run: |
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then
+            echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code). Give the token 'Administration: Read and write' on this repository."
+            exit 1
+          fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$GH_RUNNER_TOKEN"
+          export GH_RUNNER_TOKEN
+          IMAGE=$(python -m splatchar.cloud.runpod pick-image)
+          GPU=$(python -m splatchar.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
+          POD_ID=$(python -m splatchar.cloud.runpod start-runner \
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
+          echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
+          echo "Started pod $POD_ID ($GPU, $IMAGE)"
+      - if: steps.pick.outputs.target == 'cloud'
+        env:
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: python -m splatchar.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+
+  hero:
+    needs: start
+    if: needs.start.outputs.target == 'cloud'
+    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
+    timeout-minutes: 65
+    permissions:
+      contents: write  # commits the renders to the PR branch
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+      - name: GPU state before (other processes, clocks, temperature)
+        run: nvidia-smi; nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
+      - name: Install
+        run: |
+          if [ -x /opt/venv/bin/python ]; then
+            VPY=/opt/venv/bin/python
+            "$VPY" -m pip install -q -e ".[dev,gpu]"
+            echo "MHR_ASSETS=/opt/mhr-assets/assets" >> "$GITHUB_ENV"
+          else
+            apt-get install -y -qq build-essential ninja-build >/dev/null || true
+            python3 -m venv .venv
+            VPY=$PWD/.venv/bin/python
+            "$VPY" -m pip install -q -U pip
+            "$VPY" -m pip install -q torch --index-url https://download.pytorch.org/whl/cu128
+            "$VPY" -m pip install -q gsplat mhr ninja -e ".[dev,gpu]"
+            "$PWD/.venv/bin/mhr-download-assets" --lod 1
+            echo "MHR_ASSETS=$PWD/assets" >> "$GITHUB_ENV"
+          fi
+          # the image model for the AI-painted views (downloaded weights are not shipped anywhere)
+          "$VPY" -m pip install -q "diffusers>=0.31" "transformers>=4.44" accelerate
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: Hero test
+        run: |
+          set -o pipefail
+          "$VPY" scripts/hero_e2e.py --out hero-out --device cuda:0 --splats "${{ inputs.splats || '600000' }}" | tee hero-summary.json
+      - name: GPU state after
+        if: always()
+        run: nvidia-smi
+      - name: Results as annotations
+        if: always()
+        run: |
+          "$VPY" - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("hero-out/report.json")
+          if not p.exists():
+              print("::warning::no report.json"); raise SystemExit
+          r = json.loads(p.read_text())
+          print(f"::notice::hero: {r.get('splats')} splats, {r.get('sheet_particles')} particles, build {r.get('build_s')} s; gpu before {r.get('gpu_before')}")
+          print("::notice::generate: " + json.dumps(r.get("generate"), default=str)[:900])
+          print(f"::notice::fit {r.get('fit_s')} s: " + json.dumps(r.get("fit"), default=str))
+          print("::notice::pose s: " + json.dumps(r.get("pose_s")) + "; implant: " + json.dumps(r.get("implant")))
+          print("::notice::renders: " + json.dumps(r.get("renders"))[:900])
+          print(f"::notice::gpu after {r.get('gpu_after')}")
+          PY
+      - name: Commit renders to the PR branch
+        if: always() && github.event_name == 'pull_request'
+        run: |
+          "$VPY" - <<'PY'
+          import pathlib, shutil
+          from PIL import Image
+          src, dst = pathlib.Path("hero-out"), pathlib.Path("docs/images/hero")
+          dst.mkdir(parents=True, exist_ok=True)
+          for p in list(src.glob("*.png")) + list((src / "concept").glob("view_??.png")):
+              Image.open(p).convert("RGB").save(dst / (p.stem + ".jpg"), quality=88)
+          if (src / "report.json").exists():
+              shutil.copy(src / "report.json", dst / "report.json")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add docs/images/hero
+          git commit -m "Hero test renders and report (gpu-hero run ${{ github.run_id }})" || exit 0
+          git push origin HEAD:${{ github.head_ref }}
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hero-results
+          path: |
+            hero-out/
+            hero-summary.json
+          if-no-files-found: warn
+
+  cleanup:
+    needs: [start, hero]
+    if: always() && needs.start.outputs.pod_id != ''
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: python -m splatchar.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"
