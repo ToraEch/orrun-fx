@@ -1,0 +1,221 @@
+# Polygon track gate A (scripts/poly_gate.py) on a GPU pod: the hero character's MHR LOD 0 mesh
+# (147k triangles) carried by the simulated skin sheet through a 48-frame shot, written to a USD
+# cache and rendered in Blender Cycles (the real Blender 5.3.1 build, through orrunfx-blender).
+# Pods use the prebuilt image and are terminated by the cleanup job. The session proxy cannot
+# download artifacts, so the job commits its renders (JPEG) and report to
+# docs/characters/images/poly/ on the PR branch.
+#
+# Runs on PRs labelled "char-gpu-poly" and by hand.
+name: char-gpu-poly
+
+on:
+  pull_request:
+    # only character files (docs live in docs/characters, so docs-only changes skip this)
+    paths: ["packages/splatchar/**", "!packages/splatchar/**/*.md", ".github/workflows/char-gpu-poly.yml", "src/orrunfx/cloud/runpod.py", "src/orrunfx/render/**"]
+    types: [labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: light (RTX 4090) or heavy (L40S)
+        type: choice
+        options: [light, heavy]
+        default: light
+      frames:
+        description: Animation frames
+        default: "48"
+      minutes:
+        description: Hard pod deadline in minutes
+        default: "75"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: char-gpu-poly-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  start:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'char-gpu-poly'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+      label: ${{ steps.pick.outputs.label }}
+      pod_id: ${{ steps.pod.outputs.pod_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: pick
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: |
+          echo "::notice::secrets seen: RUNPOD_API_KEY=$([ -n "$RUNPOD_API_KEY" ] && echo yes || echo no) GH_RUNNER_PAT=$([ -n "$GH_RUNNER_PAT" ] && echo yes || echo no) (event ${{ github.event_name }}, actor ${{ github.actor }})"
+          if [ -z "$GH_RUNNER_PAT" ]; then
+            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/characters/CLOUD_GPU.md)."
+            echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # RunPod only: character jobs never use the self-hosted runner on Tora's PC
+          target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          case "$target" in
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Starting this run's own RunPod pod." ;;
+            *) echo "::notice::GPU tests skipped: no RUNPOD_API_KEY secret." ;;
+          esac
+      - id: pod
+        if: steps.pick.outputs.target == 'cloud'
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          TIER: ${{ inputs.tier || 'light' }}
+          MINUTES: ${{ inputs.minutes || '75' }}
+          PYTHONPATH: src
+        run: |
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then
+            echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code). Give the token 'Administration: Read and write' on this repository."
+            exit 1
+          fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$GH_RUNNER_TOKEN"
+          export GH_RUNNER_TOKEN
+          IMAGE=$(python -m orrunfx.cloud.runpod pick-image --image ghcr.io/toraech/splatchar-gpu-runner:latest)
+          GPU=$(python -m orrunfx.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
+          POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE" --wait-online 360 --retries 3)
+          echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
+          echo "Started pod $POD_ID ($GPU, $IMAGE)"
+      - if: steps.pick.outputs.target == 'cloud'
+        env:
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+
+  poly:
+    needs: start
+    if: needs.start.outputs.target == 'cloud'
+    runs-on: [self-hosted, "runpod-${{ github.run_id }}-${{ github.run_attempt }}"]  # this run's own pod only
+    timeout-minutes: 65
+    permissions:
+      contents: write  # commits the renders to the PR branch
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/splatchar
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.head_ref || github.ref_name }}
+      - name: GPU state before (other processes, clocks, temperature)
+        run: nvidia-smi; nvidia-smi --query-compute-apps=pid,process_name,used_memory --format=csv
+      - name: Install
+        run: |
+          if [ -x /opt/venv/bin/python ]; then
+            VPY=/opt/venv/bin/python
+            "$VPY" -m pip install -q -e ".[dev,gpu]"
+          else
+            apt-get install -o Acquire::Retries=3 -y -qq build-essential >/dev/null || true
+            python3 -m venv .venv
+            VPY=$PWD/.venv/bin/python
+            "$VPY" -m pip install -q -U pip
+            "$VPY" -m pip install -q -e ".[dev,gpu]"
+          fi
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+          # MHR LOD 0 and 1 (Apache-2.0), converted assets from MHR's GitHub release
+          "$VPY" -m pip install -q --no-deps mhr
+          "$VPY" - <<'PY'
+          import sys, types
+          pkg = types.ModuleType("mhr"); pkg.__path__ = [__import__("importlib.util").util.find_spec("mhr").submodule_search_locations[0]]
+          sys.modules["mhr"] = pkg  # the downloader only; mhr/__init__ imports torch
+          from mhr import download_assets
+          download_assets.main(["--lod", "0", "--lod", "1", "--dest", "/tmp/mhr"])
+          PY
+          rm -f /tmp/mhr/*.zip
+          echo "MHR_ASSETS=/tmp/mhr/assets" >> "$GITHUB_ENV"
+          # Blender 5.3.1 (GPLv3, the build components.toml pins), and the X11/GL libraries it links
+          rm -f /etc/apt/sources.list.d/microsoft-prod.* 2>/dev/null; apt-get update -qq >/dev/null 2>&1 || true
+          apt-get install -o Acquire::Retries=3 -y -qq xz-utils libxrender1 libxi6 libxkbcommon0 libsm6 libice6 libxxf86vm1 libxfixes3 \
+            libxext6 libx11-6 libgl1 libegl1 libglu1-mesa >/dev/null 2>&1 || echo "::warning::apt could not install Blender's X11/GL libs"
+          curl -fsSL --retry 3 -o /tmp/blender.tar.xz https://download.blender.org/release/Blender5.3/blender-5.3.1-linux-x64.tar.xz
+          mkdir -p /tmp/blender && tar -xJf /tmp/blender.tar.xz -C /tmp/blender --strip-components=1
+          /tmp/blender/blender --version | head -1
+      - name: Gate A
+        run: |
+          set -o pipefail
+          "$VPY" scripts/poly_gate.py --out poly-out --device cuda:0 --frames "${{ inputs.frames || '48' }}" \
+            --blender /tmp/blender/blender | tee poly-summary.json
+      - name: GPU state after
+        if: always()
+        run: nvidia-smi
+      - name: Results as annotations
+        if: always()
+        run: |
+          "$VPY" - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("poly-out/report.json")
+          if not p.exists():
+              print("::warning::no report.json"); raise SystemExit
+          r = json.loads(p.read_text())
+          print(f"::notice::mesh {r.get('mesh')}; sheet {r.get('sheet_particles')} particles; build {r.get('build_s')} s; bake {r.get('bake', {}).get('s')} s")
+          print("::notice::summary " + json.dumps(r.get("summary")))
+          print("::notice::cache " + json.dumps(r.get("cache")))
+          for e in r.get("cycles", []) if isinstance(r.get("cycles"), list) else [r.get("cycles")]:
+              print("::notice::cycles " + json.dumps(e)[:1500])
+          PY
+      - name: Commit renders to the PR branch
+        if: always() && github.event_name == 'pull_request'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          "$VPY" - <<'PY'
+          import json, pathlib, shutil
+          from PIL import Image
+          src, dst = pathlib.Path("poly-out"), pathlib.Path("../../docs/characters/images/poly")
+          dst.mkdir(parents=True, exist_ok=True)
+          for p in src.glob("renders/still_*/*.png"):
+              Image.open(p).convert("RGB").save(dst / (p.parent.name + ".jpg"), quality=90)
+          if (src / "contact_sheet.png").exists():
+              Image.open(src / "contact_sheet.png").convert("RGB").save(dst / "contact_sheet.jpg", quality=85)
+          if (src / "report.json").exists():
+              shutil.copy(src / "report.json", dst / "report.json")
+          PY
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add ../../docs/characters/images/poly
+          git commit -m "Poly gate A renders and report (char-gpu-poly run ${{ github.run_id }})" || exit 0
+          git pull --rebase origin "$HEAD_REF" || true
+          git push origin "HEAD:$HEAD_REF"
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: poly-results
+          path: |
+            packages/splatchar/poly-out/report.json
+            packages/splatchar/poly-out/contact_sheet.png
+            packages/splatchar/poly-out/renders/
+          if-no-files-found: warn
+
+  cleanup:
+    needs: [start, poly]
+    if: always() && needs.start.outputs.pod_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"
