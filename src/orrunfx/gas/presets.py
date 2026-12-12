@@ -62,9 +62,9 @@ PYRO_PRESETS: dict[str, Preset] = {
     ),
     "smoke_column": Preset(
         "Smoke column", "A thick, dark column of smoke rising from something burning on the ground.",
-        _d(lo=(-3.0, -3.0, 0.0), hi=(3.0, 3.0, 12.0), voxel_size=0.08, vorticity=0.45, cooling=0.3,
-           dissipation=0.02),
-        (_s("smoke", center=(0.0, 0.0, 0.3), size=(0.6, 0.6, 0.6), density=1.0, temperature=250.0, noise=0.5,
+        _d(lo=(-3.0, -3.0, 0.0), hi=(3.0, 3.0, 12.0), voxel_size=0.08, vorticity=0.6, cooling=0.3,
+           dissipation=0.02, turbulence=5.0, turbulence_size=0.35),
+        (_s("smoke", center=(0.0, 0.0, 0.3), size=(1.2, 1.2, 0.5), density=2.0, temperature=350.0, noise=0.7,
             noise_size=0.4),),
     ),
     "wreckage_fire": Preset(
