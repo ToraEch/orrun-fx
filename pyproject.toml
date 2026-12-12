@@ -31,6 +31,8 @@ cloud = ["boto3"]
 # what the ZOZO contact solver's Python frontend imports (the solver itself: see docs/CLOTH.md)
 # (its mesh helpers want tetgen / triangle too; Orrun FX builds its own meshes, so they are left out)
 usd = ["usd-core"]
+# training the drape network (orrunfx-drape train); the app runs the trained network with numpy only
+train = ["torch>=2.4"]
 zozo = ["cbor2", "tqdm", "psutil", "pillow", "pyyaml", "tomli", "ipywidgets", "pythreejs", "pytetwild"]
 
 [project.scripts]
@@ -41,6 +43,7 @@ orrunfx-blender = "orrunfx.render.blender:main"
 orrunfx-skill = "orrunfx.agent.cli:main"
 orrunfx-components = "orrunfx.components.cli:main"
 orrunfx-audio = "orrunfx.audio.cli:main"
+orrunfx-drape = "orrunfx.cloth.neural.cli:main"
 
 [project.gui-scripts]
 orrunfx = "orrunfx.app.__main__:main"

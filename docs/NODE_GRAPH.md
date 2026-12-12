@@ -29,6 +29,8 @@ Code: `orrunfx/core/nodegraph.py`. Commands: `describe_node_types`, `describe_gr
 | --- | --- |
 | Objects | Rigid Box, Breakable, Fluid Block, Tank |
 | Modify | Merge, Transform, Array, Randomize, Set Density, Sound Material, Fracture, Glue |
+| Geometry | Grid, Box, Sphere, Line, Objects to Points (see [GEOMETRY.md](GEOMETRY.md)) |
+| Attributes and groups | Attribute Create, Attribute Randomize, Attribute Promote, Attribute Delete, Group Create, Blast, Transform Geometry, Merge Geometry, Scatter, Copy to Points |
 | Solvers | Rigid Solver, Fluid Solver |
 | Output | Output (one per graph) |
 
@@ -42,7 +44,7 @@ One `objects` wire can carry any mix of rigid bodies, fluids and tanks. A solver
 
 ## Where it goes next
 
-1. **Geometry on the wire.** Meshes, points and volumes as Warp arrays with attributes and groups, so nodes run as GPU kernels (scatter on a surface, fracture, emit).
+1. **Geometry on the wire.** Done for points and polygons with attributes and groups ([GEOMETRY.md](GEOMETRY.md)); volumes and GPU kernels next.
 2. **Time.** Nodes that read the frame, keyframed and expression-driven parameters, and nodes after the solvers (mesh the fluid, cache, export) cooked per frame.
 3. **Error states.** Keep a broken node in the graph with a badge instead of refusing the edit, once the editor can show it.
 4. **Subgraphs and assets.** Group nodes, expose parameters, save as a reusable preset node (the "spell" presets).

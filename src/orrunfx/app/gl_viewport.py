@@ -25,6 +25,7 @@ from PySide6.QtGui import QColor, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from . import character_view as CV
+from .gl_film import FilmPipeline, light_radius
 from .theme import TOKENS
 from .viewport import OrbitCamera, ViewportControls, quat_to_matrix
 
@@ -176,6 +177,9 @@ void main() {
 }"""
 
 
+LIGHT = (0.35, -0.5, 0.8)  # Solid and Debug: a fixed studio light
+
+
 def _compile(vs: str, fs: str) -> int:
     def shader(src, kind):
         s = GL.glCreateShader(kind)
@@ -299,6 +303,13 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         except Exception as e:  # noqa: BLE001 - report and let the window fall back
             self.error = str(e)
             return
+        try:  # the Lit look needs float render targets; without them Solid still works
+            self.film = FilmPipeline(_compile)
+            self.film_error = None
+        except Exception as e:  # noqa: BLE001
+            self.film, self.film_error = None, str(e)
+            if self.shading == "lit":
+                self.shading = "solid"
         self.vao_empty = GL.glGenVertexArrays(1)
         # cube mesh
         verts, norms = _cube()
@@ -369,9 +380,71 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         GL.glClearColor(0, 0, 0, 1)
         GL.glClear(GL.GL_COLOR_BUFFER_BIT | GL.GL_DEPTH_BUFFER_BIT)
         for x0, w, what in self.views():  # one view, or two side by side in Compare (same camera)
+            if self.shading == "lit" and self.film is not None:
+                self._paint_film(x0, max(1, w), h, what, ratio)
+                continue
             GL.glViewport(int(x0 * ratio), 0, int(w * ratio), int(h * ratio))
             self._paint_view(max(1, w), h, what)
         GL.glBindVertexArray(0)
+
+    def _camera(self, w, h):
+        cam = self.camera
+        eye = cam.eye()
+        near, far = max(cam.distance * 0.01, 1e-3), cam.distance * 50
+        return eye, look_at(eye, cam.target), perspective(cam.fov, w / h, near, far), near, far
+
+    def _paint_film(self, x0, w, h, what, ratio):
+        """The Lit look: shadows, a cyclorama, a liquid surface and AgX (see gl_film)."""
+        film = self.film
+        pw, ph = max(1, int(w * ratio)), max(1, int(h * ratio))
+        film.resize(pw, ph)
+        eye, view, proj, near, far = self._camera(w, h)
+        tank = self.scene.tank if self.scene is not None else None
+        centre, radius = light_radius(tank.lo if tank else None, tank.hi if tank else None,
+                                      max(1.0, self.camera.distance * 0.8))
+        if tank is None:
+            centre = np.asarray(self.camera.target, float)
+        film.fit_light(centre, radius)
+        count, pradius = self._upload_particles() if self.show_particles else (0, 0.0)
+        mesh_what = tuple(x for x in what if x == "mesh")
+        # 1. shadow map: everything that should cast
+        prog = film.begin_shadow()
+        if self.show_bodies:
+            self._draw_boxes(film.light_vp, eye, None, prog=prog)
+        self._draw_characters(film.light_vp, eye, None, mesh_what, prog=prog, surfels=False)
+        if count:
+            film.shadow_spheres(self.vao_parts, count, pradius)
+        # 2. the opaque scene in HDR
+        ground_z = min(0.0, float(tank.lo[2])) - 1e-4 if tank is not None else 0.0
+        film.begin_scene(view, proj, eye, ground_z, max(6.0, self.camera.distance * 6), self.show_grid)
+        tank_model = None
+        if tank is not None and self.show_tank:
+            lo, hi = np.array(tank.lo, float), np.array(tank.hi, float)
+            tank_model = np.eye(4)
+            tank_model[:3, :3] = np.diag((hi - lo) / 2)
+            tank_model[:3, 3] = (lo + hi) / 2
+            film.glass(self.vao_cube, tank_model, eye, GL.GL_FRONT, 0.6)  # far walls, seen through the water
+        lit = film.lit_program(eye, rough=0.42)
+        if self.show_bodies:
+            self._draw_boxes(film.vp, eye, None, prog=lit)
+        lit = film.lit_program(eye, rough=0.6)
+        self._draw_characters(film.vp, eye, None, what, prog=lit)
+        # 3. the liquid surface, then the near glass
+        film.fluid(self.vao_parts, count, pradius, near, far)
+        if tank_model is not None:
+            film.glass(self.vao_cube, tank_model, eye, GL.GL_BACK, 1.0)
+        # 4. tone map into the window, then thin overlays
+        film.finish(self.defaultFramebufferObject(), int(x0 * ratio), 0, pw, ph)
+        GL.glViewport(int(x0 * ratio), 0, pw, ph)
+        vp = proj @ view
+        GL.glEnable(GL.GL_BLEND)
+        GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
+        if tank_model is not None:
+            c, s = tank_model[:3, 3], np.diag(tank_model[:3, :3])
+            self._lines(vp, _CUBE_EDGES * s + c, (0.85, 0.9, 0.95, 0.28))
+        if self.show_bodies:
+            self._draw_selection(vp)
+        GL.glDisable(GL.GL_BLEND)
 
     def _paint_view(self, w, h, what):
         cam = self.camera
@@ -390,7 +463,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         GL.glEnable(GL.GL_DEPTH_TEST)
         GL.glDepthFunc(GL.GL_LESS)
 
-        light = np.array([0.35, -0.5, 0.8])
+        light = np.array(LIGHT)
         if self.show_bodies:
             self._draw_boxes(vp, eye, light)
             self._draw_pieces(vp, eye, light)
@@ -419,16 +492,18 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             self._draw_selection(vp)
         GL.glDisable(GL.GL_BLEND)
 
-    def _draw_characters(self, vp, eye, light, what):
+    def _draw_characters(self, vp, eye, light, what, prog=None, surfels=True):
         chars = self.characters()
         # a character with no surfels yet stands in as a dim mesh in a surfel view, so it never just vanishes
         ghosts = {n for n, c in chars.items() if "surfels" in what and not c.get("surfels") and c.get("mesh")}
+        p = prog or self.p_mesh
         if "mesh" in what or ghosts:
-            GL.glUseProgram(self.p_mesh)
-            self._mat(self.p_mesh, "viewProj", vp)
-            self._mat(self.p_mesh, "model", np.eye(4))
-            GL.glUniform3f(self._u(self.p_mesh, "eye"), *eye)
-            GL.glUniform3f(self._u(self.p_mesh, "light"), *light)
+            GL.glUseProgram(p)
+            self._mat(p, "viewProj", vp)
+            self._mat(p, "model", np.eye(4))
+            GL.glUniform3f(self._u(p, "eye"), *eye)
+            if light is not None:
+                GL.glUniform3f(self._u(p, "light"), *light)
             GL.glBindVertexArray(self.vao_char)
             for name, c in chars.items():
                 m = c.get("mesh")
@@ -451,9 +526,11 @@ class GLViewport(ViewportControls, QOpenGLWidget):
                     base = tuple(0.5 * b for b in base)
                 elif name == self.selected:  # the active object's orange, mixed in
                     base = tuple(0.75 * b + 0.25 * a for b, a in zip(base, _rgb("active"), strict=True))
-                GL.glUniform3f(self._u(self.p_mesh, "base"), *base)
+                GL.glUniform3f(self._u(p, "base"), *base)
                 GL.glDrawElements(GL.GL_TRIANGLES, tris.size, GL.GL_UNSIGNED_INT, None)
-        if "surfels" in what:
+        if "surfels" in what and surfels:
+            if light is None:
+                light = np.array(LIGHT)
             GL.glUseProgram(self.p_surfel)
             self._mat(self.p_surfel, "viewProj", vp)
             GL.glUniform3f(self._u(self.p_surfel, "eye"), *eye)
@@ -512,15 +589,17 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             out.append((b.name, m))
         return out
 
-    def _draw_boxes(self, vp, eye, light):
-        GL.glUseProgram(self.p_mesh)
-        self._mat(self.p_mesh, "viewProj", vp)
-        GL.glUniform3f(self._u(self.p_mesh, "eye"), *eye)
-        GL.glUniform3f(self._u(self.p_mesh, "light"), *light)
-        GL.glUniform3f(self._u(self.p_mesh, "base"), *_rgb("solver.rigid"))
+    def _draw_boxes(self, vp, eye, light, prog=None):
+        p = prog or self.p_mesh
+        GL.glUseProgram(p)
+        self._mat(p, "viewProj", vp)
+        GL.glUniform3f(self._u(p, "eye"), *eye)
+        if light is not None:
+            GL.glUniform3f(self._u(p, "light"), *light)
+        GL.glUniform3f(self._u(p, "base"), *_rgb("solver.rigid"))
         GL.glBindVertexArray(self.vao_cube)
         for _, m in self._boxes():
-            self._mat(self.p_mesh, "model", m)
+            self._mat(p, "model", m)
             GL.glDrawArrays(GL.GL_TRIANGLES, 0, 36)
 
     # -- breakable solids: their pieces, moved by the rigid solver --------------------------------
@@ -608,12 +687,13 @@ class GLViewport(ViewportControls, QOpenGLWidget):
                 self._lines(vp, pts, (r, g, b, 1.0))
                 self._lines(vp, (_CUBE_EDGES * 1.035) @ m[:3, :3].T + m[:3, 3], (r, g, b, 0.6))
 
-    def _draw_particles(self, view, proj, light):
+    def _upload_particles(self) -> tuple[int, float]:
+        """Send the fluid's particles to the GPU: (count, radius), or (0, 0) when there is nothing to draw."""
         snap = self.snapshot
         if snap is None or snap.points is None or not len(snap.points):
-            return
+            return 0, 0.0
         if self.scene is not None and any(f.name in self.hidden for f in self.scene.fluids):
-            return
+            return 0, 0.0
         pos = snap.points
         off = self.ghost_offset(self.scene.fluids[0].name) if self.scene is not None and self.scene.fluids else None
         if off is not None:
@@ -624,17 +704,26 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         GL.glBufferData(GL.GL_ARRAY_BUFFER, pos.nbytes, pos, GL.GL_STREAM_DRAW)
         GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_speed)
         GL.glBufferData(GL.GL_ARRAY_BUFFER, spd.nbytes, spd, GL.GL_STREAM_DRAW)
+        spacing = self.scene.fluids[0].spacing if self.scene and self.scene.fluids else 0.04
+        return len(pos), 0.5 * spacing
+
+    def _draw_particles(self, view, proj, light):
+        count, radius = self._upload_particles()
+        if not count:
+            return
         GL.glUseProgram(self.p_sphere)
         self._mat(self.p_sphere, "view", view)
         self._mat(self.p_sphere, "proj", proj)
-        spacing = self.scene.fluids[0].spacing if self.scene and self.scene.fluids else 0.04
-        GL.glUniform1f(self._u(self.p_sphere, "radius"), 0.5 * spacing)
-        GL.glUniform3f(self._u(self.p_sphere, "deep"), 0.18, 0.56, 0.95)
-        GL.glUniform3f(self._u(self.p_sphere, "foam"), 0.85, 0.95, 1.0)
+        GL.glUniform1f(self._u(self.p_sphere, "radius"), radius)
+        deep = (0.18, 0.56, 0.95)
+        # Debug colours particles by speed (foam = fast); Solid shows the fluid in one colour
+        foam = (0.85, 0.95, 1.0) if self.shading == "debug" else deep
+        GL.glUniform3f(self._u(self.p_sphere, "deep"), *deep)
+        GL.glUniform3f(self._u(self.p_sphere, "foam"), *foam)
         lv = view[:3, :3] @ light
         GL.glUniform3f(self._u(self.p_sphere, "lightView"), *lv)
         GL.glBindVertexArray(self.vao_parts)
-        GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, len(pos))
+        GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, count)
 
     # -- interaction (same controls as the software viewport) ------------------------------
     def wheelEvent(self, e):

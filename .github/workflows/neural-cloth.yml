@@ -1,0 +1,217 @@
+# Orrun Drape: make drape training data with ZOZO on a GPU, train the network, publish the weights.
+#
+# Runs only by hand (Actions tab -> neural-cloth -> Run workflow). Like gpu-tests it uses the local
+# RTX 4090 (Tora's PC) when it is idle and otherwise starts one RunPod 4090 pod. Before starting a run,
+# tell Tora (project rule: say what runs on the PC or the 4090 and for how long).
+#
+# Samples are kept between runs on the PC (in the runner's tool cache), so a stopped run carries on where
+# it left off and a later run can add samples. A pod keeps nothing, so on a pod generate and train in one
+# run. The weights and a report are published as a pre-release "drape-<run id>" (pre-release, so nothing
+# that installs this repository's latest release picks them up). See docs/NEURAL_CLOTH.md.
+name: neural-cloth
+
+on:
+  workflow_dispatch:
+    inputs:
+      count:
+        description: Samples to simulate (sample ids start .. start+count-1; ones already made are kept)
+        default: "2000"
+      start:
+        description: First sample id
+        default: "0"
+      seconds:
+        description: Simulated seconds per sample
+        default: "3.0"
+      steps:
+        description: Snapshots per sample (the network's steps per drape)
+        default: "8"
+      iterations:
+        description: Training iterations (0 = only make data)
+        default: "20000"
+      latent:
+        description: Network width
+        default: "64"
+      passes:
+        description: Message-passing rounds per step
+        default: "8"
+      minutes:
+        description: Hard pod deadline in minutes (pod runs only)
+        default: "600"
+      force_cloud:
+        description: Skip the local GPU and use RunPod
+        type: boolean
+        default: false
+      torch_index:
+        description: PyTorch wheel index (CUDA build)
+        default: https://download.pytorch.org/whl/cu128
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: neural-cloth-${{ github.run_id }}
+  cancel-in-progress: false
+
+env:
+  RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25  # pod start + 15-minute runner wait
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+      label: ${{ steps.pick.outputs.label }}
+      pod_id: ${{ steps.pod.outputs.pod_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: pick
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          FORCE_CLOUD: ${{ inputs.force_cloud }}
+          GH_ACTIONS_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          if [ -z "$GH_RUNNER_PAT" ]; then
+            echo "::error::needs the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)"; exit 1
+          fi
+          if [ "$FORCE_CLOUD" = "true" ]; then target=cloud
+          else target=$(python -m orrunfx.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind short); fi
+          if [ "$target" = "cloud" ] && [ -z "$RUNPOD_API_KEY" ]; then target=none; fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          case "$target" in
+            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT" ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT" ;;
+            *) echo "::error::local GPU offline and no RUNPOD_API_KEY"; exit 1 ;;
+          esac
+      - id: pod
+        if: steps.pick.outputs.target == 'cloud'
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          MINUTES: ${{ inputs.minutes }}
+          PYTHONPATH: src
+        run: |
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code)"; exit 1; fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$GH_RUNNER_TOKEN"
+          export GH_RUNNER_TOKEN
+          IMAGE=$(python -m orrunfx.cloud.runpod pick-image)
+          POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "NVIDIA GeForce RTX 4090" --minutes "$MINUTES" --image "$IMAGE")
+          echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
+      - if: steps.pick.outputs.target == 'cloud'
+        env:
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+
+  drape:
+    needs: start
+    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
+    timeout-minutes: 720  # an overnight run; a stopped run resumes from its samples and checkpoint
+    defaults:
+      run:
+        shell: bash
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - run: nvidia-smi
+      - name: Where samples are kept
+        # the runner context is not available in a job's env, so the folders are set here; the PC keeps
+        # its samples in the tool cache between runs, a pod in its temp folder
+        env:
+          TARGET: ${{ needs.start.outputs.target }}
+          TOOL_CACHE: ${{ runner.tool_cache }}
+        run: |
+          if [ "$TARGET" = "local" ]; then BASE="$TOOL_CACHE/orrunfx-drape"; else BASE="$RUNNER_TEMP/orrunfx-drape"; fi
+          echo "DATA=$BASE/data" >> "$GITHUB_ENV"
+          echo "OUT=$BASE/drape.npz" >> "$GITHUB_ENV"
+      - uses: astral-sh/setup-uv@v6
+        if: runner.os == 'Windows'
+      - name: Install (with ZOZO's frontend and a CUDA PyTorch for training)
+        env:
+          TORCH_INDEX: ${{ inputs.torch_index }}
+        run: |
+          if [ -x /opt/venv/bin/python ]; then VPY=/opt/venv/bin/python
+          else
+            if [ "$RUNNER_OS" = "Windows" ]; then uv venv --seed --python 3.13 .venv; else "$(command -v python || command -v python3)" -m venv .venv; fi
+            if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
+            "$VPY" -m pip install -q -U pip
+          fi
+          "$VPY" -m pip install -q -e ".[zozo]"
+          "$VPY" -m pip install -q torch --index-url "$TORCH_INDEX"
+          "$VPY" -c "import torch; assert torch.cuda.is_available(), 'PyTorch sees no GPU'; print(torch.__version__, torch.cuda.get_device_name())"
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: ZOZO contact solver (native release for this machine)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          ZROOT=$("$VPY" -m orrunfx.solvers.cloth_zozo install --dest "$RUNNER_TEMP/zozo" | tail -n1)
+          echo "ORRUNFX_ZOZO_ROOT=$ZROOT" >> "$GITHUB_ENV"
+          ORRUNFX_ZOZO_ROOT="$ZROOT" "$VPY" -m orrunfx.solvers.cloth_zozo check
+      - name: Simulate training samples with ZOZO
+        if: inputs.count != '0'
+        run: |
+          "$VPY" -m orrunfx.cloth.neural.cli gen "$DATA" --start "${{ inputs.start }}" --count "${{ inputs.count }}" \
+            --backend zozo --seconds "${{ inputs.seconds }}" --steps "${{ inputs.steps }}" --device cuda:0
+      - name: Train
+        if: inputs.iterations != '0'
+        run: |
+          "$VPY" -m orrunfx.cloth.neural.cli train "$DATA" "$OUT" --iterations "${{ inputs.iterations }}" \
+            --latent "${{ inputs.latent }}" --hidden "${{ inputs.latent }}" --passes "${{ inputs.passes }}" --device cuda
+          "$VPY" -m orrunfx.cloth.neural.cli info "$OUT" > drape-report.json
+          "$VPY" -m orrunfx.cloth.neural.cli eval "$OUT" "$DATA" --limit 100 > drape-eval.json
+          mkdir -p drape-out && cp "$OUT" drape-out/drape.npz && cp drape-report.json drape-eval.json drape-out/
+          cat drape-report.json drape-eval.json
+      - name: Weights and report
+        if: inputs.iterations != '0'
+        uses: actions/upload-artifact@v4
+        with:
+          name: drape-weights
+          path: drape-out/
+
+  publish:
+    # a pre-release, so a cloud session can fetch the weights (it cannot download Actions artifacts)
+    needs: [start, drape]
+    if: inputs.iterations != '0'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: drape-weights
+          path: drape-out
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          TAG="drape-${{ github.run_id }}"
+          gh release create "$TAG" drape-out/* --repo "$GITHUB_REPOSITORY" --prerelease --target "$GITHUB_SHA" \
+            --title "Orrun Drape weights ($TAG)" --notes "Drape network trained by run ${{ github.run_id }}. Report: drape-report.json, drape-eval.json."
+
+  cleanup:
+    needs: [start, drape]
+    if: always() && needs.start.outputs.pod_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10  # one API call
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"
