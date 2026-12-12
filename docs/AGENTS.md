@@ -19,6 +19,30 @@ Groups: `scene`, `nodes`, `cloth`, `run`, `cache`, `history`, `markers`, `acoust
 
 Verified 2026-12-11 on Tora's PC: Hermes Agent 0.23.6 with Qwen 4 35B-A3B (llama.cpp) read the skill, built the gate scene, stepped 48 frames and reported light floating, neutral hovering and heavy on the floor, in 7 tool turns. If your chat template rejects `reasoning_effort: medium`, set Hermes' reasoning effort to one the template supports (low or high).
 
+## Agents work on the scene you have open
+
+When the orrun-fx app is open, `orrunfx-mcp` does not make a scene of its own: every tool runs **inside the
+app**, on the scene you are looking at. You see each change in the viewport as it happens, each call in the
+Activity log and the **Agent** panel, and an agent's edits sit on your undo history as `Agent: set heavy.density`,
+so Ctrl+Z (or *Undo last agent change* in the Agent panel) takes them back. When the agent steps the
+simulation, the viewport plays the frames.
+
+AI in orrun-fx helps when you ask and never acts on its own: the app never starts an agent. Ask it for a hint
+or a check, or ask it to build a whole scene or outfit; both are the same tools. The Agent panel's
+*Let agents work on this scene* switch pauses every agent at once; their calls are then refused with a note
+that you paused them, and your work is untouched. `orrunfx --no-agents` starts the app without the link.
+
+How it works: the app listens on `127.0.0.1` only (a random port) and writes the port and a random token to a
+file only you can read (`%LOCALAPPDATA%\orrun-fx\live.json` on Windows, `~/.local/state/orrun-fx/live.json`
+elsewhere). `orrunfx-mcp` reads it, so the same config line works for Claude and Hermes. Calls join the same
+queue as your own clicks, one at a time.
+
+- `orrunfx-mcp` (default): the open app's scene when the app is open, otherwise a private headless scene.
+- `orrunfx-mcp --live`: only the app's scene; fails if the app is not open.
+- `orrunfx-mcp --headless`: always a private scene (CI, batch jobs, experiments you don't want to see).
+- Tools `live_status` (which one you are on) and `attach_live` (move onto the app's scene after opening it,
+  without restarting the agent; `attach=false` goes back to a private scene).
+
 ## 2. Give the agent the skill
 
 The skill is a guide written for agents: units, how the node graph works, the rules that save time, recipes, and a reference of every tool and node generated from the code.
@@ -36,8 +60,15 @@ An agent that does not load skills can read the same text from the MCP resource 
 - Results are JSON.
 - A refused edit returns an error with the reason (for example `density = -5 is outside its limits [1, 50000] kg/m³`), and nothing in the scene changes. An agent can fix that one thing and retry.
 - Tool calls run one at a time against the engine, so a client that sends calls in parallel cannot corrupt the scene.
+- Live, a call returns once its change is in the app's scene (a long `step` returns when the frames are cooked).
+  If the app closes mid-session the agent is told so plainly ("the orrun-fx app stopped answering").
 
 ## Kept honest by tests
+
+`tests/agent/test_live_link.py` and `tests/app/test_agent_panel.py` run on every PR: agent calls land in the
+open window's engine with shared undo, steps move the viewport, refusals change nothing, pausing works, the
+token is required, and an agent can attach after the app opens. The UI monkey test sends agent calls in the
+middle of the artist's clicks.
 
 `tests/agent/test_skill.py` runs on every PR:
 

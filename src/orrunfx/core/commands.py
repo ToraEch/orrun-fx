@@ -256,12 +256,16 @@ class Engine(SoundCommands, AudioCommands):
         self._valid: set = set()  # objects already validated (see validate.validate_scene)
         self.autosave_path: Path | None = None
         self._autosaved_at = 0.0
+        # who is changing the scene: "" for the artist, "Agent" while the app runs an agent's command, so
+        # the shared undo history says which steps an agent made ("Agent: set density")
+        self.actor = ""
         self._geo_cache: dict = {}  # cooks for inspecting nodes (spreadsheet, display flag), apart from the scene's
         self._geo_lock = threading.Lock()
 
     # -- undo -----------------------------------------------------------------------
     def _checkpoint(self, label: str) -> None:
-        self._undo.append((label, self._before if self._before is not None else _freeze(self.scene)))
+        self._undo.append((f"{self.actor}: {label}" if self.actor else label,
+                           self._before if self._before is not None else _freeze(self.scene)))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
 
@@ -298,7 +302,8 @@ class Engine(SoundCommands, AudioCommands):
                 verify(cooked)
         except G.GraphError as e:
             raise CommandError(str(e)) from None
-        self._undo.append((label, self._before if self._before is not None else _freeze(self.scene)))
+        self._undo.append((f"{self.actor}: {label}" if self.actor else label,
+                           self._before if self._before is not None else _freeze(self.scene)))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
         # Publish a new scene object instead of changing the old one in place: the UI thread may be
