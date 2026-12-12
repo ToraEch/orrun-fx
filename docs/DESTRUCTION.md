@@ -127,6 +127,23 @@ fixed; `orrun:fastenerCount`, `orrun:fastenerSpacing`, `orrun:breakForcePerMetre
 (`orrun:form` shell, `orrun:behaviour` ductile) are listed as skipped until the crumple solver (D4). Y-up and
 `metersPerUnit` are handled.
 
+### 4. Debris, dust and sound (`destruction/debris.py`, `destruction/sound.py`, D3)
+
+Every glue break throws out small chunks (grit, shards, splinters: too small to be rigid bodies) and dust, from
+the break, with the broken pieces' velocity there plus a burst that grows with how hard the bond was loaded.
+Chunks fly, bounce off the ground (restitution 0.3) and come to rest by friction; dust is slowed by air, barely
+falls, and fades over 4 s. A breakable's `debris` and `dust` scale the amounts (3 chunks and 24 dust points
+per break, times the material's dustiness: plaster 2, brick 1.2, concrete 1, stone 0.6, timber 0.25, glass 0).
+They run in Warp kernels on fixed pools (deterministic, graph-capture safe) and do not push the pieces back.
+The viewport draws them; caches write them as animated `Points` prims `breakDebris` (with each chunk's width)
+and `breakDust`, which pyro will take as a smoke source.
+
+`destruction_sound` simulates the shot and hands every piece and rigid box to the physical sound engine
+through the same bake as the Blender bridge: each broken piece rings with its own shape, in the acoustic
+material of its structural material (or its `sound_material`); impacts, slides and rolls come from how the
+pieces move, plus a ground slab that rings too. A 20-piece concrete wall hit by a steel block renders 2 s
+(25 impacts, 50 slides, 18 stems) in about 30 s on a CPU.
+
 ### In the app, the graph and the API
 
 - **Nodes:** Breakable (a box-shaped solid with all its settings), Fracture (sets piece count, style, impact and
@@ -151,14 +168,15 @@ One pull request per finished phase.
 | --- | --- | --- |
 | D1 | Material fracture (styles, rough broken faces, proxies), breakable glue in the rigid solver, nodes, commands, caches, viewport | **Built** |
 | D2 | Constraint networks: hinges, ball and cone-twist joints, springs (soft glue), welds along seams and bolts that pop one by one; sim-ready USD import (UsdPhysics joints with `physics:breakForce` / `breakTorque`, `orrun:` materials) | **Built** (cone-twist limits and hinge angle limits later) |
-| D3 | Impact debris and dust: secondary chunks and dust points emitted where bonds break and pieces hit, feeding pyro later; fracture and debris events drive the sound engine (crack bursts, debris ticks); pieces as colliders for fluid and cloth with their real shapes | |
+| D3 | Impact debris and dust: secondary chunks and dust points emitted where bonds break, feeding pyro later; breaking pieces drive the sound engine; pieces as colliders for fluid and cloth with their real shapes | **Built** except real-shape colliders for fluid and cloth (moved to D5, with the coupler work) and debris ticks in the sound |
 | D4 | Plastic metal crumple for hull damage: an elastoplastic thin-shell solver (stretch and bend yield, rest shape that remembers dents, tearing along welds) for sheet steel and aluminium plating, driving the sound engine's crumple synthesis (`audio/modal/crumple.py`, `shell.py`) | |
 | D5 | Destruction gate: a hull section breaks apart on impact while a strapped-in pilot is thrown about; cloth collides with debris through the coupler (ROADMAP phase 2 gate) | |
 
 ## Known limits (now)
 
-- Fluid and cloth coupling still see each piece as its box (the `BoxColliders` interface); D3 gives them the
+- Fluid and cloth coupling still see each piece as its box (the `BoxColliders` interface); D5 gives them the
   real shapes.
+- Debris chunks only meet the ground, not the pieces; they make no sound of their own yet.
 - Pieces are convex hulls of their cells for collision; a piece of a hollow solid that is not convex collides as its
   hull.
 - Pieces exist from frame 0 (pre-fracture). Fracture computed at the moment of impact (dynamic fracture) is a

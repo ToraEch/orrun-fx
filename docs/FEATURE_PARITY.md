@@ -84,7 +84,7 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Tearing and bending metal in Bullet (H22) | Rigid pieces that bend before breaking | **Add**: plastic bending constraints on rigid chunks, for the ship damage shots. **Better** later with Mixed MPM for true metal | 2, 4 |
 | Car destruction tools (H21) | Auto proxies, constraints and fracture for vehicles | **Add** as a preset: "vehicle / ship hull break" with auto proxies | 4 |
 | Active / inactive and auto freeze | Pieces wake on impact, sleep when still | **Add** | 2 |
-| Debris source (secondary dust and chunks) | Emit dust and small debris where pieces break | **Add**: debris and dust emitters driven by impacts, feeding pyro and particles | 3 |
+| Debris source (secondary dust and chunks) | Emit dust and small debris where pieces break | **Built**: chunks and dust thrown out at every glue break (per-material dust, bounce and rest on the ground, deterministic, cached as USD Points for pyro and renderers). **Add**: debris from impacts without breaks, chunks hitting pieces | 2 |
 | Proxy collision geometry | Simple shapes for sims, high-res for render | **Built** for fracture pieces (padded convex proxies, detailed render meshes) | 2 |
 | RBD Bullet guided by animation | Mix keyframed and simulated pieces | **Add** (kinematic to dynamic switch) | 2 |
 | Deforming geometry transfer (post-fracture) | Drive the high-res mesh from the sim | **Covered** in the cache and render export step | 2 |

@@ -475,6 +475,8 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             self._draw_joints(vp)
         if self.show_particles:
             self._draw_particles(view, proj, light)
+        if self.show_bodies:
+            self._draw_debris(view, proj, light)
         self._draw_characters(vp, eye, light, what)
         self._vp, self._view_px = vp, (w * self.devicePixelRatioF(), h * self.devicePixelRatioF())
         self._draw_overlay_faces(vp, eye, light)
@@ -801,6 +803,32 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         GL.glUniform3f(self._u(self.p_sphere, "lightView"), *lv)
         GL.glBindVertexArray(self.vao_parts)
         GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, count)
+
+    def _draw_debris(self, view, proj, light):
+        """Debris chunks as small grey spheres and dust as fine pale specks (destruction, D3)."""
+        snap = self.snapshot
+        if snap is None:
+            return
+        for pts, radius, deep, foam in ((getattr(snap, "debris", None), max(getattr(snap, "debris_size", 0.0), 0.003),
+                                         (0.42, 0.41, 0.39), (0.62, 0.6, 0.57)),
+                                        (getattr(snap, "dust", None), 0.004, (0.7, 0.68, 0.64), (0.85, 0.83, 0.8))):
+            if pts is None or not len(pts):
+                continue
+            pos = np.ascontiguousarray(pts, np.float32)
+            spd = np.zeros(len(pos), np.float32)
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_pos)
+            GL.glBufferData(GL.GL_ARRAY_BUFFER, pos.nbytes, pos, GL.GL_STREAM_DRAW)
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_speed)
+            GL.glBufferData(GL.GL_ARRAY_BUFFER, spd.nbytes, spd, GL.GL_STREAM_DRAW)
+            GL.glUseProgram(self.p_sphere)
+            self._mat(self.p_sphere, "view", view)
+            self._mat(self.p_sphere, "proj", proj)
+            GL.glUniform1f(self._u(self.p_sphere, "radius"), radius)
+            GL.glUniform3f(self._u(self.p_sphere, "deep"), *deep)
+            GL.glUniform3f(self._u(self.p_sphere, "foam"), *foam)
+            GL.glUniform3f(self._u(self.p_sphere, "lightView"), *(view[:3, :3] @ light))
+            GL.glBindVertexArray(self.vao_parts)
+            GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, len(pos))
 
     # -- interaction (same controls as the software viewport) ------------------------------
     def wheelEvent(self, e):

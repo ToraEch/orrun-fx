@@ -219,7 +219,7 @@ _BREAKABLE_DEFAULTS = {
     "position": (0.0, 0.0, 0.5), "half_extents": (0.5, 0.1, 0.5), "rotation": (0.0, 0.0, 0.0),
     "material": "concrete", "density": 0.0, "velocity": (0.0, 0.0, 0.0), "pieces": 40, "style": "auto", "seed": 0,
     "impact": (0.0, 0.0, 0.5), "impact_focus": 0.0, "grain": (0.0, 0.0, 0.0), "detail": 0.05, "strength": 1.0,
-    "glue": "on", "anchored": "on", "sound_material": "auto",
+    "debris": 1.0, "dust": 1.0, "glue": "on", "anchored": "on", "sound_material": "auto",
 }  # fmt: skip
 
 
@@ -231,7 +231,8 @@ def breakable_from_params(name: str, p: dict) -> Breakable:
         seed=p["seed"], impact=tuple(p["impact"]) if p["impact_focus"] > 0 else None,
         impact_focus=p["impact_focus"] if p["impact_focus"] > 0 else 1.0,
         grain=tuple(p["grain"]) if any(p["grain"]) else None, detail=p["detail"], strength=p["strength"],
-        glue=p["glue"] == "on", anchored=p["anchored"] == "on", sound_material=p["sound_material"],
+        debris=p.get("debris", 1.0), dust=p.get("dust", 1.0), glue=p["glue"] == "on", anchored=p["anchored"] == "on",
+        sound_material=p["sound_material"],
     )
 
 
@@ -243,7 +244,8 @@ def breakable_params(b: Breakable) -> dict:
         "impact": b.impact if b.impact is not None else b.position,
         "impact_focus": b.impact_focus if b.impact is not None else 0.0,
         "grain": b.grain if b.grain is not None else (0.0, 0.0, 0.0), "detail": b.detail, "strength": b.strength,
-        "glue": "on" if b.glue else "off", "anchored": "on" if b.anchored else "off",
+        "debris": b.debris, "dust": b.dust, "glue": "on" if b.glue else "off",
+        "anchored": "on" if b.anchored else "off",
         "sound_material": b.sound_material,
     }  # fmt: skip
 

@@ -222,6 +222,10 @@ step(frames=24)
 list_joints()   # per joint: bonds and broken
 ```
 
+Breaks throw out debris chunks and dust (a breakable's `debris` and `dust` scale them; caches write them as
+Points). `destruction_sound(seconds=2)` renders the sound of the shot: every broken piece rings with its own
+shape and material.
+
 ### Garments, straps and hardware
 
 Cloth objects (`garment`, `strap`, `hardware`, `animated_box`) are scene objects, not graph nodes yet. Materials come from `list_materials` (sheets such as cotton, denim, leather, nylon_webbing; rigids such as brass, steel, plastic). A garment is flat sewing-pattern panels plus seams; see the `cloth_gate` preset for a full tunic.

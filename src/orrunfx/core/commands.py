@@ -877,6 +877,40 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
                 "skipped": model.skipped, "notes": model.notes}
 
     @_guarded(mutates=False)
+    def destruction_sound(self, seconds: float, out_dir: str = "", room: str = "", max_modes: int = 24,
+                          floor: bool = True, floor_material: str = "concrete") -> dict:
+        """Simulate the scene's breakables and rigid boxes from frame 0 for ``seconds`` and render the sound of
+        everything that breaks, falls and hits: each broken piece rings with its own shape in its material
+        (concrete, stone, glass, iron, wood...), plus a ground slab (``floor_material``). Writes a stem per
+        sounding piece, mix.wav, events and report.json into ``out_dir`` (a new temp folder if empty); ``room``
+        (booth, room, workshop, hangar or a baked impulse-response WAV) adds mix_room.wav. The scene is not
+        changed."""
+        import tempfile
+
+        from ..audio.modal.render import SoundSettings
+        from ..audio.modal.room import check as check_room
+        from ..destruction.sound import destruction_sound
+
+        if not V.is_number(seconds) or not (0 < seconds <= 120):
+            raise CommandError("seconds must be in (0, 120]")
+        if not isinstance(max_modes, int) or not 1 <= max_modes <= 128:
+            raise CommandError("max_modes must be from 1 to 128")
+        if not self.scene.breakables and not self.scene.rigid_boxes:
+            raise CommandError("the scene has no breakables or rigid boxes to make sound")
+        try:
+            check_room(room)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
+        out = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="orrunfx-destruction-"))
+        scene = type(self.scene).from_dict(self.scene.to_dict())
+        try:
+            return {"out_dir": str(out), **destruction_sound(
+                scene, seconds, out, SoundSettings(max_modes=max_modes, room=room or None), max_modes, floor,
+                floor_material)}
+        except (KeyError, ValueError) as e:
+            raise CommandError(str(e.args[0]) if e.args else str(e)) from None
+
+    @_guarded(mutates=False)
     def list_materials(self) -> dict:
         """The physical material library: sheet materials (cloth, leather, webbing), rigid ones (metals) and
         structural ones for breakables (concrete, glass, timber...: strength, stiffness, how they break)."""
@@ -1497,7 +1531,7 @@ COMMANDS = [
     "set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation", "get_animation",
     "evaluate_param", "sample_channel", "set_node_flag", "get_node_status",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
-    "add_joint", "remove_joint", "list_joints", "import_sim_ready",
+    "add_joint", "remove_joint", "list_joints", "import_sim_ready", "destruction_sound",
     *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
     *VISION_COMMANDS, *HEALTH_COMMANDS,
 ]  # fmt: skip

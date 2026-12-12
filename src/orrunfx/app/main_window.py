@@ -122,7 +122,8 @@ PANELS = {
     "breakable": (("Transform", ("position", "half_extents", "rotation")),
                   ("Material", ("material", "density", "velocity")),
                   ("Fracture", ("pieces", "style", "seed", "impact", "impact_focus", "grain", "detail")),
-                  ("Glue", ("glue", "strength", "anchored")), ("Sound", ("sound_material",))),
+                  ("Glue", ("glue", "strength", "anchored")), ("Debris", ("debris", "dust")),
+                  ("Sound", ("sound_material",))),
     "mesh_collider": (("Transform", ("position",)), ("Collision", ("friction", "hold"))),
 }
 OBJECT_NODES = ("rigid_box", "fluid_block", "breakable")  # node types that make an object
