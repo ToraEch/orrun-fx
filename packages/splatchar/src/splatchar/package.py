@@ -33,7 +33,7 @@ import numpy as np
 from pxr import Gf, Sdf, Usd, UsdGeom, UsdSkel, UsdVol, Vt
 
 from . import conventions as C
-from .anatomy import BODY_PLANS, Dof, JointSpec, Muscle, frustum_volume
+from .anatomy import BODY_PLANS, Dof, FatLayer, JointSpec, Muscle, Organ, frustum_volume
 from .skeleton import Skeleton, prim_name
 from .splats import SplatSet, rest_world
 
@@ -63,6 +63,8 @@ class Character:
     source: str = ""
     joint_specs: list[JointSpec] = field(default_factory=list)  # degrees of freedom and limits
     body_plan: str = "human"  # human: checked against population data; creature: structural rules only
+    organs: list[Organ] = field(default_factory=list)  # soft volumes under the muscles
+    fat_layer: FatLayer | None = None  # fat over the field body; None = the default layer
 
     def joint_spec(self, joint: str) -> JointSpec | None:
         return next((j for j in self.joint_specs if j.joint == joint), None)
@@ -221,6 +223,41 @@ def _write_anatomy(ch: Character, path: Path):
             _custom(
                 prim, f"{a}:viaOffsets", Sdf.ValueTypeNames.Float3Array, Vt.Vec3fArray([Gf.Vec3f(*o) for _, o in m.via])
             )
+    for o in ch.organs:
+        if o.joint not in paths:
+            raise ValueError(f"organ {o.name!r} on unknown joint {o.joint!r}")
+        if not st.GetPrimAtPath(f"/{ch.root}/{C.ANATOMY}/{C.ORGANS}"):
+            UsdGeom.Scope.Define(st, f"/{ch.root}/{C.ANATOMY}/{C.ORGANS}")
+        prim = st.DefinePrim(f"/{ch.root}/{C.ANATOMY}/{C.ORGANS}/{prim_name(o.name)}", "Scope")
+        a = f"{C.NS}:organ"
+        _custom(prim, f"{a}:name", S, o.name)
+        _custom(prim, f"{a}:joint", T, paths[o.joint])
+        _custom(prim, f"{a}:kind", T, o.kind)
+        _custom(prim, f"{a}:points", Sdf.ValueTypeNames.Float3Array, Vt.Vec3fArray([Gf.Vec3f(*p) for p in o.points]))
+        _custom(prim, f"{a}:radii", Sdf.ValueTypeNames.FloatArray, Vt.FloatArray(o.radii.tolist()))
+        _custom(prim, f"{a}:density", F, float(o.density))
+        _custom(prim, f"{a}:softness", F, float(o.softness))
+        _custom(prim, f"{a}:blendRadius", F, float(o.blend_radius))
+    if ch.fat_layer is not None:
+        fl = ch.fat_layer
+        prim = st.DefinePrim(f"/{ch.root}/{C.ANATOMY}/{C.FAT}", "Scope")
+        a = f"{C.NS}:fat"
+        _custom(prim, f"{a}:default", F, float(fl.default))
+        _custom(prim, f"{a}:skinBlend", F, float(fl.skin_blend))
+        owners = sorted(fl.by_owner)
+        _custom(prim, f"{a}:owners", Sdf.ValueTypeNames.StringArray, Vt.StringArray(owners))
+        _custom(prim, f"{a}:thickness", Sdf.ValueTypeNames.FloatArray, Vt.FloatArray([fl.by_owner[o] for o in owners]))
+        if fl.by_row:
+            row_owners = sorted(fl.by_row)
+            _custom(prim, f"{a}:rowOwners", Sdf.ValueTypeNames.StringArray, Vt.StringArray(row_owners))
+            _custom(
+                prim,
+                f"{a}:rowCounts",
+                Sdf.ValueTypeNames.IntArray,
+                Vt.IntArray([len(fl.by_row[o]) for o in row_owners]),
+            )
+            flat = [v for o in row_owners for v in fl.by_row[o]]
+            _custom(prim, f"{a}:rowThickness", Sdf.ValueTypeNames.FloatArray, Vt.FloatArray(flat))
     if ch.joint_specs:
         UsdGeom.Scope.Define(st, f"/{ch.root}/{C.ANATOMY}/{C.JOINTS}")
     for js in ch.joint_specs:
@@ -386,7 +423,7 @@ def publish(
     layers = ["geo", "rig"]
     _write_geo(ch, tmp / "geo.usda")
     _write_rig(ch, tmp / "rig.usda")
-    if ch.muscles or ch.joint_specs or ch.body.fat_thickness is not None:
+    if ch.muscles or ch.joint_specs or ch.organs or ch.fat_layer or ch.body.fat_thickness is not None:
         _write_anatomy(ch, tmp / "anatomy.usda")
         layers.append("anatomy")
     if ch.splats is not None or ch.fuzz is not None:
@@ -559,6 +596,39 @@ def read_character(path: str | Path | Usd.Stage) -> Character:
                 extra_segments=list(zip(extra[0::2], extra[1::2], strict=True)),
             )
         )
+    organs = []
+    oscope = stage.GetPrimAtPath(rp.AppendPath(f"{C.ANATOMY}/{C.ORGANS}"))
+    for o in oscope.GetChildren() if oscope else []:
+        a = f"{C.NS}:organ"
+        organs.append(
+            Organ(
+                name=str(g(o, f"{a}:name", o.GetName())),
+                joint=path_to_name[g(o, f"{a}:joint")],
+                points=np.asarray(g(o, f"{a}:points"), np.float64),
+                radii=np.asarray(g(o, f"{a}:radii"), np.float64),
+                kind=str(g(o, f"{a}:kind", "other")),
+                density=float(g(o, f"{a}:density", 1050.0)),
+                softness=float(g(o, f"{a}:softness", 0.5)),
+                blend_radius=float(g(o, f"{a}:blendRadius", 0.01)),
+            )
+        )
+    fat_layer = None
+    fprim = stage.GetPrimAtPath(rp.AppendPath(f"{C.ANATOMY}/{C.FAT}"))
+    if fprim:
+        a = f"{C.NS}:fat"
+        fat_layer = FatLayer(
+            default=float(g(fprim, f"{a}:default", 0.006)),
+            by_owner={
+                str(k): float(v)
+                for k, v in zip(g(fprim, f"{a}:owners", []), g(fprim, f"{a}:thickness", []), strict=True)
+            },
+            skin_blend=float(g(fprim, f"{a}:skinBlend", 0.02)),
+        )
+        flat = list(g(fprim, f"{a}:rowThickness", []))
+        at = 0
+        for o, c in zip(g(fprim, f"{a}:rowOwners", []), g(fprim, f"{a}:rowCounts", []), strict=True):
+            fat_layer.by_row[str(o)] = [float(v) for v in flat[at : at + c]]
+            at += c
     splats = fuzz = None
     for name in (C.SKIN_SPLATS, C.FUZZ_SPLATS):
         if stage.GetPrimAtPath(rp.AppendPath(f"{C.SPLATS}/{name}")):
@@ -584,4 +654,6 @@ def read_character(path: str | Path | Usd.Stage) -> Character:
         source=str(g(root, f"{C.NS}:source", "")),
         joint_specs=specs,
         body_plan=str(g(root, C.BODY_PLAN, "human")),
+        organs=organs,
+        fat_layer=fat_layer,
     )

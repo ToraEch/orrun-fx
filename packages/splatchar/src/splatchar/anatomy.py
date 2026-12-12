@@ -110,3 +110,72 @@ def frustum_volume(radii: np.ndarray, length: float) -> float:
     h = length / (len(r) - 1)
     a, b = r[:-1], r[1:]
     return float(np.sum(np.pi * h / 3 * (a * a + a * b + b * b)))
+
+
+ORGAN_KINDS = (
+    "cavity",  # body-cavity wall: pleura, intercostals, peritoneum; fills between ribs
+    "lung",
+    "heart",
+    "liver",
+    "stomach",
+    "intestine",
+    "kidney",
+    "spleen",
+    "bladder",
+    "brain",
+    "other",
+)
+
+
+@dataclass
+class Organ:
+    """A soft volume under the muscle layer: a chain of round cones fixed in one joint's frame.
+
+    One point is a sphere; more points make a lobe (a lung, the liver). ``density``
+    and ``softness`` are hints for the fat and skin simulation (how much it jiggles)."""
+
+    name: str  # e.g. "lung.L"
+    joint: str
+    points: np.ndarray  # (K, 3) metres, in the joint's bind frame
+    radii: np.ndarray  # (K,) metres
+    kind: str = "other"
+    density: float = 1050.0  # kg/m3
+    softness: float = 0.5  # 0 rigid .. 1 very soft
+    blend_radius: float = 0.01
+
+    def __post_init__(self):
+        self.points = np.asarray(self.points, np.float64).reshape(-1, 3)
+        self.radii = np.asarray(self.radii, np.float64).reshape(-1)
+        if len(self.points) != len(self.radii) or not len(self.radii):
+            raise ValueError(f"organ {self.name!r}: one radius per point")
+        if (self.radii <= 0).any():
+            raise ValueError(f"organ {self.name!r}: radii must be positive")
+        if self.kind not in ORGAN_KINDS:
+            raise ValueError(f"unknown organ kind {self.kind!r}")
+
+
+@dataclass
+class FatLayer:
+    """Subcutaneous fat for the field body: the outer surface sits ``thickness`` outside
+    each bone, organ or muscle, all blended by ``skin_blend`` so fat fills the hollows."""
+
+    default: float = 0.006  # metres
+    by_owner: dict[str, float] = field(default_factory=dict)  # muscle name, "bone:<joint>", "organ:<name>"
+    skin_blend: float = 0.02  # metres, smooth-union radius of the outer surface
+    by_row: dict[str, list[float]] = field(default_factory=dict)  # owner -> thickness per field row, from fitting
+
+    def thickness(self, owner: str) -> float:
+        return float(self.by_owner.get(owner, self.default))
+
+    def row_thickness(self, owners: list[str]) -> np.ndarray:
+        """Fat for each field row: per-row values where the fit stored them, else per owner."""
+        out = np.array([self.thickness(o) for o in owners])
+        seen: dict[str, int] = {}
+        for r, o in enumerate(owners):
+            vals = self.by_row.get(o)
+            if vals is not None:
+                i = seen.get(o, 0)
+                if i < len(vals):
+                    out[r] = vals[i]
+                seen[o] = i + 1
+        return out

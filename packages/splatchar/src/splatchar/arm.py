@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from .anatomy import Dof, JointSpec, Muscle
+from .anatomy import Dof, FatLayer, JointSpec, Muscle, Organ
 from .muscles import MuscleField
 from .package import Body, Character
 from .skeleton import Skeleton
@@ -44,11 +44,28 @@ def F(t, lat=0.0, front=0.0):
 
 
 def arm_skeleton() -> Skeleton:
-    joints = ["root", "spine01", "clavicle.L", "upperarm01.L", "lowerarm01.L", "wrist.L"]
-    pos = [np.zeros(3), CHEST, CLAVICLE, SHOULDER, ELBOW, WRIST]
+    joints = ["root", "spine01", "clavicle.L", "upperarm01.L", "lowerarm01.L", "wrist.L", "ribcage"]
+    pos = [np.zeros(3), CHEST, CLAVICLE, SHOULDER, ELBOW, WRIST, CHEST]
     bind = np.stack([np.eye(4)] * len(pos))
     bind[:, :3, 3] = pos
-    return Skeleton(joints, [-1, 0, 1, 2, 3, 4], bind)
+    return Skeleton(joints, [-1, 0, 1, 2, 3, 4, 1], bind)
+
+
+def rib_segments(levels: int = 7) -> list:
+    """Rib arcs both sides, from the spine round to the sternum, in the ribcage frame."""
+    segs = []
+    for r in range(levels):
+        z_back = 0.13 - 0.045 * r
+        a = 0.085 + 0.045 * np.sin(np.pi * (r + 1.5) / (levels + 2))  # widest mid-chest
+        b = 0.075 + 0.02 * np.sin(np.pi * (r + 1.5) / (levels + 2))
+        th = np.linspace(np.pi / 2 - 0.25, -np.pi / 2 + 0.3, 7)  # back to front, left side
+        drop = 0.05 + 0.01 * r  # ribs slope down toward the front
+        for side in (1.0, -1.0):
+            pts = [
+                (side * a * np.cos(t), 0.005 + b * np.sin(t), z_back - drop * (1 - (t + np.pi / 2) / np.pi)) for t in th
+            ]
+            segs += list(zip(pts[:-1], pts[1:], strict=True))
+    return segs
 
 
 def arm_joint_specs() -> list[JointSpec]:
@@ -66,7 +83,7 @@ def arm_joint_specs() -> list[JointSpec]:
             [],
             bone_radius=0.018,
             # vertebral column and sternum, in the spine joint's bind frame
-            extra_segments=[((0.0, 0.07, -0.30), (0.0, 0.07, 0.17)), ((0.0, -0.09, -0.05), (0.0, -0.09, 0.12))],
+            extra_segments=[((0.0, 0.07, -0.30), (0.0, 0.07, 0.17)), ((0.0, -0.075, -0.05), (0.0, -0.075, 0.12))],
         ),
         JointSpec(
             "clavicle.L",
@@ -92,7 +109,43 @@ def arm_joint_specs() -> list[JointSpec]:
             bone_radius=0.010,
         ),
         JointSpec("wrist.L", "wrist", []),  # the stand-in has no hand yet
+        JointSpec("ribcage", "other", [], bone_radius=0.007, extra_segments=rib_segments()),
     ]
+
+
+def arm_organs() -> list[Organ]:
+    """Chest and upper-abdomen organs, in the spine01 frame (chest centre at Z = 1.30)."""
+    S = "spine01"
+    return [
+        # the thoracic and abdominal wall under the ribs: two columns make an oval cross-section
+        *(
+            Organ(f"body_wall.{side}", S,
+                  np.array([(0.045, 0.005, 0.15), (0.055, 0.005, 0.05), (0.055, 0.0, -0.08), (0.05, -0.005, -0.25)])
+                  * (sx, 1.0, 1.0),
+                  [0.07, 0.097, 0.1, 0.085], kind="cavity", density=1000.0, softness=0.5)
+            for side, sx in (("L", 1.0), ("R", -1.0))
+        ),
+        Organ("lung.L", S, [(0.055, 0.01, 0.13), (0.075, 0.01, 0.03), (0.075, 0.02, -0.07)], [0.03, 0.05, 0.045],
+              kind="lung", density=300.0, softness=0.6),
+        Organ("lung.R", S, [(-0.055, 0.01, 0.13), (-0.075, 0.01, 0.03), (-0.075, 0.02, -0.07)], [0.03, 0.05, 0.045],
+              kind="lung", density=300.0, softness=0.6),
+        Organ("heart", S, [(-0.005, -0.02, 0.01), (0.025, -0.035, -0.04)], [0.042, 0.035],
+              kind="heart", density=1060.0, softness=0.2),
+        Organ("liver", S, [(-0.06, 0.0, -0.17), (0.0, -0.01, -0.18), (0.05, -0.02, -0.19)], [0.055, 0.045, 0.025],
+              kind="liver", density=1060.0, softness=0.4),
+        Organ("stomach", S, [(0.07, -0.02, -0.16), (0.04, -0.045, -0.22)], [0.035, 0.03],
+              kind="stomach", density=1000.0, softness=0.7),
+    ]  # fmt: skip
+
+
+def arm_fat() -> FatLayer:
+    """Thicker over the chest and belly, thin over the forearm."""
+    # organs sit inside the body wall and never shape the skin themselves: only the wall carries fat
+    by = {f"organ:{o.name}": 0.012 if o.kind == "cavity" else 0.0 for o in arm_organs()}
+    # ribs and spine lie inside the body wall: no fat of their own, so they never ripple the skin
+    by.update({"bone:ribcage": 0.0, "bone:spine01": 0.0, "pectoralis_major.L": 0.010, "latissimus_dorsi.L": 0.010})
+    by.update({"bone:lowerarm01.L": 0.005, "brachioradialis.L": 0.005, "pronator_teres.L": 0.005, "supinator.L": 0.005})
+    return FatLayer(default=0.007, by_owner=by, skin_blend=0.02)
 
 
 def _m(name, o_joint, i_joint, sk, o, i, peak, profile=FUSIFORM, via=(), **kw) -> Muscle:
@@ -448,6 +501,8 @@ def anatomy_arm(name: str = "AnatomyArm", splats: bool = True) -> Character:
         source="splatchar anatomy stand-in arm",
         joint_specs=specs,
         body_plan="human",
+        organs=arm_organs(),
+        fat_layer=arm_fat(),
     )
     if splats:
         from .muscles import triangles

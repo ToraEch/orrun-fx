@@ -1,5 +1,27 @@
 # Anatomy core (roadmap phase 2)
 
+**Update, 12 December 2026: the field is the body.** Tora approved the change on 11 December. Bones, organs, muscles and fat now make one signed distance field, and its outer surface is the skin. Splats ride on that surface through the simulated skin sheet, and no polygon mesh is needed. See [The field body](#the-field-body) below. The sections after it describe the phase 2 work it builds on.
+
+## The field body
+
+Code: `src/splatchar/body.py`, `src/splatchar/fit.py`, organs in `anatomy.py`.
+
+- **Layers.** Inside: bone capsules, organs and muscles, each with its own blend (`PosedBody.inner_sdf`). Outside: every row grown by its fat thickness and all blended with one wide skin blend of 2 cm, so fat fills the hollows between muscles (`PosedBody.sdf`). A round cone grown by t is again a round cone, so `PosedBody.primitives()` hands the GPU the outer rows already grown, plus per-row `fat`, `density` and `softness` for the fat and skin simulation.
+- **Organs** are chains of round cones on a joint. They carry density and softness so the simulation can make a belly jiggle more than a chest. The stand-in has a body wall (pleura, intercostals and peritoneum, which fill between the ribs), lungs, heart, liver and stomach. Organs and ribs have zero fat: they lie inside the body wall and never shape the skin themselves.
+- **Queries.** Signed distance and gradient for inner and outer surfaces, `project` onto the skin, `fat_depth`, `sample` (even points with normals, for seeding surfels), and `mesh`, a closed, outward-facing surface-nets mesh for previews and export. Grid evaluation uses a coarse pass to find the narrow band, and drops rows that cannot change a point's value. It matches the full GPU definition to 1e-6 m.
+- **Shape fitting** (`fit_body`) sizes muscles (0.5x to 2x) and fat (1 to 80 mm) so the skin matches a target surface: an MHR mesh, a scan, or another body. The residuals ask the field to read 0 on the target surface and plus or minus 5 mm at 5 mm outside and inside, which also penalises bulges the target lacks.
+  - It runs in two passes, because a surface alone cannot tell a bigger muscle from more fat over it. Pass one fits muscle sizes with even fat per part: a muscle has a belly shape, and even fat does not. Pass two keeps the muscles and lets fat vary in space, with a smoothness prior over rows within 5 cm.
+  - The idea of fitting inner tissue to an outer shape follows HIT (CVPR 2024). It is written from scratch, because HIT's code and data are research-only.
+- **Results.** On a synthetic target (biceps 1.3x, middle deltoid 0.8x, 13 mm fat over the triceps), the fit recovers all three (1.30, 0.81, 12.9 mm), and surface error drops from 1.4 mm to 0.05 mm. Fitted to the old polygon stand-in (a cylinder chest and a tube arm, not anatomical), the error drops from 10.6 mm to 6.0 mm. Several muscles hit their 0.5x or 2x limits there: the fitter is telling us the target is not a plausible body, which is the intended behaviour.
+
+| Field body: inside and skin, at rest and with elbow and shoulder flexed | Fitting: before, target (polygon stand-in), after |
+| --- | --- |
+| ![Field body](field_body.png) | ![Fit](fit.png) |
+
+**Commands:** `body_report`, `export_body_surface` (OBJ), `fit_body_shape` (target is an OBJ mesh or a package), `add_organ` and `render_body`.
+
+**Next:** a full human needs a full muscle and organ set on the MHR skeleton. The plan is to extract them from Z-Anatomy's meshes (CC BY-SA 4.0; see Data sources below), each as origin, insertion, via points and a radius profile, and then fit to MHR body shapes. Pelvis, legs, abdomen wall muscles and the head come with that.
+
 Status, 11 December 2026: distance-field muscles, the anatomy validator, MCP commands and a CPU preview renderer (`preview.py`) are in. Tested on a stand-in chest and left arm until the MHR body lands. The validator gate is met. The bulge gate is met for the muscles, and only partly for the skin, because the skin is still a stand-in (see Gate below).
 
 ## Muscles as distance-field clay

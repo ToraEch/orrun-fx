@@ -319,6 +319,147 @@ def render_anatomy(path: str, out_png: str, poses: str = "", view: str = "front"
     return {"png": str(out)}
 
 
+def write_obj(path: str, points: np.ndarray, faces: np.ndarray) -> None:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write("# splatchar field body surface, metres, Z up\n")
+        fh.writelines(f"v {p[0]:.6f} {p[1]:.6f} {p[2]:.6f}\n" for p in points)
+        fh.writelines("f " + " ".join(str(int(i) + 1) for i in f) + "\n" for f in faces)
+
+
+def read_obj(path: str) -> tuple[np.ndarray, list[list[int]]]:
+    pts, faces = [], []
+    for line in open(path, encoding="utf-8"):
+        t = line.split()
+        if not t:
+            continue
+        if t[0] == "v":
+            pts.append([float(x) for x in t[1:4]])
+        elif t[0] == "f":
+            faces.append([int(x.split("/")[0]) - 1 for x in t[1:]])
+    return np.array(pts), faces
+
+
+def _target_surface(target: str):
+    """Outer surface points and normals of a target: an OBJ mesh or a package's body mesh."""
+    from .anatomy_rules import winding_number
+    from .muscles import triangles, vertex_normals
+    from .package import Body, read_character
+
+    if target.lower().endswith(".obj"):
+        pts, faces = read_obj(target)
+        body = Body(pts, np.array([len(f) for f in faces]), np.array([i for f in faces for i in f]))
+    else:
+        body = read_character(target).body
+    P = np.asarray(body.points, np.float64)
+    T = triangles(body)
+    N = vertex_normals(P, T)
+    keep = winding_number(P, P, T) < 1.0  # drop points buried inside overlapping shells
+    return P[keep], N[keep]
+
+
+@command
+def body_report(path: str) -> dict:
+    """The field body at rest: parts, organ list, fat range, surface area and enclosed volume."""
+    from .body import BodyField
+    from .package import read_character
+
+    ch = read_character(path)
+    b = BodyField(ch).at_pose()
+    pts, quads = b.mesh(0.008)
+    tri = np.concatenate([quads[:, [0, 1, 2]], quads[:, [0, 2, 3]]])
+    p = pts[tri]
+    area = float(0.5 * np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1).sum())
+    vol = float(np.einsum("ij,ij->i", p[:, 0], np.cross(p[:, 1], p[:, 2])).sum() / 6)
+    return {
+        "rows": len(b.fat),
+        "muscles": len(ch.muscles),
+        "organs": [o.name for o in ch.organs],
+        "fat_mm": {"min": round(float(b.fat.min()) * 1000, 1), "max": round(float(b.fat.max()) * 1000, 1)},
+        "skin_blend_mm": round(b.skin_k * 1000, 1),
+        "surface_area_m2": round(area, 4),
+        "volume_litres": round(vol * 1000, 2),
+    }
+
+
+@command
+def export_body_surface(path: str, out_obj: str, voxel: float = 0.006, inner: bool = False) -> dict:
+    """Write the field body's skin (or, with inner, the bones, organs and muscles) as an OBJ mesh."""
+    from .body import BodyField
+    from .package import read_character
+
+    b = BodyField(read_character(path)).at_pose()
+    pts, quads = b.mesh(float(voxel), inner=bool(inner) and str(inner).lower() not in ("false", "0"))
+    write_obj(out_obj, pts, quads)
+    return {"obj": out_obj, "points": len(pts), "faces": len(quads)}
+
+
+@command
+def fit_body_shape(path: str, target: str, iterations: int = 20, note: str = "") -> dict:
+    """Size muscles and fat so the field body matches a target surface (an OBJ mesh or another
+    package's body mesh, already in this character's frame and pose); publishes a new version."""
+    from .fit import fit_body
+    from .package import read_character
+
+    ch = read_character(path)
+    pts, nrm = _target_surface(target)
+    fitted, res = fit_body(ch, pts, nrm, iterations=int(iterations))
+    out = _republish(path, fitted, note or "fit body shape")
+    out.update(
+        {
+            "rms_mm_before": round(res.rms_before * 1000, 2),
+            "rms_mm_after": round(res.rms_after * 1000, 2),
+            "muscle_scales": {k: round(v, 3) for k, v in res.scales.items()},
+            "fat_mm": {k: round(v * 1000, 1) for k, v in res.fat.items()},
+        }
+    )
+    return out
+
+
+@command
+def add_organ(
+    path: str,
+    name: str,
+    joint: str,
+    points: str,
+    radii: str,
+    kind: str = "other",
+    density: float = 1050.0,
+    softness: float = 0.5,
+    note: str = "",
+) -> dict:
+    """Add an organ: a chain of spheres along points (metres, in the joint's bind frame) with radii;
+    publishes a new version."""
+    from .anatomy import Organ
+    from .package import read_character
+
+    ch = read_character(path)
+    if any(o.name == name for o in ch.organs):
+        raise ValueError(f"organ {name!r} already exists")
+    ch.organs.append(
+        Organ(
+            name,
+            joint,
+            _json(points, []),
+            _json(radii, []),
+            kind=kind,
+            density=float(density),
+            softness=float(softness),
+        )
+    )
+    return _republish(path, ch, note or f"add organ {name}")
+
+
+@command
+def render_body(path: str, out_png: str, poses: str = "", view: str = "front", size: int = 384) -> dict:
+    """Render the field body for each pose: inside (bones, organs, muscles) left, skin right."""
+    from .package import read_character
+    from .preview import render_field_body
+
+    ch = read_character(path)
+    out = render_field_body(ch, out_png, _json(poses, [{}]), view=view, size=int(size))
+    return {"png": str(out)}
+
+
 @command
 def list_commands() -> dict:
     """List every command with its parameters."""

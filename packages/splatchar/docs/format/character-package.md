@@ -45,6 +45,8 @@ Choices are made for the best splat character first. InsideOut's package layout 
 | `/<Name>/Geo/Body` (rig layer) | `SkelBindingAPI` | `skel:skeleton`, identity `geomBindTransform`, `jointIndices` and `jointWeights` with up to 8 influences per point, summing to 1 |
 | `/<Name>/Anatomy/Muscles/<muscle>` | `Scope` | See Muscles below |
 | `/<Name>/Anatomy/Joints/<joint>` | `Scope` | Optional. Degrees of freedom and limits, see Joints below |
+| `/<Name>/Anatomy/Organs/<organ>` | `Scope` | Optional. Soft volumes under the muscles, see Organs below |
+| `/<Name>/Anatomy/Fat` | `Scope` | Optional. Fat layer of the field body, see Fat below |
 | `/<Name>/Splats/Skin` | `ParticleField` with `ParticleFieldKernelGaussianSurfletAPI` | Skin surfels, see Splats below |
 | `/<Name>/Splats/Fuzz` | `ParticleField3DGaussianSplat` | Full 3D Gaussians for vellus hair, fuzz, lashes; same binding primvars |
 
@@ -86,6 +88,31 @@ Optional, one `Scope` per joint that moves or that needs bone geometry. Angles a
 | `splatchar:joint:dofRest` | float[] | Anatomical-position angle of the rest pose per dof (A-pose shoulder abduction is 45) |
 | `splatchar:joint:boneRadius` | float | Optional, metres; otherwise estimated from bone length |
 | `splatchar:joint:extraSegments` | float3[] | Optional pairs of points (joint bind frame) for bone that is not a joint-to-child line, such as a scapula blade or sternum |
+
+## Organs
+
+Each organ is a chain of round cones (one point = a sphere) fixed in one joint's frame. It is part of the field body.
+
+| Attribute | Type | Meaning |
+| --- | --- | --- |
+| `splatchar:organ:name` | string | Original name, e.g. `lung.L` |
+| `splatchar:organ:joint` | token | Joint path the organ rides on |
+| `splatchar:organ:points` | float3[] | Chain points, metres, in the joint's bind frame |
+| `splatchar:organ:radii` | float[] | Radius at each point, metres |
+| `splatchar:organ:kind` | token | `cavity` (the body wall under the ribs), `lung`, `heart`, `liver`, `stomach`, `intestine`, `kidney`, `spleen`, `bladder`, `brain`, `other` |
+| `splatchar:organ:density`, `:softness` | float | kg/m3, and 0 (rigid) to 1 (very soft): hints for the fat and skin simulation |
+| `splatchar:organ:blendRadius` | float | Smooth-union radius with what came before, metres |
+
+## Fat
+
+The body's outer surface is every field row grown by its fat thickness, all blended by `skinBlend`. Thickness 0 marks a buried part (ribs inside the body wall, organs) that never shapes the skin.
+
+| Attribute | Type | Meaning |
+| --- | --- | --- |
+| `splatchar:fat:default` | float | Metres, for any part not listed |
+| `splatchar:fat:owners`, `:thickness` | string[], float[] | Thickness per part: a muscle name, `bone:<joint>` or `organ:<name>` |
+| `splatchar:fat:rowOwners`, `:rowCounts`, `:rowThickness` | string[], int[], float[] | Optional, written by shape fitting: thickness per field row of a part, in row order |
+| `splatchar:fat:skinBlend` | float | Smooth-union radius of the outer surface, metres |
 
 ## Splats
 

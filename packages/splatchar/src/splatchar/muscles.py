@@ -13,6 +13,9 @@ bone capsule is a row, folded together in row order with a polynomial smooth
 minimum. ``PosedField.primitives()`` hands those rows out as flat arrays, so a
 GPU kernel (the fat and skin sim) can evaluate exactly the same field.
 
+Organs (lungs, heart, liver...) are chains of round cones fixed in one joint's
+frame; their rows come after the bones and before the muscles.
+
 Bones are capsules from each joint to its children (plus any extra segments the
 joint spec gives, such as a scapula blade). The skeleton's parentless root has no
 bone: it is a placement node, not anatomy.
@@ -229,6 +232,21 @@ class MuscleField:
             rb.append(r)
             ks.append(BONE_K)
             owner.append(f"bone:{sk.joints[j]}")
+        for o in getattr(self.ch, "organs", []):
+            j = sk.index(o.joint)
+            pts = np.array([(world[j] @ np.r_[p, 1.0])[:3] for p in o.points])
+            if len(pts) == 1:
+                pts = np.vstack([pts, pts])
+                rads = np.r_[o.radii, o.radii]
+            else:
+                rads = o.radii
+            for s in range(len(pts) - 1):
+                rows_a.append(pts[s])
+                rows_b.append(pts[s + 1])
+                ra.append(float(rads[s]))
+                rb.append(float(rads[s + 1]))
+                ks.append(o.blend_radius if s == 0 else INNER_K)
+                owner.append(f"organ:{o.name}")
         for m in self.ch.muscles:
             path = path_points(sk, m, world)
             L = path_length(path)

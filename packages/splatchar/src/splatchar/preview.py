@@ -211,4 +211,55 @@ def render_anatomy(
     return write_png(out, np.concatenate(rows, 0))
 
 
-__all__ = ["render_anatomy", "rasterize", "write_png", "vertex_normals"]
+ORGAN = np.array([0.72, 0.42, 0.55])
+
+
+def _owner_colors(f, pts, tris):
+    """Colour each triangle by the field row nearest its centre."""
+    from .muscles import round_cone_sdf
+
+    c = pts[tris].mean(1)
+    d = np.stack([round_cone_sdf(c, f.a[r], f.b[r], f.ra[r], f.rb[r]) for r in range(len(f.ra))])
+    owner = np.array(f.owner)[d.argmin(0)]
+    cols = np.empty((len(tris), 3))
+    for name in set(owner):
+        sel = owner == name
+        cols[sel] = BONE if name.startswith("bone:") else ORGAN if name.startswith("organ:") else _muscle_color(name)
+    return cols
+
+
+def render_field_body(
+    ch,
+    out,
+    poses: list[dict] | None = None,
+    view="front",
+    size: int = 384,
+    voxel: float = 0.006,
+    center=None,
+    extent=None,
+    cutaway: bool = True,
+) -> Path:
+    """The field body, one row per pose: inside (bones, organs, muscles coloured by part)
+    on the left, the skin surface on the right. ``cutaway`` hides the near half of the skin."""
+    from .body import BodyField
+
+    poses = poses or [{}]
+    bf = BodyField(ch)
+    rows = []
+    for pose in poses:
+        b = bf.at_pose(pose_world(ch, pose.get("angles")), pose.get("activations"))
+        ip, iq = b.mesh(voxel, inner=True, project=False)
+        op, oq = b.mesh(voxel)
+        itri = np.concatenate([iq[:, [0, 1, 2]], iq[:, [0, 2, 3]]])
+        otri = np.concatenate([oq[:, [0, 1, 2]], oq[:, [0, 2, 3]]])
+        if center is None:
+            center = 0.5 * (op.min(0) + op.max(0))
+        if extent is None:
+            extent = 0.55 * float(np.max(op.max(0) - op.min(0)))
+        inner = rasterize([(ip, itri, _owner_colors(b.inner, ip, itri))], view, size, center, extent)
+        outer = rasterize([(op, otri, SKIN)], view, size, center, extent)
+        rows.append(np.concatenate([inner, outer], 1))
+    return write_png(out, np.concatenate(rows, 0))
+
+
+__all__ = ["render_anatomy", "render_field_body", "rasterize", "write_png", "vertex_normals"]

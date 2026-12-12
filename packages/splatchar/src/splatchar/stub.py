@@ -82,6 +82,8 @@ def stub_arm(name: str = "StubArm", rings: int = 29, segments: int = 16, splats:
             insertion_offset=tuple(ARM_DIR * 0.04 + np.array([0, -0.015, 0])),
             radii=np.array([0.005, 0.013, 0.014, 0.011, 0.004]),  # sits inside the skin with room for fat
             group="flexor",
+            # rides over the front of the elbow instead of bowstringing through the crease
+            via=[("upperarm01.L", tuple(ARM_DIR * (UPPER - 0.03) + np.array([0, -0.024, 0])))],
         ),
         Muscle(
             "triceps_brachii.L",
