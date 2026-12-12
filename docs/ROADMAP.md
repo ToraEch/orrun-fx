@@ -26,7 +26,7 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 - **Straps through buckles:** the attachment system is designed from the start for straps that thread through buckles, fold back, latch, and get adjusted on camera. It is built in stages:
   1. Fixed attachments: a strap end pinned to a buckle or plate (phase 2).
   2. Sliding attachments: a strap slides through a loop or buckle frame with friction, so it can be tightened or loosened by pulling (phase 2). **Built** on the ZOZO backend: buckle frames with one or two slots, straps laid through a path (threaded and folded back), fixed buckles; the strap slides by contact friction, a pulled tail cinches a loop.
-  3. Switchable constraints: latches, snaps and pins that engage or release at a chosen frame or when parts touch, keyframable or triggered by a character's hand (stretch goal).
+  3. Switchable constraints: latches, snaps and pins that engage or release at a chosen frame or when parts touch, keyframable or triggered by a character's hand (stretch goal). **Built** in part, by contact on ZOZO: a buckle's prong through a punched strap hole holds the strap, and keyframed hardware (a tongue swinging out of its hole) releases it at a chosen time. Still to come: engaging on touch and snaps.
   4. Interactive adjustment: a character tightens or unbuckles a strap in a shot, driven by animation contacts (stretch goal). Until then, animate the adjustment with a rig and let the sim handle the loose parts.
 
 **Progress:** the cloth engine's first milestone is in (pattern garments, sewing, straps, hardware, materials, animated colliders, VBD adapter in the coupler) with its own cloth gate: see [CLOTH.md](CLOTH.md). The ZOZO contact solver is in as the core cloth backend and holds stiff leather at its real stiffness. Describe an outfit is in (a sentence becomes a sewn, belted, layered outfit with hanging items, with its own outfit gate), now with trousers, hoods, stand collars and a JSON Schema for agents and vision models. Straps now slide through buckle frames (stage 2 below). Characters from InsideOut's USD packages are now cloth colliders, skinned per frame through a shot. Next: sizing garments from a character's measurements, latches, mesh hardware, destruction. Garment checklist against Marvelous Designer: [GARMENT_PARITY.md](GARMENT_PARITY.md).
@@ -100,6 +100,15 @@ Also approved (proposed by Claude):
 | Checkpoints and resume | Save full sim state at any frame; change a parameter and re-sim from there instead of frame 0 | Phase 2 |
 | Live link | Stream sims into Blender, Unreal and Omniverse while they cook, for layout and lighting | Phase 3 |
 | Scan and photo to garment | Turn a scanned or photographed garment into flat sewing patterns ready for cloth sim | Phase 4 |
+
+## Film audio track (approved December 2026)
+
+| Item | What it does | Status |
+| --- | --- | --- |
+| Set acoustics | Bake how a Blender set sounds with Steam Audio, from the same material tags as the sims; IRs per camera and source (docs/AUDIO.md) | Built |
+| Event-conditioned foley | Sim sound events (hits, scrapes, splashes) drive a fine-tuned Stable Audio SFX model so foley lands on the frame | Next |
+| Creature voice kit | Designed base voices, voice conversion and lip-sync retraining for the film's non-human species | After foley |
+| Physical sound engine | Modal impact synthesis from the sims (`orrunfx.audio.modal`) | In progress |
 
 ## Windows app track (runs alongside every phase)
 

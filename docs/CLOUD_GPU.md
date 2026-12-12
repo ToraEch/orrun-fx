@@ -96,8 +96,9 @@ free local 4090. Nothing else waits for it.
 | Checks, nightly, soak, big sims (`gpu-tests`), renders up to 30 min (`look-test`) | short | the local 4090 if it is idle with no job queued for it; otherwise its own 4090 pod at once |
 | Renders over 30 min (`look-test` with render_minutes > 30) | long | the local 4090, waiting for it if busy; a pod only if it is offline or force_cloud is set |
 
-- No cap on pods running at once: each short run starts its own. Push runs no longer queue behind
-  each other either (each has its own concurrency group); a new PR push still cancels that PR's older run.
+- No cap on pods running at once: each short run starts its own. A newer commit cancels the
+  older run of the same PR or of main (the cleanup job still stops its pod), so back-to-back merges
+  don't stack up GPU runs; hand-started runs never cancel each other.
 - Pod card: an RTX 4090. A faster card (`FAST_GPU`, an RTX 5090; H100 or B200 only by hand and never for renders) only for a job estimated at over an hour on
   a 4090 (`est_minutes` input, `runpod.py pick-gpu`). If it would still run over 30 minutes on the
   faster card, ask Tora first and go ahead if there is no reply within 10 minutes (`approved` input);

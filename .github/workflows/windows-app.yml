@@ -8,6 +8,12 @@ on:
   pull_request:
   workflow_dispatch:
 
+# One run per PR and one for main: a newer commit cancels the older run still going (on main the
+# newest merge covers the older ones, and every PR already passed these checks before merging).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
 permissions:
   contents: read
 
