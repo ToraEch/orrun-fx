@@ -352,7 +352,7 @@ def pilot_scene(shot: Shot, a: dict, workdir: Path, device: str | None = None):
     """Pass-2 scene, its timeline and the dressing summary."""
     from ..cloth.describe import parse_outfit
     from ..cloth.outfit import dress
-    from ..scene.scene import AnimatedBox, Attachment, MeshCollider, Scene, Settings, Strap
+    from ..scene.scene import AnimatedBox, Attachment, Keyframe, MeshCollider, Scene, Settings, Strap
 
     points, tris = load_body()
     tl = Timeline(shot, a, points)
@@ -378,9 +378,10 @@ def pilot_scene(shot: Shot, a: dict, workdir: Path, device: str | None = None):
         straps.append(name)
     parked = {p.name: p.parked for p in pod_pieces()}
     for name, half in zip(a["names"], a["half"], strict=True):
-        keys = tl.piece_keys(name, hold, parked.get(name, (0.0, 0.0, 0.0)))
-        if name == "rock":
-            keys = keys[:1]
+        if name == "rock":  # stays where it is (the launch offset is for the pod only)
+            keys = [Keyframe(0.0, tuple(float(v) for v in a["q"][0, a["names"].index(name), :3]))]
+        else:
+            keys = tl.piece_keys(name, hold, parked.get(name, (0.0, 0.0, 0.0)))
         s.add(AnimatedBox(name, tuple(map(float, half)), keys))
     return s, tl, hold, {**summary, "restraints": straps}
 

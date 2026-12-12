@@ -145,3 +145,13 @@ def test_whole_gate_coarse(tmp_path):
     report = json.loads((tmp_path / "shot" / "report.json").read_text())
     assert report["passed"] == ok
     assert ok, [f"{n}: {d}" for n, p, d in checks if not p]
+
+
+def test_only_the_pod_is_launched_the_rock_stays_put(tmp_path):
+    pytest.importorskip("pxr")
+    a = _fake_hull()
+    s, tl, hold, _ = P.pilot_scene(P.Shot(resolution=0.08), a, tmp_path)
+    rock = next(b for b in s.animated_boxes if b.name == "rock")
+    assert len(rock.keys) == 1 and rock.keys[0].position == pytest.approx(COARSE.rock_centre)
+    bed = next(b for b in s.animated_boxes if b.name == "bed")
+    assert bed.keys[-1].time == pytest.approx(hold + tl.shot0 + (len(a["q"]) - 1) / P.FPS_A)
