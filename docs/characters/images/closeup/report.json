@@ -19,12 +19,12 @@
  "renders": [
   {
    "shot": "face_close_studio",
-   "before_s": 2.86,
-   "after_s": 2.37,
-   "poly_s": 24.77,
+   "before_s": 3.05,
+   "after_s": 2.69,
+   "poly_s": 27.84,
    "cycles": {
-    "seconds": 12.6,
-    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 9.6 s"
+    "seconds": 11.9,
+    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 8.8 s"
    },
    "mask_px": 1045519,
    "metrics": {
@@ -39,24 +39,24 @@
      "highlight_peak": 0.935
     },
     "after": {
-     "speckle": 0.0028,
-     "chroma_noise": 0.222,
+     "speckle": 0.0027,
+     "chroma_noise": 0.221,
      "clipped": 0.0,
-     "psnr_db": 30.48,
-     "ssim": 0.9669,
+     "psnr_db": 30.71,
+     "ssim": 0.9671,
      "wet": 0.0028,
-     "spec_share": 0.0563,
-     "highlight_peak": 0.286
+     "spec_share": 0.0561,
+     "highlight_peak": 0.285
     },
     "poly": {
      "speckle": 0.0043,
-     "chroma_noise": 0.341,
+     "chroma_noise": 0.34,
      "clipped": 0.0,
-     "psnr_db": 30.09,
-     "ssim": 0.969,
+     "psnr_db": 30.4,
+     "ssim": 0.9693,
      "wet": 0.003,
-     "spec_share": 0.056,
-     "highlight_peak": 0.294
+     "spec_share": 0.0558,
+     "highlight_peak": 0.292
     },
     "cycles": {
      "speckle": 0.0037,
@@ -70,12 +70,12 @@
   },
   {
    "shot": "face_close_sunset",
-   "before_s": 1.93,
-   "after_s": 1.95,
-   "poly_s": 20.29,
+   "before_s": 1.9,
+   "after_s": 1.91,
+   "poly_s": 22.61,
    "cycles": {
-    "seconds": 9.6,
-    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 8.0 s"
+    "seconds": 8.4,
+    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 6.6 s"
    },
    "mask_px": 1045522,
    "metrics": {
@@ -90,24 +90,24 @@
      "highlight_peak": 2.855
     },
     "after": {
-     "speckle": 0.0026,
-     "chroma_noise": 0.171,
+     "speckle": 0.0025,
+     "chroma_noise": 0.169,
      "clipped": 0.0,
-     "psnr_db": 24.66,
-     "ssim": 0.9554,
-     "wet": 0.0068,
-     "spec_share": 0.1058,
-     "highlight_peak": 0.988
+     "psnr_db": 26.26,
+     "ssim": 0.9636,
+     "wet": 0.0066,
+     "spec_share": 0.1019,
+     "highlight_peak": 0.948
     },
     "poly": {
      "speckle": 0.0032,
-     "chroma_noise": 0.2,
+     "chroma_noise": 0.199,
      "clipped": 0.0,
-     "psnr_db": 24.59,
-     "ssim": 0.9548,
-     "wet": 0.0073,
-     "spec_share": 0.1065,
-     "highlight_peak": 1.018
+     "psnr_db": 26.32,
+     "ssim": 0.9637,
+     "wet": 0.0071,
+     "spec_share": 0.1024,
+     "highlight_peak": 0.974
     },
     "cycles": {
      "speckle": 0.0031,
@@ -121,12 +121,12 @@
   },
   {
    "shot": "face_studio",
-   "before_s": 1.93,
-   "after_s": 1.98,
-   "poly_s": 13.44,
+   "before_s": 1.92,
+   "after_s": 1.92,
+   "poly_s": 12.88,
    "cycles": {
-    "seconds": 8.3,
-    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 6.8 s"
+    "seconds": 7.7,
+    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 6.0 s"
    },
    "mask_px": 488745,
    "metrics": {
@@ -142,23 +142,23 @@
     },
     "after": {
      "speckle": 0.0044,
-     "chroma_noise": 0.312,
+     "chroma_noise": 0.311,
      "clipped": 0.0,
-     "psnr_db": 29.07,
-     "ssim": 0.96,
+     "psnr_db": 29.49,
+     "ssim": 0.9607,
      "wet": 0.0063,
-     "spec_share": 0.0566,
-     "highlight_peak": 0.332
+     "spec_share": 0.0563,
+     "highlight_peak": 0.33
     },
     "poly": {
      "speckle": 0.0061,
-     "chroma_noise": 0.434,
+     "chroma_noise": 0.433,
      "clipped": 0.0,
-     "psnr_db": 28.84,
-     "ssim": 0.9659,
+     "psnr_db": 29.29,
+     "ssim": 0.9666,
      "wet": 0.0062,
-     "spec_share": 0.058,
-     "highlight_peak": 0.376
+     "spec_share": 0.0576,
+     "highlight_peak": 0.374
     },
     "cycles": {
      "speckle": 0.0051,
@@ -171,7 +171,7 @@
    }
   }
  ],
- "build_s": 9.3,
+ "build_s": 12.4,
  "splats": 600000,
  "sheet_particles": 52653,
  "face_surfels": {
@@ -199,7 +199,8 @@
     0.75
    ],
    "wrinkle_depth_m": 3e-05,
-   "specular_aa": false
+   "specular_aa": false,
+   "multi_bounce": false
   },
   "after": {
    "dual_lobe": [
@@ -212,7 +213,8 @@
     0.8
    ],
    "wrinkle_depth_m": 2e-05,
-   "specular_aa": true
+   "specular_aa": true,
+   "multi_bounce": true
   }
  },
  "roughness": {
@@ -223,7 +225,7 @@
   "face_close_studio": {
    "speckle": {
     "before": 0.0052,
-    "after": 0.0028,
+    "after": 0.0027,
     "cycles": 0.0037,
     "closer": "after"
    },
@@ -235,61 +237,61 @@
    },
    "glassy": {
     "before": 0.0733,
-    "after": 0.0563,
+    "after": 0.0561,
     "cycles": 0.063,
     "closer": "after"
    },
    "wet_peak": {
     "before": 0.935,
-    "after": 0.286,
+    "after": 0.285,
     "cycles": 0.285,
     "closer": "after"
    },
    "psnr_db": {
     "before": 27.25,
-    "after": 30.48,
-    "poly": 30.09
+    "after": 30.71,
+    "poly": 30.4
    },
    "ssim": {
     "before": 0.9366,
-    "after": 0.9669,
-    "poly": 0.969
+    "after": 0.9671,
+    "poly": 0.9693
    }
   },
   "face_close_sunset": {
    "speckle": {
     "before": 0.0057,
-    "after": 0.0026,
+    "after": 0.0025,
     "cycles": 0.0031,
     "closer": "after"
    },
    "wet": {
     "before": 0.0315,
-    "after": 0.0068,
+    "after": 0.0066,
     "cycles": 0.0084,
     "closer": "after"
    },
    "glassy": {
     "before": 0.1465,
-    "after": 0.1058,
+    "after": 0.1019,
     "cycles": 0.1281,
     "closer": "before"
    },
    "wet_peak": {
     "before": 2.855,
-    "after": 0.988,
+    "after": 0.948,
     "cycles": 1.124,
     "closer": "after"
    },
    "psnr_db": {
     "before": 24.82,
-    "after": 24.66,
-    "poly": 24.59
+    "after": 26.26,
+    "poly": 26.32
    },
    "ssim": {
     "before": 0.9353,
-    "after": 0.9554,
-    "poly": 0.9548
+    "after": 0.9636,
+    "poly": 0.9637
    }
   },
   "face_studio": {
@@ -307,25 +309,25 @@
    },
    "glassy": {
     "before": 0.0696,
-    "after": 0.0566,
+    "after": 0.0563,
     "cycles": 0.066,
     "closer": "before"
    },
    "wet_peak": {
     "before": 0.994,
-    "after": 0.332,
+    "after": 0.33,
     "cycles": 0.388,
     "closer": "after"
    },
    "psnr_db": {
     "before": 27.45,
-    "after": 29.07,
-    "poly": 28.84
+    "after": 29.49,
+    "poly": 29.29
    },
    "ssim": {
     "before": 0.9323,
-    "after": 0.96,
-    "poly": 0.9659
+    "after": 0.9607,
+    "poly": 0.9666
    }
   }
  }
