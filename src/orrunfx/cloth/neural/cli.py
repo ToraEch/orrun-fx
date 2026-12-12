@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """orrunfx-drape: make drape training data with our cloth engine, train the network, check it.
 
-    orrunfx-drape gen DIR --start 0 --count 500 [--backend zozo] [--seconds 3] [--steps 8] [--seed 0]
+    orrunfx-drape gen DIR --start 0 --count 500 [--backend zozo] [--seconds 3] [--steps 8] [--batch 4] [--seed 0]
     orrunfx-drape train DIR OUT.npz [--iterations 20000] [--latent 64] [--passes 8] [--device cuda]
     orrunfx-drape eval WEIGHTS.npz DIR [--limit 50]
     orrunfx-drape info WEIGHTS.npz
@@ -27,6 +27,8 @@ def main(argv=None) -> int:
     g.add_argument("--seconds", type=float, default=3.0)
     g.add_argument("--steps", type=int, default=8)
     g.add_argument("--device", default=None)
+    g.add_argument("--batch", type=int, default=1, help="garments sharing one simulation (each on its own mannequin)")
+    g.add_argument("--time-limit", type=float, default=600.0, help="seconds one simulation may run before it is dropped")
 
     t = sub.add_parser("train", help="train the drape network on a sample folder")
     t.add_argument("folder")
@@ -54,7 +56,7 @@ def main(argv=None) -> int:
     if a.cmd == "gen":
         from .data import generate
 
-        report = generate(a.folder, a.start, a.count, a.seed, a.backend, a.seconds, a.steps, a.device)
+        report = generate(a.folder, a.start, a.count, a.seed, a.backend, a.seconds, a.steps, a.device, a.batch, a.time_limit)
         print(json.dumps({k: v for k, v in report.items() if k != "failed"} | {"failed": len(report["failed"])}))
         return 0
     if a.cmd == "train":

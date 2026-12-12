@@ -46,6 +46,10 @@ orrunfx-drape info drape.npz
   on, and two machines can share one dataset by splitting the id range. Samples already in the folder are
   kept. A sample whose seams did not close (wider than 15 mm) is kept but marked not ok, and training
   leaves it out.
+- `--batch N` puts N garments in one simulation, each on its own mannequin 2.5 m apart (stored as if it
+  stood alone). A small garment leaves the GPU mostly idle, and ZOZO allows one run per machine, so this is
+  how one machine makes several samples at once. A simulation past `--time-limit` seconds (default 600,
+  times the square root of the batch size) is stopped, and its garments are retried one at a time.
 - Every 20th sample is held out. `eval` drapes them with the network and reports the mean distance to
   ZOZO's result, the widest seam gap after clean-up and the time per drape.
 - Training writes a checkpoint (`drape.npz.ckpt`) every 1000 iterations; running the same command again
@@ -59,6 +63,7 @@ runs on the PC, and for how long).
 
 | Machine | Speed |
 | --- | --- |
+| Data, ZOZO on the 4090, one garment per run | about 70 to 100 s per sample (3 s simulated); a few take 200 s, and a blown-up garment can run for half an hour, hence the time limit |
 | Data, VBD on the CPU (tests only) | about 35 to 60 s per sample (1 s simulated, 500 to 1100 vertices) |
 | Network on the CPU, numpy | about 0.3 s (width 32) to 0.7 s (width 64) per drape of 1100 vertices; the clean-up adds about 35 ms |
 

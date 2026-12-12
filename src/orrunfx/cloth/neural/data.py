@@ -122,51 +122,85 @@ class Sample:
                        BodyCloud(z["body_points"], z["body_normals"]), json.loads(str(z["spec"])), json.loads(str(z["info"])))  # fmt: skip
 
 
-def simulate(spec: dict, backend: str = "zozo", seconds: float = 3.0, steps: int = 8, device: str | None = None) -> Sample:
+SPACING = 2.5  # [m] between mannequins when several garments share one simulation
+TIME_LIMIT = 600.0  # [s] wall time for one simulation; a run past it is stopped and its samples dropped
+
+
+def simulate(spec: dict, backend: str = "zozo", seconds: float = 3.0, steps: int = 8, device: str | None = None,
+             time_limit: float = TIME_LIMIT) -> Sample:  # fmt: skip
     """Dress the mannequin in ``spec``, run the cloth engine and keep ``steps`` evenly spaced snapshots."""
+    return simulate_batch([spec], backend, seconds, steps, device, time_limit)[0]
+
+
+def simulate_batch(specs: list[dict], backend: str = "zozo", seconds: float = 3.0, steps: int = 8,
+                   device: str | None = None, time_limit: float = TIME_LIMIT) -> list[Sample]:  # fmt: skip
+    """Several garments in one simulation, each on its own mannequin ``SPACING`` apart along x.
+
+    A GPU solver spends most of a small garment's frame on fixed costs, so sharing one run between a few
+    garments makes data several times faster. ZOZO also allows one run per machine, so this is how one
+    machine makes several samples at once. Raises ``TimeoutError`` past ``time_limit`` seconds.
+    """
     from ...core.simulation import Simulation
     from ...scene.scene import Scene
     from ..outfit import Outfit, dress
 
-    o = Outfit.from_dict(spec)
     scene = Scene()
     scene.settings.cloth_backend = backend
     if device:
         scene.settings.device = device
-    dress(scene, o)
-    if len(scene.garments) != 1:
-        raise ValueError("a training sample holds exactly one garment")
-    garment = scene.garments[0]
-    graph, layout = ClothGraph.from_garment(garment)
-    body = BodyCloud.from_boxes(scene.animated_boxes, 0.0)
+    names, x_of = [], []
+    for j, spec in enumerate(specs):
+        o = Outfit.from_dict({**spec, "name": f"{spec.get('name', 'd')}{j}"})
+        o.body.position = (j * SPACING, 0.0)
+        before = len(scene.garments)
+        dress(scene, o)
+        if len(scene.garments) != before + 1:
+            raise ValueError("a training sample holds exactly one garment")
+        names.append(scene.garments[-1].name)
+        x_of.append(j * SPACING)
+    parts = []
+    for name, spec, x in zip(names, specs, x_of, strict=True):
+        garment = next(g for g in scene.garments if g.name == name)
+        graph, layout = ClothGraph.from_garment(garment)
+        prefix = name.rsplit("_", 1)[0] + "_"
+        boxes = [b for b in scene.animated_boxes if b.name.startswith(prefix)]
+        # samples are stored as if the mannequin stood at the origin, the same for every batch slot
+        shift = np.array([x, 0.0, 0.0])
+        body = BodyCloud.from_boxes(boxes, 0.0)
+        parts.append((name, spec, graph, layout - shift, BodyCloud(body.points - shift, body.normals), shift))
     t0 = time.time()
     sim = Simulation(scene)
     try:
         cloth = sim.solvers["cloth"]
-        start = np.asarray(cloth.positions(garment.name), np.float64).copy()
-        if start.shape != layout.shape:
-            raise RuntimeError(f"solver holds {len(start)} vertices, the pattern {len(layout)}")
+        starts = [np.asarray(cloth.positions(n), np.float64) - sh for n, _, _, _, _, sh in parts]
+        for (n, _, _g, layout, _, _), st in zip(parts, starts, strict=True):
+            if st.shape != layout.shape:
+                raise RuntimeError(f"solver holds {len(st)} vertices of {n}, the pattern {len(layout)}")
         total = max(steps, int(round(seconds * scene.settings.fps)))
         marks = {int(round(k * total / steps)): k for k in range(1, steps + 1)}
-        snaps = np.zeros((steps, *layout.shape))
+        snaps = [np.zeros((steps, *p[3].shape)) for p in parts]
         times = np.zeros(steps)
-        finite = True
         for f in range(1, total + 1):
+            if time.time() - t0 > time_limit:
+                raise TimeoutError(f"stopped after {time.time() - t0:.0f} s at frame {f} of {total}")
             sim.step(1)
             if f in marks:
-                x = np.asarray(cloth.positions(garment.name), np.float64)
-                finite &= bool(np.isfinite(x).all())
-                snaps[marks[f] - 1] = x
                 times[marks[f] - 1] = f / scene.settings.fps
-            if not finite:
-                break
-        gap = float(cloth.seam_gap(garment.name)) if finite else float("inf")
+                for (n, *_, sh), sn in zip(parts, snaps, strict=True):
+                    sn[marks[f] - 1] = np.asarray(cloth.positions(n), np.float64) - sh
+        gaps = [float(cloth.seam_gap(p[0])) for p in parts]
     finally:
         sim.close()
-    info = {"backend": getattr(cloth, "backend_name", type(cloth).__name__), "seconds": total / scene.settings.fps,
-            "wall_seconds": round(time.time() - t0, 2), "seam_gap": gap, "vertices": len(layout),
-            "start_offset": float(np.abs(start - layout).max()), "ok": bool(finite and gap < OK_SEAM_GAP)}  # fmt: skip
-    return Sample(graph, start, snaps, times, body, spec, info)
+    wall = (time.time() - t0) / len(parts)
+    out = []
+    for (_n, spec, g, layout, body, _), st, sn, gap in zip(parts, starts, snaps, gaps, strict=True):
+        finite = bool(np.isfinite(sn).all())
+        gap = gap if finite else float("inf")
+        info = {"backend": type(cloth).__name__, "seconds": total / scene.settings.fps, "wall_seconds": round(wall, 2),
+                "batch": len(parts), "seam_gap": gap, "vertices": len(layout), "start_offset": float(np.abs(st - layout).max()),
+                "ok": bool(finite and gap < OK_SEAM_GAP)}  # fmt: skip
+        out.append(Sample(g, st, sn, times.copy(), body, spec, info))
+    return out
 
 
 def sample_path(folder: str, index: int) -> str:
@@ -174,33 +208,46 @@ def sample_path(folder: str, index: int) -> str:
 
 
 def generate(folder: str, start: int, count: int, seed: int = 0, backend: str = "zozo", seconds: float = 3.0,
-             steps: int = 8, device: str | None = None, log=print) -> dict:  # fmt: skip
+             steps: int = 8, device: str | None = None, batch: int = 1, time_limit: float = TIME_LIMIT, log=None) -> dict:  # fmt: skip
     """Simulate samples ``start`` .. ``start + count - 1`` into ``folder``; ones already there are kept.
 
     Sample i always uses outfit seed ``seed * 1_000_003 + i``, so a split or resumed run makes the same data.
+    ``batch`` garments share each simulation. A batch that fails or runs past ``time_limit`` is retried one
+    garment at a time, so one bad garment costs only itself.
     """
+    log = log or (lambda m: print(m, flush=True))  # flushed, so a CI log shows each sample as it lands
     os.makedirs(folder, exist_ok=True)
-    made, skipped, failed, t0 = 0, 0, [], time.time()
-    for i in range(start, start + count):
-        path = sample_path(folder, i)
-        if os.path.exists(path):
-            skipped += 1
-            continue
-        spec = random_outfit(seed * 1_000_003 + i)
+    made, failed, t0 = 0, [], time.time()
+    todo = [i for i in range(start, start + count) if not os.path.exists(sample_path(folder, i))]
+    skipped = count - len(todo)
+
+    def run(ids: list[int]) -> None:
+        nonlocal made
+        specs = [random_outfit(seed * 1_000_003 + i) for i in ids]
         try:
-            s = simulate(spec, backend, seconds, steps, device)
+            samples = simulate_batch(specs, backend, seconds, steps, device, time_limit * len(ids) ** 0.5)
         except Exception as e:  # a garment the engine refuses is logged and skipped, not fatal to the run
-            failed.append({"index": i, "error": f"{type(e).__name__}: {e}"})
-            log(f"sample {i}: failed ({type(e).__name__}: {e})")
-            continue
-        s.info["index"] = i
-        s.save(path)
-        made += 1
-        p = s.spec["pieces"][0]
-        flag = "" if s.info["ok"] else " (not ok)"
-        log(f"sample {i}: {p['kind']} {p.get('length')} {p['material']}, {s.info['vertices']} vertices, "
-            f"{s.info['wall_seconds']:.1f} s, seam gap {s.info['seam_gap'] * 1000:.1f} mm{flag}")  # fmt: skip
-    report = {"made": made, "skipped": skipped, "failed": failed, "seconds": round(time.time() - t0, 1)}
+            if len(ids) > 1:
+                log(f"samples {ids[0]}-{ids[-1]}: {type(e).__name__}: {e}; retrying one at a time")
+                for i in ids:
+                    run([i])
+                return
+            failed.append({"index": ids[0], "error": f"{type(e).__name__}: {e}"})
+            log(f"sample {ids[0]}: failed ({type(e).__name__}: {e})")
+            return
+        for i, s in zip(ids, samples, strict=True):
+            s.info["index"] = i
+            s.save(sample_path(folder, i))
+            made += 1
+            p = s.spec["pieces"][0]
+            flag = "" if s.info["ok"] else " (not ok)"
+            log(f"sample {i}: {p['kind']} {p.get('length')} {p['material']}, {s.info['vertices']} vertices, "
+                f"{s.info['wall_seconds']:.1f} s, seam gap {s.info['seam_gap'] * 1000:.1f} mm{flag}")  # fmt: skip
+
+    for k in range(0, len(todo), max(1, batch)):
+        run(todo[k : k + max(1, batch)])
+    report = {"made": made, "skipped": skipped, "failed": failed, "seconds": round(time.time() - t0, 1),
+              "seconds_per_sample": round((time.time() - t0) / max(1, made), 1), "batch": batch}  # fmt: skip
     with open(os.path.join(folder, f"generate_{start:06d}_{start + count - 1:06d}.json"), "w") as f:
         json.dump(report, f, indent=1)
     return report

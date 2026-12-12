@@ -241,14 +241,40 @@ def test_a_vbd_simulation_becomes_a_sample():
     assert s.times.tolist() == pytest.approx([3 / 24, 6 / 24])
 
 
+@pytest.mark.slow
+def test_garments_sharing_one_simulation_are_stored_as_if_alone(tmp_path):
+    other = {**SKIRT, "resolution": 0.08, "pieces": [{"kind": "cape", "length": "knee"}]}
+    one = D.simulate({**SKIRT, "resolution": 0.08}, backend="vbd", seconds=0.25, steps=2)
+    two = D.simulate_batch([{**SKIRT, "resolution": 0.08}, other], backend="vbd", seconds=0.25, steps=2)
+    assert [s.info["batch"] for s in two] == [2, 2] and two[1].spec["pieces"][0]["kind"] == "cape"
+    # the second mannequin stood 2.5 m along x, but its sample is stored at the origin like the first
+    assert abs(two[1].layout[:, 0].mean()) < 0.3 and abs(two[1].body.points[:, 0].mean()) < 0.3
+    assert np.allclose(two[0].layout, one.layout) and np.allclose(two[0].snapshots, one.snapshots, atol=2e-3)
+
+
+def test_a_simulation_past_its_time_limit_is_dropped_and_logged(tmp_path, monkeypatch):
+    calls = []
+
+    def slow(specs, *a, **k):
+        calls.append(len(specs))
+        raise TimeoutError("stopped after 601 s")
+
+    monkeypatch.setattr(D, "simulate_batch", slow)
+    lines = []
+    rep = D.generate(str(tmp_path), 0, 3, backend="vbd", batch=3, log=lines.append)
+    assert calls == [3, 1, 1, 1]  # the batch, then each garment alone
+    assert rep["made"] == 0 and [f["index"] for f in rep["failed"]] == [0, 1, 2]
+    assert "retrying one at a time" in lines[0]
+
+
 @pytest.mark.zozo
 def test_a_zozo_simulation_becomes_a_sample(tmp_path):
     from orrunfx.solvers import cloth_zozo as Z
 
     if not Z.available()[0]:
         pytest.skip("ZOZO contact solver not installed (set ORRUNFX_ZOZO_ROOT)")
-    rep = D.generate(str(tmp_path), 0, 1, seed=0, backend="zozo", seconds=1.0, steps=4)
-    assert rep["made"] == 1, rep
+    rep = D.generate(str(tmp_path), 0, 2, seed=0, backend="zozo", seconds=1.0, steps=4, batch=2)
+    assert rep["made"] == 2, rep
     s = D.Sample.load(D.sample_path(str(tmp_path), 0))
     assert np.isfinite(s.snapshots).all() and s.info["start_offset"] < 1e-4
-    assert D.generate(str(tmp_path), 0, 1, seed=0, backend="zozo")["skipped"] == 1
+    assert D.generate(str(tmp_path), 0, 2, seed=0, backend="zozo")["skipped"] == 2

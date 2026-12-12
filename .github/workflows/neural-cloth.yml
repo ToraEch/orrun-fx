@@ -25,6 +25,12 @@ on:
       steps:
         description: Snapshots per sample (the network's steps per drape)
         default: "8"
+      batch:
+        description: Garments sharing one ZOZO run (each on its own mannequin)
+        default: "4"
+      gen_minutes:
+        description: Stop making samples after this many minutes (training still runs)
+        default: "540"
       iterations:
         description: Training iterations (0 = only make data)
         default: "20000"
@@ -162,9 +168,12 @@ jobs:
           ORRUNFX_ZOZO_ROOT="$ZROOT" "$VPY" -m orrunfx.solvers.cloth_zozo check
       - name: Simulate training samples with ZOZO
         if: inputs.count != '0'
+        # samples already made stay; a run stopped here keeps them, and training goes on with what exists
+        timeout-minutes: ${{ fromJSON(inputs.gen_minutes) }}
+        continue-on-error: true
         run: |
           "$VPY" -m orrunfx.cloth.neural.cli gen "$DATA" --start "${{ inputs.start }}" --count "${{ inputs.count }}" \
-            --backend zozo --seconds "${{ inputs.seconds }}" --steps "${{ inputs.steps }}" --device cuda:0
+            --backend zozo --seconds "${{ inputs.seconds }}" --steps "${{ inputs.steps }}" --batch "${{ inputs.batch }}" --device cuda:0
       - name: Train
         if: inputs.iterations != '0'
         run: |
