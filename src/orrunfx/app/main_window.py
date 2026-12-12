@@ -317,6 +317,7 @@ class MainWindow(QMainWindow):
         self._update_undo_buttons()
         self._show_pipeline()
         self._fill_create()
+        self._build_shelf()
         self._hint_areas = {self.viewport: "viewport", self.node_view.viewport(): "nodes", self.slider: "timeline",
                             self.outliner.viewport(): "outliner"}
         for w in self._hint_areas:
@@ -372,7 +373,7 @@ class MainWindow(QMainWindow):
         self.act_max = A("Toggle Maximize Area", lambda: self.toggle_maximize(self.area_under_cursor() or "viewport"),
                          "Ctrl+Space", "fullscreen_enter")  # fmt: skip
         self.act_about = A("About orrun-fx", self.about)
-        self.act_start = A("Start Screen", lambda: self.show_start_screen(), None, "file_new",
+        self.act_start_screen = A("Start Screen", lambda: self.show_start_screen(), None, "file_new",
                            tip="New scene, templates, recent scenes and checks of this PC")
         self.act_components = A("Components…", self.show_components, None, "file_refresh",
                                 tip="Download and check the outside tools and models orrun-fx uses")
@@ -394,6 +395,93 @@ class MainWindow(QMainWindow):
             if w.shortcut:
                 A(f"{w.name} Workspace", lambda _=False, n=w.name: self.set_workspace(n), w.shortcut)
 
+    def _build_scene_menus(self, menu) -> None:
+        """Add, Object, Select, View, Simulate and Render: every scene command, with its shortcut (Blender's order)."""
+        A = self._act
+        self.act_add_box = A("Rigid Box", lambda: self.add_object("rigid_box"), None, "mesh_cube",
+                             tip="A rigid box in the tank, ready to simulate")
+        self.act_add_fluid = A("Fluid Block", lambda: self.add_object("fluid_block"), None, "matfluid",
+                               tip="A block of fluid in the tank")
+        self.add_node_menu = QMenu("Node")
+        self.add_node_menu.setIcon(icon("nodetree"))
+        self.add_node_menu.aboutToShow.connect(self._fill_add_node_menu)
+        self.add_menu = menu("Add", [self.act_add_box, self.act_add_fluid, None, self.add_node_menu, None,
+                                     self.act_import_character, self.act_marker])
+        self.act_move = A("Move", lambda: self.set_tool("move"), None, "empty_arrows", tip="Move tool  (G)")
+        self.act_delete = A("Delete", self.delete_selected, None, "trash", tip="Delete the selection  (X)")
+        self.act_hide = A("Hide / Show", self.toggle_selected_hidden, "H", "hide_off",
+                          tip="Hide the selected object in the viewport, or show it again")
+        self.act_show_all = A("Show All", self.show_all, "Alt+H", "hide_off")
+        self.act_props = A("Properties", lambda: (self.params_dock.show(), self.show_props("object")), None,
+                           "properties", tip="Open the selected object's properties")
+        self.object_menu = menu("Object", [self.act_move, self.act_delete, None, self.act_hide, self.act_show_all,
+                                           None, self.act_props])
+        self.act_select_tool = A("Select Tool", lambda: self.set_tool("select"), None, "select_set",
+                                 tip="Select tool  (W)")
+        self.act_select_none = A("Select None", self.deselect, "Alt+A", "x")
+        self.act_select_next = A("Next Object", lambda: self.select_step(1), None, "frame_next")
+        self.act_select_prev = A("Previous Object", lambda: self.select_step(-1), None, "frame_prev")
+        self.select_objects_menu = QMenu("Objects")
+        self.select_objects_menu.aboutToShow.connect(self._fill_select_menu)
+        self.select_menu = menu("Select", [self.act_select_tool, self.act_select_none, None, self.act_select_next,
+                                           self.act_select_prev, None, self.select_objects_menu])
+        self.view_menu = menu("View", [])
+        self.view_menu.aboutToShow.connect(self._fill_view_menu)
+        self.act_autocook = A("Auto-cook", lambda on: self.autocook_btn.setChecked(on), None, "file_refresh",
+                              checkable=True, checked=True, tip="Re-simulate after each edit")
+        self.simulate_menu = menu("Simulate", [self.act_play, self.act_next, self.act_prev, self.act_start,
+                                               self.act_end, None, self.act_reset, self.act_cook, self.act_cancel,
+                                               None, self.act_autocook, self.loop_btn, self.realtime_btn])
+        self.act_save_image = A("Save Viewport Image…", self.save_viewport_image, "F12", "render_animation",
+                                tip="Save the viewport as it looks now as a PNG")
+        self.act_flipbook = A("Render Flipbook…", self.render_flipbook, "Ctrl+F12", "render_animation",
+                              tip="Save every cooked frame of the play range as a PNG sequence, as the viewport shows it")
+        self.render_menu = menu("Render", [self.act_save_image, self.act_flipbook])
+
+    def _fill_add_node_menu(self) -> None:
+        m = self.add_node_menu
+        m.clear()
+        for a in self.node_view.add_menu().actions():
+            m.addAction(a) if not a.isSeparator() else m.addSection(a.text())
+
+    def _fill_select_menu(self) -> None:
+        m = self.select_objects_menu
+        m.clear()
+        names = self.engine.scene.object_names()
+        for n in names:
+            a = m.addAction(n, lambda n=n: self.select(n))
+            a.setCheckable(True)
+            a.setChecked(n == self.selected)
+        if not names:
+            m.addAction("No objects").setEnabled(False)
+
+    def _fill_view_menu(self) -> None:
+        m = self.view_menu
+        m.clear()
+        for key, icon_name, label in VIEWS:
+            m.addAction(icon(icon_name), f"{label} View", lambda k=key: self.set_view(k))
+        m.addAction(icon("zoom_all"), "Frame All", self.frame_all).setShortcut(QKeySequence("F"))
+        m.addSeparator()
+        sh = m.addMenu(icon("shading_rendered"), "Shading")
+        for key, icon_name, label, tip in SHADINGS:
+            a = sh.addAction(icon(icon_name), label, lambda k=key: self.set_shading(k))
+            a.setCheckable(True)
+            a.setChecked(self.viewport.shading == key)
+            a.setToolTip(tip)
+        ov = m.addMenu(icon("overlay"), "Overlays")
+        for key, icon_name, label in DISPLAY:
+            a = ov.addAction(icon(icon_name), label)
+            a.setCheckable(True)
+            a.setChecked(self.display_buttons[key].isChecked())
+            a.toggled.connect(lambda on, k=key: self.set_display(k, on))
+        m.addSeparator()
+        a = m.addAction(icon("tool_settings"), "Shelf", lambda: self.set_shelf_visible(not self.shelf_visible()))
+        a.setCheckable(True)
+        a.setChecked(self.shelf_visible())
+        m.addAction(self.act_max)
+        m.addAction(self.act_search)
+        m.addAction(self.act_start_screen)
+
     def _build_topbar(self):
         bar = QFrame()
         bar.setObjectName("topbar")
@@ -411,7 +499,7 @@ class MainWindow(QMainWindow):
             b.setObjectName("menu")
             b.setText(title)
             b.setPopupMode(QToolButton.InstantPopup)
-            m = QMenu(b)
+            m = QMenu(title, b)
             for it in items:
                 if it is None:
                     m.addSeparator()
@@ -419,13 +507,29 @@ class MainWindow(QMainWindow):
                     m.addMenu(it)
                 else:
                     m.addAction(it)
+            m.setTearOffEnabled(True)  # every menu can be torn off into a floating palette (dashed line on top)
+            m.setToolTipsVisible(True)
             b.setMenu(m)
             h.addWidget(b)
+            self.top_menus.append(b)
             return m
 
+        self.top_menus: list[QToolButton] = []
+        # narrow windows fold every menu into one button (Blender's collapsed menus)
+        self.menus_btn = QToolButton()
+        self.menus_btn.setObjectName("menu")
+        self.menus_btn.setText("☰")
+        self.menus_btn.setToolTip("Menus")
+        self.menus_btn.setAccessibleName("Menus")
+        self.menus_btn.setPopupMode(QToolButton.InstantPopup)
+        self.menus_btn.setMenu(QMenu(self.menus_btn))
+        self.menus_btn.menu().aboutToShow.connect(self._fill_menus_btn)
+        self.menus_btn.hide()
+        h.addWidget(self.menus_btn)
         self.file_menu = menu("File", [self.act_new, self.act_open, self.act_save, None, self.act_new_character,
-                      self.act_import_character, None, self.act_quit])
+                                       self.act_import_character, None, self.act_quit])
         menu("Edit", [self.act_undo, self.act_redo, None, self.act_search])
+        self._build_scene_menus(menu)
         self.preset_actions: dict[str, QAction] = {}
         group = QActionGroup(self)
         group.setExclusive(True)
@@ -450,7 +554,7 @@ class MainWindow(QMainWindow):
             self.presets_menu.addSeparator() if a is None else self.presets_menu.addAction(a)
         self.file_menu.insertMenu(self.file_menu.actions()[1], self.presets_menu)
         self.window_menu = menu("Window", [self.act_max])
-        menu("Help", [self.act_start, self.act_components, None, self.act_about])
+        menu("Help", [self.act_start_screen, self.act_components, None, self.act_about])
         h.addSpacing(16)
 
         # workspace tabs
@@ -1057,6 +1161,7 @@ class MainWindow(QMainWindow):
             "Off: edits only rebuild frame 0; press Play to cook.", checkable=True, object_name="toggle",
             text="Auto-cook")
         self.autocook_btn.setChecked(True)
+        self.autocook_btn.toggled.connect(lambda on: self.act_autocook.setChecked(on))
         hd.add(self.autocook_btn)
         hd.stretch()
         self.play_btn = icon_button("play", "Play / pause  (Space)", self.toggle_play)
@@ -1425,6 +1530,7 @@ class MainWindow(QMainWindow):
         self.cook_label.setText(f"Cooking {start} / {frame}")
         for w in (self.cook_label, self.cook_bar, self.cancel_btn):
             w.setVisible(True)
+        self._show_cook_badge(f"Live preview · cooking {start} / {frame}")
         self.send("step", frames=frame - start, cook=self.cook_id)
 
     def cancel_cook(self) -> None:
@@ -1440,6 +1546,7 @@ class MainWindow(QMainWindow):
         self.slider.update()
         for w in (self.cook_label, self.cook_bar, self.cancel_btn):
             w.setVisible(False)
+        self._show_cook_badge(None)
         if message:
             self.notice(message)
 
@@ -2146,6 +2253,7 @@ class MainWindow(QMainWindow):
         if self.cooking is not None:
             self.cook_bar.setValue(snap.frame)
             self.cook_label.setText(f"Cooking {snap.frame} / {self.cooking['target']}")
+            self._show_cook_badge(f"Live preview · cooking {snap.frame} / {self.cooking['target']}")
         self._show(snap)
 
     def _scrub(self, frame: int) -> None:
@@ -2295,6 +2403,128 @@ class MainWindow(QMainWindow):
         name = item.data(0, Qt.UserRole)
         if name and column == 1:
             self.set_hidden(name, name not in self.viewport.hidden)
+
+    def toggle_selected_hidden(self) -> None:
+        if self.selected:
+            self.set_hidden(self.selected, self.selected not in self.viewport.hidden)
+        else:
+            self.notice("Select an object to hide it", 3000)
+
+    def show_all(self) -> None:
+        for name in list(self.viewport.hidden):
+            self.set_hidden(name, False)
+
+    def select_step(self, step: int) -> None:
+        """Select the next (or previous) object in outliner order, wrapping around."""
+        names = self.engine.scene.object_names()
+        if not names:
+            return
+        i = names.index(self.selected) if self.selected in names else (-1 if step > 0 else 0)
+        self.select(names[(i + step) % len(names)])
+
+    # -- render menu: what the viewport shows, saved as pictures --------------------------------------
+    def save_viewport_image(self, path: str | None = None) -> str | None:
+        if not path:
+            path, _ = QFileDialog.getSaveFileName(self, "Save Viewport Image", "viewport.png", "PNG image (*.png)")
+        if not path:
+            return None
+        ok = self.view_thumbnail().save(path)
+        self.notice(f"Saved {path}" if ok else f"Could not write {path}", 5000)
+        return path if ok else None
+
+    def render_flipbook(self, folder: str | None = None) -> list[str]:
+        """Every cooked frame in the play range, as the viewport draws it, to folder/frame_0000.png...."""
+        from pathlib import Path
+
+        if not folder:
+            folder = QFileDialog.getExistingDirectory(self, "Render Flipbook: pick a folder")
+        if not folder:
+            return []
+        lo, hi = self.slider.range_in, self.slider.range_out
+        frames = [f for f in sorted(self.frames) if lo <= f <= hi]
+        if not frames:
+            self.notice("Nothing cooked in the play range yet: press Play or Cook to End first", 6000)
+            return []
+        Path(folder).mkdir(parents=True, exist_ok=True)
+        out, keep = [], self.slider.value()
+        for f in frames:
+            self._show(self.frames[f])
+            QApplication.processEvents()
+            p = str(Path(folder) / f"frame_{f:04d}.png")
+            if self.view_thumbnail().save(p):
+                out.append(p)
+        self._scrub(keep)
+        self.notice(f"Flipbook: {len(out)} frames in {folder}", 6000)
+        return out
+
+    # -- shelf ---------------------------------------------------------------------------------------------
+    def _build_shelf(self) -> None:
+        from . import shelf as SH
+
+        self.shelf = SH.Shelf(self.viewport)
+        self.shelf.setStyleSheet(SH.stylesheet())
+        SH.apply_actions(self.shelf, {
+            "box": lambda: self.add_object("rigid_box"), "fluid": lambda: self.add_object("fluid_block"),
+            "character": lambda: self.import_character(), "marker": lambda: self.add_marker(),
+            "play": self.toggle_play, "reset": self.reset, "cook": lambda: self.cook_to(self.slider.range_out),
+            "cancel": self.cancel_cook, "solid": lambda: self.set_shading("solid"),
+            "lit": lambda: self.set_shading("lit"), "debug": lambda: self.set_shading("debug"),
+            "frame": self.frame_all,
+        })  # fmt: skip
+        self.shelf.hideRequested.connect(lambda: self.set_shelf_visible(False))
+        self.shelf.floatToggled.connect(self.set_shelf_floating)
+        self.shelf.move(10, 10)
+        self.shelf.adjustSize()
+        self.viewport.on_drop = self._on_tool_drop
+        visible = self.settings is None or str(self.settings.value("shelf/visible", "true")).lower() != "false"
+        self.shelf.setVisible(visible)
+
+    def shelf_visible(self) -> bool:
+        return not self.shelf.isHidden()
+
+    def set_shelf_visible(self, on: bool) -> None:
+        self.shelf.setVisible(on)
+        if on:
+            self.shelf.raise_()
+        if self.settings is not None:
+            self.settings.setValue("shelf/visible", "true" if on else "false")
+
+    def set_shelf_floating(self, on: bool) -> None:
+        """Tear the shelf off into its own small window, or put it back over the viewport."""
+        pos = self.shelf.mapToGlobal(self.shelf.rect().topLeft())
+        if on:
+            self.shelf.setParent(self, Qt.Tool | Qt.WindowStaysOnTopHint)
+            self.shelf.setWindowTitle("Shelf")
+            self.shelf.move(pos)
+        else:
+            self.shelf.setParent(self.viewport)
+            self.shelf.move(10, 10)
+        self.shelf.show()
+        if self.shelf.float_btn.isChecked() != on:
+            self.shelf.float_btn.setChecked(on)
+
+    def _on_tool_drop(self, key: str, position) -> None:
+        if key == "box" and position is not None:
+            self._on_add(position)
+
+    def _show_cook_badge(self, text: str | None) -> None:
+        """The live preview badge over the viewport while a cook runs (frames show as they finish)."""
+        b = getattr(self, "cook_badge", None)
+        if b is None:
+            b = self.cook_badge = QLabel(self.viewport)
+            b.setObjectName("cookBadge")
+            b.setAttribute(Qt.WA_TransparentForMouseEvents)
+            b.setStyleSheet(f"QLabel#cookBadge {{ background: rgba(24,24,24,220); color: {TOKENS['text']};"
+                            f" border: 1px solid {TOKENS['state.cooking']}; border-radius: 12px; padding: 5px 14px; }}")
+        if not text:
+            b.hide()
+            return
+        b.setText(f"<span style='color:{TOKENS['state.cooking']}'>●</span>&nbsp; {text}"
+                  f"&nbsp;&nbsp;<span style='color:{TOKENS['text.faint']}'>Esc stops</span>")
+        b.adjustSize()
+        b.move((self.viewport.width() - b.width()) // 2, self.viewport.height() - b.height() - 14)
+        b.show()
+        b.raise_()
 
     def set_hidden(self, name: str, hidden: bool) -> None:
         (self.viewport.hidden.add if hidden else self.viewport.hidden.discard)(name)
@@ -2864,9 +3094,16 @@ class MainWindow(QMainWindow):
     # The top bar narrows in steps so nothing ever overlaps or elides (1366 px laptops, half-screen windows).
     TOPBAR_SEARCH = ("Search actions, presets, objects…     Ctrl K", "Search…   Ctrl K", "")
 
+    def _fill_menus_btn(self) -> None:
+        m = self.menus_btn.menu()
+        m.clear()
+        for b in self.top_menus:
+            m.addMenu(b.menu())
+
     def _topbar_folds(self):
         tabs = list(self.workspace_buttons.values()) + self.tab_rules
-        return [("search", 1), ("scene", None), ("search", 2), ("tabs", tabs), ("badge", self.repeat_badge)]
+        return [("search", 1), ("scene", None), ("menus", None), ("search", 2), ("tabs", tabs),
+                ("badge", self.repeat_badge)]
 
     def _fit_topbar(self) -> None:
         b = getattr(self, "palette_button", None)
@@ -2882,10 +3119,14 @@ class MainWindow(QMainWindow):
         # unfold everything, then fold the most optional parts until the bar fits the window
         search(0)
         self.scene_label.show()
-        for wdg in self._topbar_folds()[3][1]:
+        for wdg in dict(self._topbar_folds())["tabs"]:
             wdg.show()
+        for mb in self.top_menus:
+            mb.show()
+        self.menus_btn.hide()
         self.ws_menu_btn.hide()
         self.repeat_badge.show()
+
         def fits():  # measured fresh after each fold
             b.updateGeometry()
             self.topbar_layout.invalidate()
@@ -2899,6 +3140,10 @@ class MainWindow(QMainWindow):
                 search(what)
             elif kind == "scene":
                 self.scene_label.hide()
+            elif kind == "menus":
+                for mb in self.top_menus:
+                    mb.hide()
+                self.menus_btn.show()
             elif kind == "tabs":
                 for wdg in what:
                     wdg.hide()
