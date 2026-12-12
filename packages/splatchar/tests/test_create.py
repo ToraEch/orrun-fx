@@ -236,9 +236,12 @@ def test_real_mhr_sliders():
     b = mhr_basis(MHRModel.load(None, 1))
     assert b.size == 45 and b.blocks["head"] == (20, 40)
     s = slider_set(b)
+    sd_cm = {d["id"]: d["cm_per_unit"] for d in s.describe(None)}
     for sid in ("height", "chest", "nose_length", "jaw_width"):
         r = s.solve(None, {sid: 1.5})
-        assert r["error"] < 0.1, sid
+        c = np.asarray(r["identity"])
+        why = f"{sid}: error {r['error']}, 1 sigma = {sd_cm[sid]} cm, max |coef| {np.abs(c).max():.2f}, {r['achieved']}"
+        assert r["error"] < 0.1, why
 
 
 def test_family_batch_members_keep_exact_bodies(sliders, tmp_path):
