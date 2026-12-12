@@ -47,21 +47,35 @@ def _traits(fam: Family, traits) -> dict:
 @command
 def family_create(path: str, name: str = "Family", species: str = "human", assets: str = "", lod: int = 0) -> dict:
     """Start an empty family in folder ``path``. species "human" uses MHR topology: the bundled LOD 4 body,
-    or MHR's own LOD with its identity shapes when ``lod`` (and ``assets`` or MHR_ASSETS) is given."""
-    ref = {"kind": species}
-    if lod:
-        ref.update(lod=int(lod), assets=assets)
+    or MHR's own LOD with its identity shapes when ``lod`` (and ``assets`` or MHR_ASSETS) is given. Any
+    other species: the path of its ``species.json`` (see docs/characters/family-traits.md)."""
+    import os
+
     from .tree import _species_from_json
 
-    fam = Family(_species_from_json(ref), name, ref)
+    if species == "human":
+        ref = {"kind": "human"}
+        if lod:
+            ref.update(lod=int(lod), assets=assets)
+    else:
+        sfile = Path(species).resolve()
+        fdir = Path(path).resolve()
+        try:
+            rel = os.path.relpath(sfile, fdir)
+        except ValueError:  # another drive on Windows
+            rel = str(sfile)
+        ref = {"kind": "file", "path": rel.replace(os.sep, "/")}
+    fam = Family(_species_from_json(ref, Path(path).resolve()), name, ref)
     out = fam.save(path)
     return {"path": str(out), "species": fam.species.to_json()}
 
 
 @command
 def family_species(path: str) -> dict:
-    """The family's species: every trait with its kind, heritability, label, crossover sharpness and range."""
-    return _load(path).species.to_json()
+    """The family's species: every trait with its kind, heritability, label, crossover sharpness and range,
+    and the age, sex and health sliders with their ranges."""
+    sp = _load(path).species
+    return {**sp.to_json(), "sliders": sp.sliders().to_json() if sp.has_sliders() else {}}
 
 
 @command
@@ -73,15 +87,20 @@ def family_add_founder(
     traits: dict | None = None,
     demo_seed: int = -1,
     height: float = 0.0,
+    modifiers: dict | None = None,
 ) -> dict:
     """Add a hand-made member. ``mesh``: an OBJ of its rest body on the species topology (default the
     species base; ``demo_seed`` >= 0 makes a random demo face instead). ``traits``: {trait: value} for
-    colours, numbers, choices and seeds, e.g. {"skin_tone": [62, 14, 20], "eye_colour": [35, 6, 22]}."""
+    colours, numbers, choices and seeds, e.g. {"skin_tone": [62, 14, 20], "eye_colour": [35, 6, 22]}.
+    ``modifiers``: how old, which sex and how healthy the body and colours given are, e.g. {"age": 70,
+    "sex": 1, "weight": 0.5}; they are taken off so children inherit the neutral adult."""
+    from ..commands import _json
+
     fam = _load(path)
     t = _traits(fam, traits)
     if height:
         t["height"] = height
-    fam.add_founder(member, _body_from(fam, mesh, demo_seed, height), name, **t)
+    fam.add_founder(member, _body_from(fam, mesh, demo_seed, height), name, _json(modifiers, {}), **t)
     fam.save(path)
     return fam.summary(member)
 
@@ -136,6 +155,27 @@ def family_set_member(
     changed = fam.changes(before)
     fam.save(path)
     return {"member": fam.summary(member), "changed": changed}
+
+
+@command
+def family_set_modifiers(
+    path: str,
+    member: str,
+    age: float = -1.0,
+    sex: float = -9.0,
+    weight: float = -9.0,
+    fitness: float = -9.0,
+    frailty: float = -1.0,
+) -> dict:
+    """Age, sex and health sliders for one member, applied on top of what it inherited (never passed on).
+    age 0..100 years, sex -1 female .. +1 male, weight and fitness -1 .. +1, frailty 0 .. 1 (ill health).
+    Omitted sliders keep their value. Returns the member's standing height and colours as they look."""
+    fam = _load(path)
+    mods = {"age": age, "sex": sex, "weight": weight, "fitness": fitness, "frailty": frailty}
+    keep = {"age": -1.0, "sex": -9.0, "weight": -9.0, "fitness": -9.0, "frailty": -1.0}
+    fam.set_modifiers(member, **{k: v for k, v in mods.items() if v != keep[k]})
+    fam.save(path)
+    return fam.summary(member)
 
 
 @command
@@ -219,3 +259,71 @@ def family_render(path: str, out_png: str, members: str = "", view: str = "head"
     fam = _load(path)
     ids = [m.strip() for m in members.split(",") if m.strip()] if isinstance(members, str) else list(members)
     return render_sheet(fam, out_png, ids or None, size=size, region="body" if view == "body" else "head")
+
+
+@command
+def family_shape_edit(
+    path: str, member: str, region: str, scale: list | None = None, offset: list | None = None
+) -> dict:
+    """Resize one face or body region of a member (``scale`` [x, y, z] about its centre) and move it
+    (``offset`` [x, y, z] metres; X left, -Y front, Z up). On a founder it reshapes the founder and every
+    relative who inherited that region follows; on anyone else it becomes an override of the region."""
+    from .edit import shape_edit
+
+    fam = _load(path)
+    changed = shape_edit(fam, member, region, scale or (1.0, 1.0, 1.0), offset or (0.0, 0.0, 0.0))
+    fam.save(path)
+    return {"member": member, "region": region, "status": fam.resolve()[member]["status"][region], "changed": changed}
+
+
+@command
+def family_presets() -> dict:
+    """Named face and body presets: label, region edits and sliders each one applies."""
+    from .edit import presets
+
+    return {"presets": presets()}
+
+
+@command
+def family_apply_preset(path: str, member: str, preset: str, amount: float = 1.0) -> dict:
+    """Apply a preset to a member (``amount`` scales it; negative applies its opposite)."""
+    from .edit import apply_preset
+
+    fam = _load(path)
+    changed = apply_preset(fam, member, preset, amount)
+    fam.save(path)
+    return {"member": fam.summary(member), "changed": changed}
+
+
+@command
+def family_batch(
+    path: str,
+    count: int,
+    seed: int = 0,
+    parents: str = "",
+    ranges: dict | None = None,
+    prefix: str = "bg",
+    variation: float = 0.6,
+) -> dict:
+    """Make ``count`` background characters. With ``parents`` ("a,b"): siblings. Without: unrelated
+    members drawn from the species' variation. ``ranges``: {"height": [1.60, 1.90], "age": [20, 60],
+    "sex": [-1, 1] or "either", "weight": [-0.5, 0.5], ...}. Member i gets seed ``seed + i``, so Reroll is
+    family_set_member with another seed (siblings) or a new batch (founders)."""
+    from ..commands import _json
+    from .edit import add_batch
+
+    fam = _load(path)
+    ps = [p.strip() for p in parents.split(",") if p.strip()] if isinstance(parents, str) else list(parents)
+    names = add_batch(fam, int(count), int(seed), ps or None, _json(ranges, {}), prefix, float(variation))
+    fam.save(path)
+    return {"members": names, "summaries": [fam.summary(n) for n in names]}
+
+
+@command
+def family_member_mesh(path: str, member: str) -> dict:
+    """A member's rest mesh: points [[x, y, z], ...] in metres and faces (the same for every member and
+    edit). From Python, ``splatchar.family.edit.member_mesh`` returns numpy arrays and caches families."""
+    from .edit import member_mesh
+
+    m = member_mesh(path, member)
+    return {"points": np.round(m["points"], 6).tolist(), "faces": m["faces"].tolist()}

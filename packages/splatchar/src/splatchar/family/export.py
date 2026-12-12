@@ -58,7 +58,7 @@ def member_character(family, mid: str, name: str = ""):
         body,
         Skeleton(list(rig["joints"]), list(rig["parents"]), bind),
         [],
-        body_model=sp.meta.get("topology", "custom"),
+        body_model="mhr" if sp.meta.get("topology") == "mhr" or sp.meta.get("mesh") == "mhr" else "custom",
         measurements={"height_cm": round(height * 100, 2)},
         source=f"family '{family.name}', member '{mid}' ({lineage}); species {sp.name}: {sp.source}",
     )

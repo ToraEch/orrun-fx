@@ -13,7 +13,7 @@ Pure numpy: nothing here imports torch, scipy or the MHR assets at module level.
 """
 
 from .inherit import gain, inherit_value, trait_rng
-from .species import Species, TraitSpec, human_species
+from .species import Species, TraitSpec, human_species, load_species
 from .tree import Family
 
 __all__ = [
@@ -23,5 +23,6 @@ __all__ = [
     "gain",
     "human_species",
     "inherit_value",
+    "load_species",
     "trait_rng",
 ]

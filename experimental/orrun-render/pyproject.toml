@@ -1,0 +1,33 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "orrunrender"
+version = "0.1.0"
+description = "Orrun Render (experimental): a GPU path tracer for Gaussian splats and polygon meshes, built on NVIDIA Warp"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+dependencies = ["warp-lang>=1.20", "numpy"]
+
+[project.optional-dependencies]
+# Cycles benchmark: Blender's Python module (its wheels need the matching Python, e.g. bpy 5.3 = Python 3.13)
+bench = ["bpy", "flip-evaluator", "mitsuba"]  # mitsuba: the spectral reference (R2)
+dev = ["pytest", "pytest-timeout"]
+
+[project.scripts]
+orrunrender = "orrunrender.cli:main"
+orrunrender-bench = "orrunrender.bench.run:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/orrunrender"]  # includes data/cie.npz
+
+[tool.pytest.ini_options]
+pythonpath = ["src"]
+testpaths = ["tests"]
+markers = [
+  "cycles: needs Blender's bpy module (skipped when it is not installed)",
+  "gpu: needs CUDA; runs with ORRUNRENDER_GPU=1",
+  "mitsuba: needs Mitsuba 3 (skipped when it is not installed)",
+]
