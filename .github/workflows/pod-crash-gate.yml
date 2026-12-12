@@ -58,7 +58,7 @@ jobs:
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
-          FORCE_CLOUD: ${{ inputs.force_cloud || false }}
+          FORCE_CLOUD: ${{ inputs.force_cloud || contains(github.event.head_commit.message, '[pod]') }}  # '[pod]' in a pushed commit message skips the 4090
           RENDER_MINUTES: ${{ inputs.render_minutes || '25' }}
           GH_ACTIONS_TOKEN: ${{ github.token }}
           PYTHONPATH: src
