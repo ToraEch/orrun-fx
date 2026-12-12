@@ -62,6 +62,9 @@ class PaintScene:
     # display use it; masks and procedurals stay on the rest pose, so paint follows the skin
     posed_positions: np.ndarray | None = None  # (N, 3)
     posed_rotations: np.ndarray | None = None  # (N, 4) wxyz
+    # optional UDIM uv of each sample (texels have their own; surfels get the mesh's through a
+    # PaintLink), so maps painted in UV space (the "udim" source and mask) reach every sample
+    uv: np.ndarray | None = None  # (N, 2)
 
     def __post_init__(self):
         self.positions = np.asarray(self.positions, np.float64)
@@ -164,6 +167,9 @@ class PaintScene:
         data.update({f"base__{k}": v.astype(np.float32) for k, v in self.base.items()})
         data.update({f"bake__{k}": v.astype(np.float32) for k, v in self.bakes.items()})
         data.update({f"layer__{k}": v.astype(np.float32) for k, v in arrays.items()})
+        if self.uv is not None:
+            data["uv"] = self.uv.astype(np.float32)
+        data.update({k: np.asarray(v) for k, v in self._extra_arrays().items() if v is not None})
         if self.posed_positions is not None:
             data["posed__positions"] = self.posed_positions.astype(np.float32)
             data["posed__rotations"] = self.posed_rotations.astype(np.float32)
@@ -196,7 +202,21 @@ class PaintScene:
         sc.layers = layers_from_json(header.get("stack", []), pre("layer__"))
         if "posed__positions" in grab:
             sc.posed_positions, sc.posed_rotations = grab["posed__positions"], grab["posed__rotations"]
+        sc.uv = grab.get("uv")
+        if sc.meta.get("domain") == "texels" and cls is PaintScene:
+            from .texels import TexelScene
+
+            return TexelScene._from_extra(sc, pre("texels__"))
         return sc
+
+    def _extra_arrays(self) -> dict:
+        """Arrays a subclass keeps in the project file (TexelScene: the mesh and texel map)."""
+        return {}
+
+    @property
+    def domain(self) -> str:
+        """What the samples are: "surfels" (splats) or "texels" (a mesh's UDIM texels)."""
+        return self.meta.get("domain", "surfels")
 
     # ------------------------------------------------------------ 3DGS PLY
     @classmethod

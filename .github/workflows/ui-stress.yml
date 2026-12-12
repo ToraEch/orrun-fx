@@ -19,10 +19,10 @@ on:
 permissions:
   contents: read
 
-# Back-to-back merges: the newest main commit replaces the older stress run.
+# Back-to-back merges: a running main stress run finishes; the newest merge replaces only a waiting one.
 concurrency:
   group: ui-stress-${{ github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: false
 
 jobs:
   stress:

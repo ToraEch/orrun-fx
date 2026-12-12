@@ -2,7 +2,7 @@
 
 This maps what the reference tools do to the Orrun FX roadmap, so nothing important is missed. It is built from the tools' **public documentation and release notes only** (links at the end). No binaries were inspected.
 
-Garment features (Marvelous Designer) have their own checklist, [GARMENT_PARITY.md](GARMENT_PARITY.md), kept by the cloth work, and are not repeated here.
+Garment features (Marvelous Designer) have their own checklist, [GARMENT_PARITY.md](GARMENT_PARITY.md), kept by the cloth work, and are not repeated here. Texture painting (Substance 3D Painter, for meshes and splats) has its own checklist too, [PAINTER_PARITY.md](PAINTER_PARITY.md).
 
 ## How to read it
 
@@ -16,7 +16,7 @@ Garment features (Marvelous Designer) have their own checklist, [GARMENT_PARITY.
 
 **Scope rule:** parity effort goes to simulation, VFX, garments, the node workflow and the pipeline. Modeling, sculpting, general animation, rigging and final rendering stay in Blender.
 
-Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blender 5.0 / 5.1.
+Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blender 5.0 to 5.3 (5.2 LTS July 2026, 5.3 November 2026). Re-audited 12 December 2026: see [section 13](#13-re-audit-december-2026-calls-we-got-wrong-or-that-changed).
 
 ---
 
@@ -25,8 +25,8 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Feature | What it is | Orrun FX | Phase |
 | --- | --- | --- | --- |
 | Procedural node graph with lazy cooking | Every step is a node; only dirty nodes re-cook | **Covered** (core cook engine) | 1 |
-| Attributes on points, prims, vertices, detail | Any data on any element, flowing between nodes | **Add**: attribute model on geometry with typed point / prim / detail attributes in Warp arrays | 2 |
-| Groups | Named subsets of points or prims used by any node | **Add** with attributes | 2 |
+| Attributes on points, prims, vertices, detail | Any data on any element, flowing between nodes | **Covered**: typed point / vertex / prim / detail attributes ([GEOMETRY.md](GEOMETRY.md)) | 2 |
+| Groups | Named subsets of points or prims used by any node | **Covered**: point, vertex and prim groups; numbers and `!name` in group fields | 2 |
 | Wrangles (VEX snippets) | Write a few lines of code per point inside a node | **Better**: Warp kernel wrangle node, compiled to GPU, plus "describe it in words" so an agent writes the kernel | 2 |
 | VOPs (visual programming) | Node-based version of wrangles | **Add** later; agents and wrangles cover most use first | 4 |
 | For-each loops and compile blocks | Run a sub-network per piece, fast | **Add**: for-each subnet node | 2 |
@@ -35,7 +35,7 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Keyframes and animation curves on any parameter | Animate stiffness, wind, emission rate | **Add**: keyframable parameters with a curve editor | 2 |
 | Takes | Variations of parameter values in one scene | **Covered** by wedging and scene version control | 2 |
 | Viewport handles and tool states | Drag gizmos in the viewport to edit parameters | **Add**: handles for transforms, emitters, pins, fracture centres | 2 |
-| Spreadsheet (geometry inspector) | Table of every attribute value | **Add** | 2 |
+| Spreadsheet (geometry inspector) | Table of every attribute value | **Covered**: Spreadsheet panel, `get_geometry` for agents | 2 |
 | Modeling SOPs (PolyExtrude, Boolean, Quad Remesh, Subdivide) | General modeling | **Blender** for modeling. **Add** only the few that sims need: boolean, remesh, tetrahedralize, VDB from mesh, scatter, smooth | 2 |
 | Heightfield terrain tools | Terrain generation and erosion | **Skip** for now (Blender or World Creator); revisit for Orrun landscapes | later |
 | CHOPs (motion channels) | Signal processing on animation | **Skip**; a few filters (smooth, lag, noise) on parameters cover it | later |
@@ -65,11 +65,11 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Pressure and balloons | Inflated soft shapes | **Add** (pressure constraint) | 2 |
 | Hair and strands | Curves with bend and twist | **Covered** by Cosserat rods (YarnBall) for straps; **Add** hair grooms as a later use | 2, 5 |
 | Tetrahedral soft bodies | Volume-preserving jelly, flesh | **Add**: tet soft bodies via VBD | 2 |
-| Muscles and tissue (Otis, Vellum muscles) | Muscle, fat and skin layers driven by a skeleton | **Add** for "injured characters": flesh jiggle and impact response on tet meshes; full muscle rigs stay in Blender | 4 |
+| Muscles and tissue (Otis, Vellum muscles; H22 sliding layers, velocity blending) | Muscle, fat and skin layers driven by a skeleton | **Built** in part: the character package's XPBD skin and fat sim over an anatomical body (docs/characters/flesh.md). **Add**: layers that slide over each other and velocity blending (H22 Otis), impact flesh for injured characters | 2 to 4 |
 | Grains | Particle sand and gravel with friction | **Covered** by MPM Lite (better for large volumes) | 4 |
 | Vellum fluids | Small-scale PBD liquids | **Skip**; FLIP and MPM cover it | n/a |
 | Rest-shape blending and target animation | Blend cloth toward animated shapes | **Add**: soft targets on cloth and soft bodies | 2 |
-| ML deformer (trained on sims) | Fast learned deformation for many shots | **Better**: NeDO is already learned cloth; add a "train a fast model from my sims" node later | 5 |
+| ML deformer (trained on sims) | Fast learned deformation for many shots | **In progress**: Orrun Drape, our own small drape network trained on our ZOZO sims (instant garment preview, ZOZO for finals; [NEURAL_CLOTH.md](NEURAL_CLOTH.md)). Training on your own sims comes in phase N4 | 5 |
 
 ## 4. Houdini: RBD and destruction
 
@@ -136,10 +136,10 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Advect particles by volumes | Embers riding smoke | **Covered** through `FieldSampler` | 3 |
 | Sprites and instancing on particles | Render cards or copies on points | **Add** (instancing to USD point instancers) | 3 |
 | Flocking and steering | Birds, swarms | **Add** small: flock node for magic swarms | 5 |
-| Crowds (agents, states, terrain adaptation) | Thousands of animated characters | **Skip** for now (not in the film's needs so far) | later |
+| Crowds (agents, states, terrain adaptation) | Thousands of animated characters | **Add** later, small: characters now live in Orrun FX and family batches already make background people, so a background-crowd node (batch, cheap tier, motion from a clip library) is cheap to add. Full agent brains stay out | 5 |
 | Filaments and vorticles | Vortex-based smoke detail | **Covered** by vortex particle flow maps | 3 |
 | Lightning, fireworks | Procedural effects | **Covered** (lightning in phase 5) | 5 |
-| Gaussian splats: create, animate, relight, simulate (H22) | Point-based captured scenes | **Add**: import splats (gsplat), use as colliders and backgrounds, simulate splat points with MPM | 5 |
+| Gaussian splats: create, animate, relight, simulate (H22) | Point-based captured scenes | **Built** in part for characters (surfels on the skin sheet, relightable splat material, Splat Painter). **Add**: import any splat scene (PLY, SPZ, glTF `KHR_gaussian_splatting`, USD `ParticleField3DGaussianSplat`) as collider or background, export the same formats so Houdini 22, Blender 5.3 and Nuke 17 open ours, simulate splat points with MPM | 2 to 5 |
 | Magical FX recipes (H22) | Learning recipes for spells | **Covered** by the spell preset library; recipes also go into the agent skill | 5 |
 
 ## 9. Houdini: pipeline (TOPs, Solaris, Copernicus, ML)
@@ -148,10 +148,10 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | --- | --- | --- | --- |
 | TOPs / PDG: task graphs, wedging, farm | Run many jobs with dependencies | **Covered**: wedging, batch caching, render farm | 2 to 3 |
 | Solaris / LOPs (USD stage editing) | Layout, lighting and look dev in USD | **Blender** for layout and lighting. Orrun FX writes clean USD layers that Blender or any USD tool opens | 1 to 3 |
-| Karma renderer | Production renderer | **Blender** (Cycles) | n/a |
-| Copernicus (GPU image and texture nodes) | 2D GPU compositing and texture work | **Skip** as a full system; a few 2D nodes for masks and flipbook overlays | later |
-| ML training nodes (ML Deformer, Neural Point Surface) | Train models inside the app | **Add**: "train from my sims" nodes using Warp and PyTorch | 5 |
-| APEX / KineFX rigging | Procedural rigging | **Blender** | n/a |
+| Karma renderer | Production renderer | **Blender** (Cycles) for finals. An experimental splat-and-mesh path tracer is being built alongside (see ROADMAP), kept separate until it beats Cycles on our shots | n/a |
+| Copernicus (GPU image and texture nodes) | 2D GPU compositing and texture work | **Add**, narrower: the built-in painter (poly and splat, Substance-class) needs GPU texture nodes for masks, generators, blur, curvature and bakes. Build those as a 2D node set shared by the painter and the flipbook; full compositing stays out | 3 |
+| ML training nodes (ML Deformer, Neural Point Surface); ONNX inference over 2 GB, SAM2 masks, MoGe depth (H22) | Train and run models inside the app | **Add**, sooner: an ONNX inference node (runs our own shipped models, such as the neural cloth trained on our ZOZO drapes) and "train from my sims" nodes. **In progress**: Orrun Drape, `orrunfx-drape gen/train` ([NEURAL_CLOTH.md](NEURAL_CLOTH.md)); its network runs on numpy, so it needs no ONNX runtime. SAM2-style masks help the painter's region masks | 2 to 5 |
+| APEX / KineFX rigging | Procedural rigging | **Blender** for custom rigs. Characters made in Orrun FX already carry their own skeleton (MHR), so **Add** retargeting of mocap and Blender actions onto it | 3 |
 | Theme editor, searchable preferences, rich tooltips (H22) | UI polish | **Covered** in [UI_DESIGN.md](UI_DESIGN.md); **Add** user themes and searchable prefs | 2 |
 | Visual ramp and colour picker editing (H22) | Edit ramps in place | **Add**: ramp widget used by every node with a ramp | 2 |
 
@@ -179,12 +179,12 @@ Nuke stays the compositor (or Blender's compositor). Orrun FX only needs to hand
 | --- | --- | --- | --- |
 | Modeling, sculpting, UV, rigging, character animation | General 3D | **Blender** via USD and live link | n/a |
 | Cycles and EEVEE rendering | Final frames | **Blender** (Cycles is our render target) | 1 |
-| Geometry Nodes with simulation zones | Node-based procedural sims | **Better**: GPU solvers and real coupling; borrow ideas like zones for custom solvers | 2 |
+| Geometry Nodes with simulation zones; XPBD Solver node for cloth and hair (5.2 LTS, experimental); volume-grid building blocks for custom fluids (5.3) | Node-based procedural sims | **Better**: GPU solvers, intersection-free ZOZO cloth and real coupling. Blender now has node cloth, so ours must win on contact, garments and coupling, not on simply having nodes. Borrow zones and grid building blocks for custom solvers | 2 |
 | Bundles and closures (5.0) | Struct-like sockets; pass a sub-graph as a value | **Add**: bundle sockets and "function" inputs on nodes, useful for custom forces and spell presets | 3 |
 | Volume grid nodes, Advect Grid (5.0) | VDB grids in nodes | **Covered** (NanoVDB nodes) | 3 |
 | Viewer node and spreadsheet | Inspect any node's data | **Add** (same as the spreadsheet above) | 2 |
 | Mantaflow smoke and liquids | Built-in fluids | **Better**: our pyro and FLIP aim far past it | 3 to 4 |
-| Cloth, soft body, rigid body, dynamic paint, particles | Built-in sims | **Better** (but note: Blender cloth beat NeDO on stiff straps in our tests, so it stays a reference for stiff gear) | 2 |
+| Cloth, soft body, rigid body, dynamic paint, particles | Built-in sims | **Better** (but note: Blender cloth beat NeDO on stiff straps in our tests, so it stays a reference for stiff gear; ZOZO now holds stiff leather) | 2 |
 | F3 search, Quick Favourites, pie menus | Fast command access | **Covered** in part (Ctrl+K palette). **Add**: favourites and pie menus | 2 |
 | Workspaces and editor splitting | Rearrange the screen per task | **Covered** (workspaces) | 1 |
 | Asset browser with drag and drop | Reuse materials and setups | **Covered** by preset and material library; **Add** a shared asset browser panel | 2 |
@@ -205,6 +205,33 @@ None of the three tools has a dedicated space toolkit; Houdini artists build neb
 | Comets, auroras, flares, asteroid fields | Common space effects | **Add** as presets | 5 |
 | Planet-scale coordinates | No jitter at huge distances | **Add**: floating origin, double precision, log depth | 2 |
 | Black-hole lensing | Bent light around a black hole | **Add** as a comp distortion pass (Cycles can't bend rays) | 5 |
+
+## 13. Re-audit, December 2026: calls we got wrong or that changed
+
+Houdini 22, Blender 5.2 LTS and 5.3, and Marvelous Designer 2026.1 all shipped after or during the first pass, and Orrun FX's own scope grew (characters, the painter, a renderer track). Every **Skip**, **Blender** and **Better** call was checked again. The changed rows are updated in place above; new items are below.
+
+**Calls that changed** (now in the tables above): muscles and tissue (built in part), crowds (Skip to Add, small), Gaussian splats (built in part, plus interchange formats), Copernicus (Skip to Add, narrower, for the painter), ML nodes (sooner, with ONNX inference), APEX/KineFX (Add retargeting), Karma (note on the experimental renderer), Geometry Nodes and Blender cloth (still Better, with the bar raised now that Blender has node cloth).
+
+**New items found in the latest releases**
+
+| Feature | Where | Orrun FX | Phase |
+| --- | --- | --- | --- |
+| Implicit surfaces: colliders, domains and sources from math shapes with booleans | Houdini 22 | **Add**: reuse the character package's exact SDF field ops as light colliders and sim domains for every solver | 2 to 3 |
+| Pyro Block workflow with ready configure examples (fire, fireball, candle, billowy smoke, plume, dry ice) | Houdini 22 | **Add** to the smoke and fire work: one pyro block node plus these starting presets | 3 |
+| RBD Replicator (copy clusters of pieces and constraints to points), painted constraint strength | Houdini 22 | **Add** to destruction | 2 |
+| Metal bend and tear inside material fracture | Houdini 22 | **Covered** (already Add in section 4); now a must for parity | 2 |
+| MPM: heightfield colliders, 64-bit positions for very stiff materials | Houdini 22 | **Add** to MPM (planet-scale double precision is already planned) | 4 |
+| Vellum hair: quasistatic bend and twist, angular damping | Houdini 22 | **Add** when hair grooms arrive | 5 |
+| Vulkan-only viewport (OpenGL removed), GPU subdivision, viewport fog, splat shadows | Houdini 22 | **Add**: plan the move off OpenGL (see [UPGRADE_PATH.md](UPGRADE_PATH.md)) | 3 |
+| UI: themeable new skin, OKHSL colour editor and palette recipes, ramp preset gallery, number rolling with arrow keys, panes that follow the network, F11 full screen, spreadsheet panning | Houdini 22 | **Add** to the UI polish work; user themes were already Add | 2 |
+| Online asset libraries hosted remotely | Blender 5.2 | **Add**: presets, materials and spells can come from a remote library, downloaded on demand through the Components window | 3 |
+| Compositor effects stack (bloom, grain, vignette, chromatic aberration) | Blender 5.3 | **Skip** in Orrun FX (Blender's job); our flipbook may borrow a light version for review | n/a |
+| Project system: project root, path templates, per-project colour management (ACES 1.3 or 2.0) and asset libraries | Blender 5.3 | **Add**: an Orrun FX project folder with the same idea, so shots, caches and Blender files share one root and one colour setup | 3 |
+| OpenTimelineIO in the Video Sequencer | Blender 5.3 | **Covered**: our sound assembly already writes OTIO, so Blender's sequencer can take it as well as DaVinci Resolve | n/a |
+| Native splat import (PLY, SPZ, glTF), rudimentary relighting | Blender 5.3 | **Covered** by the splat row above: we export formats Blender reads, and keep film-quality relighting as our lead | 2 to 5 |
+| Brush pinching, seam rip with fraying, variable fold angle, saveable toolbars | Marvelous Designer 2026.1 | **Add**: see GARMENT_PARITY.md and the cloth editing work | 2 |
+
+**Rule from now on:** re-run this audit within a month of each Houdini (yearly, mid-year), Blender (three a year) and Marvelous Designer (two a year) release, and update the rows in place. [UPGRADE_PATH.md](UPGRADE_PATH.md) has the schedule.
 
 ---
 
@@ -230,13 +257,15 @@ These were not in the roadmap and matter most for the film. All are added to the
 - **GPU from day one** for every solver, not as an add-on.
 - **Real coupling** between every solver, with regression tests per gate.
 - **Agents as first-class users:** every feature is an MCP tool; wrangles and presets can be written from a sentence.
-- **Learned solvers** (NeDO, learned upres) built in, not bolted on.
+- **Learned solvers** built in, not bolted on: our own neural cloth trained on our ZOZO sims, then learned upres. These are small models we train and ship ourselves.
 - **Wedging, checkpoints and versioning** built into every sim, not a separate pipeline tool.
 
 ## Sources (public docs and release notes)
 
 - Houdini DOP node reference: https://www.sidefx.com/docs/houdini/nodes/dop/index.html
 - Houdini 22 what's new: https://sidefx.com/products/whats-new-in-h22/ and VFX page https://www.sidefx.com/products/whats-new-in-h22/vfx/
+- Houdini 22 release notes by area (Vellum, RBD, pyro, MPM, muscles, ML, viewport and UI): https://www.sidefx.com/docs/houdini/news/22/index.html
+- Blender 5.2 LTS: https://www.blender.org/releases/5-2/ ; Blender 5.3 coverage: https://digitalproduction.com/2026/11/11/blender-5-3-splat-happens-and-everything-else-gets-better/
 - Houdini 21 what's new (VFX, MPM, pyro ML): https://www.sidefx.com/products/whats-new-in-h21/vfx/
 - Houdini 21 release notes index: https://www.sidefx.com/docs/houdini/news/21/index.html
 - Nuke 17.0 release notes: https://learn.foundry.com/nuke/content/release_notes/nuke_17.0.html

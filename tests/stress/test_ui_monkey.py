@@ -69,10 +69,14 @@ def pump(app, seconds=0.0):
         time.sleep(0.005)
 
 
-def settle(app, w, timeout=120):
+def settle(app, w, timeout=600):
+    # A hang detector, not a speed limit: 30 seeds share 4 CPUs on a CI runner (-n auto), where a cook that
+    # takes 50 s alone went past the old 120 s twice on main (December 2026, issue 74). A real hang still
+    # fails here, and says what the window was waiting for.
     end = time.time() + timeout
     while w.busy or w.pending:
-        assert time.time() < end, "the window never went idle"
+        if time.time() >= end:
+            pytest.fail(f"the window never went idle in {timeout} s: {w.pending} command(s) still unanswered")
         app.processEvents()
         time.sleep(0.01)
     pump(app)
@@ -250,10 +254,50 @@ def a_node_param(r, w):
     t = G.NODE_TYPES[node["type"]]
     key = r.choice(list(t.params))
     spec = t.params[key]
-    value = r.choice(spec.choices) if spec.choices else r.uniform(spec.soft_min, spec.soft_max)
+    if spec.choices:
+        value = r.choice(spec.choices)
+    elif spec.text:  # names, groups, patterns: good ones and ones the node must refuse with a message
+        value = r.choice(["", "pscale", "density", "heavy", "0-9", "!heavy", "0-99:2", "bad name", "P", "v", "*"])
+    elif spec.toggle:
+        value = r.random() < 0.5
+    else:
+        value = r.uniform(spec.soft_min, spec.soft_max)
     w.node_view.select_node(k)
     w._on_graph_node(k)
     w._edit("__node__:" + k, key, r.choice("xyz") if spec.vector else None, value)
+
+
+def a_spreadsheet(r, w):
+    """Look at nodes in the Spreadsheet: pick a node, switch element tabs, type group filters, pin, scroll."""
+    sh = w.spreadsheet
+    op = r.choice(["node", "class", "group", "pin", "scroll", "show"])
+    if op == "node" and w.node_view.items_by_id:
+        k = r.choice(list(w.node_view.items_by_id))
+        w.node_view.select_node(k)
+        w._on_graph_node(k)
+    elif op == "class":
+        sh.tabs[r.choice(list(sh.tabs))].click()
+    elif op == "group":
+        sh.set_group(r.choice(["", "heavy", "!heavy", "0-9", "0-99:3", "nope", "bad name", "5-2"]))
+    elif op == "pin":
+        sh.pin_btn.click()
+    elif op == "scroll":
+        sh.table.verticalScrollBar().setValue(r.randint(0, max(0, sh.table.verticalScrollBar().maximum())))
+    else:
+        w.spreadsheet_dock.show()
+        w.spreadsheet_dock.raise_()
+
+
+def a_geometry_chain(r, w):
+    """Build a small geometry network (grid -> scatter -> attributes -> copy to points) as a user would."""
+    nodes = w.engine.scene.graph["nodes"]
+    src = r.choice([k for k, n in nodes.items() if n["type"] in ("grid", "sphere_mesh", "box_mesh")] or [None])
+    if src is None:
+        w.add_node(r.choice(["grid", "sphere_mesh", "box_mesh"]), [r.uniform(-100, 300), r.uniform(-100, 300)])
+        return
+    t = r.choice(["scatter", "attribute_randomize", "attribute_create", "group_create", "blast",
+                  "transform_geometry", "attribute_promote", "copy_to_points"])
+    w.add_node(t, [r.uniform(-100, 300), r.uniform(-100, 300)])
 
 
 def a_timeline(r, w):
@@ -281,15 +325,18 @@ def a_timeline(r, w):
 
 def a_window(r, w):
     op = r.choice(["resize", "workspace", "workspace_key", "show", "character", "view", "display", "maximize",
-                   "maximize_dock", "pin", "palette", "dock", "repeatable", "components"])
+                   "maximize_dock", "pin", "palette", "dock", "repeatable", "components", "shading",
+                   "create"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
         w.set_workspace(r.choice(list(WORKSPACE_DOCKS)))
-    elif op == "workspace_key":  # Ctrl+PgUp / Ctrl+PgDn / Ctrl+1..5
+    elif op == "workspace_key":  # Ctrl+PgUp / Ctrl+PgDn / Ctrl+1..6
         w.setFocus()
-        QTest.keyClick(w, r.choice([Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_5]),
+        QTest.keyClick(w, r.choice([Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_6]),
                        Qt.ControlModifier)
+    elif op == "shading":  # Solid, Lit (film look) or Debug
+        w.shading_buttons[r.choice(list(w.shading_buttons))].click()
     elif op == "show":  # mesh, surfels or compare, in any workspace
         w.show_buttons[r.choice(list(w.show_buttons))].click()
     elif op == "character":  # import the test character (once per name), or pick one in the Character area
@@ -297,6 +344,22 @@ def a_window(r, w):
             w.import_character(str(TEST_BODY))
         elif w.character_panel.picker.count():
             w.character_panel.picker.setCurrentIndex(r.randrange(w.character_panel.picker.count()))
+    elif op == "create":  # the Character workspace's Create area: pages, sliders, tier, batch (no dialogs)
+        p = w.create_panel
+        p.show_page(r.choice(p.PAGES))
+        what = r.choice(["slider", "tier", "batch", "preset", "new"])
+        if what == "slider" and p.rows:
+            row = r.choice(list(p.rows.values()))
+            row.slider.setValue(r.randint(row.slider.minimum(), row.slider.maximum()))
+        elif what == "tier" and p.name:
+            p.tier_buttons[r.choice(list(p.tier_buttons))].click()
+        elif what == "batch":
+            p.batch_count.setValue(r.randint(1, 4))
+            p.batch_btn.click()
+        elif what == "preset" and p.name:
+            p._apply_preset(r.choice(["body", "face"]))
+        elif what == "new":
+            w.new_character(f"monkey{r.randint(0, 3)}")
     elif op == "view":
         w.set_view(r.choice(["persp", "front", "side", "top"]))
     elif op == "display":
@@ -395,6 +458,7 @@ ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
     (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
+    (a_spreadsheet, 4), (a_geometry_chain, 3),
 ]  # fmt: skip
 
 

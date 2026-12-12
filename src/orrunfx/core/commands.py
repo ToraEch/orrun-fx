@@ -13,6 +13,7 @@ import functools
 import inspect
 import json
 import os
+import threading
 import time
 import zlib
 from dataclasses import asdict, fields
@@ -255,6 +256,8 @@ class Engine(SoundCommands, AudioCommands):
         self._valid: set = set()  # objects already validated (see validate.validate_scene)
         self.autosave_path: Path | None = None
         self._autosaved_at = 0.0
+        self._geo_cache: dict = {}  # cooks for inspecting nodes (spreadsheet, display flag), apart from the scene's
+        self._geo_lock = threading.Lock()
 
     # -- undo -----------------------------------------------------------------------
     def _checkpoint(self, label: str) -> None:
@@ -459,10 +462,11 @@ class Engine(SoundCommands, AudioCommands):
         fluid_block (lo, hi, spacing, density, viscosity);
         garment (panels: [{name, outline: [[u, v], ...], position, rotation, wrap_radius, material, curves:
         [[edge, c1u, c1v, c2u, c2v], ...] for Bézier edges, holes: [[u, v, size], ...], folds:
-        [[u0, v0, u1, v1, degrees], ...] fold lines, darts: [[edge, at, width, depth], ...] wedges sewn shut}],
+        [[u0, v0, u1, v1, degrees], ...] fold lines, darts: [[edge, at, width, depth], ...] wedges sewn shut,
+        inner_darts: [[u, v, width, length], ...] diamonds sewn shut, layer}],
         seams: [{a, a_edge, b, b_edge, reverse, stiffness}] (edges of different lengths gather),
         tacks: [{a: "panel:edge:k", b: "panel:edge:k"}], resolution, sew_time, pressure in Pa to inflate a
-        closed garment (zozo));
+        closed garment (zozo), layer (0 next to the body, higher outside), contact_offset in m (cloth thickness));
         strap (start, end, width, material, across, resolution);
         hardware (position, half_extents, rotation, material, density, velocity; shape box|frame|mesh, bar, slots,
         prong, fixed, keys: [{time, position, rotation}] to move a fixed piece; a mesh piece: source (OBJ, USD or glTF
@@ -862,6 +866,59 @@ class Engine(SoundCommands, AudioCommands):
         self._edit(f"unwire {source} → {target}", lambda g: g.disconnect(source, output, target, input))
         return {"disconnected": [source, output, target, input]}
 
+    # -- geometry (attributes, groups, spreadsheet) ------------------------------------------------
+    def geometry(self, node: str, output: str | None = None):
+        """The Geometry a node outputs (objects wires are shown as points with attributes). For the UI and
+        scripts; agents use get_geometry. Safe to call from another thread than the command worker."""
+        from .geo_nodes import bundle_to_geometry
+        from .geometry import Geometry
+
+        graph = self.scene.graph  # one consistent snapshot: edits publish a new scene object
+        if node not in graph["nodes"]:
+            raise CommandError(f"no node {node!r}; nodes are {sorted(graph['nodes'])}")
+        g = G.Graph(graph)
+        t = g.type_of(node)
+        outs = [s for s in t.outputs if s.type in ("geometry", "objects")]
+        if output is not None:
+            outs = [s for s in outs if s.name == output]
+        if not outs:
+            raise CommandError(f"node {node!r} ({t.label}) outputs no geometry or objects"
+                               + (f" on {output!r}" if output else ""))
+        with self._geo_lock:
+            if len(self._geo_cache) > 256:
+                self._geo_cache.clear()
+            try:
+                value = g.evaluate(node, self._geo_cache)[outs[0].name]
+            except G.GraphError as e:
+                raise CommandError(str(e)) from None
+        if isinstance(value, Geometry):
+            return value
+        return bundle_to_geometry(value)
+
+    @_guarded(mutates=False)
+    def describe_geometry(self, node: str) -> dict:
+        """What a node's geometry holds: point, vertex, prim and detail counts, every attribute (class, name, type,
+        size), every group with its size, and the bounding box. Works on any node, wired to the Output or not;
+        an objects output is shown as one point per object."""
+        return self.geometry(node).summary()
+
+    @_guarded(mutates=False)
+    def get_geometry(self, node: str, element: str = "point", start: int = 0, count: int = 100,
+                     group: str | None = None, attributes: list[str] | None = None) -> dict:
+        """Read a node's attribute values like the Spreadsheet: one page of rows for element point, vertex, prim
+        or detail, optionally only a group (name, numbers like 0-9, !name) and some attributes. Returns the
+        total, the element numbers, each attribute's values and group membership."""
+        from .geometry import CLASSES, GeometryError
+
+        _check(V.check_choice, element, CLASSES, "element")
+        _check(V.check_int, start, "start", 0, 2**40)
+        _check(V.check_int, count, "count", 0, 10_000)
+        geo = self.geometry(node)
+        try:
+            return {"node": node, **geo.rows(element, start, count, group, attributes)}
+        except GeometryError as e:
+            raise CommandError(str(e)) from None
+
     @_guarded(mutates=True)
     def set_node_layout(self, positions: dict) -> dict:
         """Place nodes in the node editor: {node id: [x, y]}. Layout only; the simulation is kept."""
@@ -1116,7 +1173,7 @@ COMMANDS = [
     "dress", "set_coupling", "describe_scene", "save_scene",
     "load_scene", "build", "step", "reset", "get_scene_stats", "start_recording", "export_cache",
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
-    "get_node", "set_node_param", "connect", "disconnect", "set_node_layout",
+    "get_node", "set_node_param", "connect", "disconnect", "set_node_layout", "describe_geometry", "get_geometry",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
     *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS,
 ]  # fmt: skip

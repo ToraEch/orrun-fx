@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """CI doctor: keeps orrun-fx's GitHub Actions moving without a person (or a Claude thread) nursing it.
 
-Run every 15 minutes by .github/workflows/ci-doctor.yml (schedule only: no workflow_run, see
+Run by .github/workflows/ci-doctor.yml every 15 minutes, on every push to main and at the end of every
+``tests`` run (GitHub's cron never fired in this repo, so it can't be the only trigger; no workflow_run, see
 tests/cloud/test_runner_security.py). Standard library only. Each tick it:
 
 ``watchdog``  cancels a run whose job has been going far past its usual time (2.5x its median successful
@@ -16,8 +17,12 @@ tests/cloud/test_runner_security.py). Standard library only. Each tick it:
               on its rerun, and opens one issue per test (label ``flaky``). An open ``flaky`` issue quarantines
               the test: the tests workflow passes its id to pytest, which skips it on pull requests and still
               runs it nightly. Closing the issue ends the quarantine.
-``broken``    if the newest finished ``tests`` run on main failed in its tests, opens (or updates) one
-              ``ci-broken`` issue naming the failing tests, so exactly one thread owns the fix (CLAUDE.md).
+``broken``    if the newest finished run of ANY workflow on main is red (failed tests, a failed build or
+              install step, or a workflow file so invalid that it never started), opens or updates one
+              ``ci-broken`` issue listing every red workflow, so exactly one thread owns the fix (CLAUDE.md).
+              Closes it when all of them are green again.
+``nightly``   starts by hand (workflow_dispatch) a nightly workflow whose last nightly run is over 26 hours old,
+              because GitHub's schedule can silently never fire (it never did here until December 2026).
 ``report``    a short CI health report for the last N hours, in the job summary and in the pinned
               "CI health" issue (updated in place, once a day).
 
@@ -57,6 +62,19 @@ OVERDUE_DEFAULT = 90.0  # minutes, for a job with no successful history yet
 FLAKY_TITLE = "flaky test"  # annotation title written by tests/conftest.py
 FLAKY_ISSUE = "Flaky test: "
 BROKEN_ISSUE = "CI broken on main"
+# Main runs that count for "is main green": merges and nightlies (hand-started runs are experiments, except
+# the nightlies the doctor itself starts).
+MAIN_EVENTS = ("push", "schedule")
+RED = ("failure", "startup_failure", "timed_out")
+# Nightly workflows: name -> (file, inputs for a hand-started nightly). The doctor starts one when GitHub's
+# schedule missed it (see ``missed_nightlies``).
+NIGHTLIES = {
+    "tests": ("tests.yml", {}),
+    "gpu-tests": ("gpu-tests.yml", {"nightly": "true"}),
+    "ui-stress": ("ui-stress.yml", {}),
+    "mutation": ("mutation.yml", {}),
+}
+NIGHTLY_MAX_AGE_H = 26.0
 HEALTH_ISSUE = "CI health"
 CRASH_EXIT = re.compile(r"exit code (137|139|134|143|-1073741819|3221225477)\b")
 LOST_RUNNER = re.compile(r"runner has received a shutdown signal|lost communication with the server|"
@@ -157,6 +175,53 @@ def quarantine_from_issues(issues: Iterable[dict]) -> list[str]:
 
 def failed_tests(log: str) -> list[str]:
     return sorted(set(re.findall(r"FAILED (tests/\S+)", log)))
+
+
+def red_on_main(runs: Iterable[dict], skip_ids: Iterable[int] = ()) -> list[dict]:
+    """The newest finished main run of every workflow, where that run is red. `runs` are newest first.
+
+    Cancelled and skipped runs say nothing about main and are passed over. Hand-started runs count only for
+    the nightly workflows (the doctor starts those itself when the schedule misses). Runs in `skip_ids` (just
+    re-run by the doctor for an outside cause) are passed over too."""
+    skip = set(skip_ids)
+    newest: dict = {}
+    for r in runs:
+        if r.get("head_branch") != "main" or r.get("status") != "completed" or r["id"] in skip:
+            continue
+        # a green hand-started run on main also clears a workflow (e.g. one that only runs weekly after a fix)
+        ok_event = (r.get("event") in MAIN_EVENTS
+                    or (r.get("event") == "workflow_dispatch" and (r.get("name") in NIGHTLIES or r.get("conclusion") == "success")))
+        if not ok_event or r.get("conclusion") in ("cancelled", "skipped", "neutral", None):
+            continue
+        newest.setdefault(r.get("workflow_id") or r.get("path") or r["name"], r)
+    return [r for r in newest.values() if r.get("conclusion") in RED]
+
+
+def red_summary(run: dict, jobs: list[dict], logs: dict[int, str]) -> str:
+    """One markdown bullet for a red main run: which jobs failed and why, and the failing tests."""
+    name = run.get("name") or run.get("path", "?")
+    head = f"- **{name}** ({run.get('event')}, commit {str(run.get('head_sha', ''))[:7]}): {run.get('html_url')}"
+    bad = [j for j in jobs if j.get("conclusion") in ("failure", "timed_out")]
+    if run.get("conclusion") == "startup_failure" or not jobs:
+        return head + "\n  - never started: the workflow file is invalid (open it in the Actions tab for the error)\n"
+    lines = [head]
+    for j in bad:
+        steps = [st["name"] for st in j.get("steps") or [] if st.get("conclusion") == "failure"]
+        cause = failure_cause(j, logs.get(j["id"], ""))
+        lines.append(f"  - job `{j['name']}` failed" + (f" in step `{steps[0]}`" if steps else "") + f" ({cause})")
+        lines += [f"    - `{t}`" for t in failed_tests(logs.get(j["id"], ""))[:20]]
+    if not bad:
+        lines.append(f"  - concluded `{run.get('conclusion')}` without a failed job")
+    return "\n".join(lines) + "\n"
+
+
+def missed_nightlies(last_nightly: dict[str, str | None], now: _dt.datetime) -> list[str]:
+    """Nightly workflows whose newest nightly run (scheduled or started by the doctor) is too old or missing."""
+    out = []
+    for name, created in last_nightly.items():
+        if created is None or (now - _parse(created)).total_seconds() / 3600 > NIGHTLY_MAX_AGE_H:
+            out.append(name)
+    return out
 
 
 # ---------------------------------------------------------------------------------------------- report
@@ -325,6 +390,7 @@ def tick(gh: GitHub, now: _dt.datetime | None = None, wait_cancel_s: float = 180
                 break
 
     # retry outside failures, once
+    retried: list[int] = []
     recent = [r for r in runs if r["status"] == "completed" and r.get("conclusion") == "failure"
               and (now - _parse(r["updated_at"])).total_seconds() < 3 * 3600]
     for r in recent:
@@ -333,6 +399,7 @@ def tick(gh: GitHub, now: _dt.datetime | None = None, wait_cancel_s: float = 180
         jobs = gh.jobs(r["id"])
         logs = {j["id"]: gh.log_tail(j["id"], 4000) for j in jobs if j.get("conclusion") == "failure"}
         if should_retry(r, jobs, logs, newer_run_exists=False):
+            retried.append(r["id"])
             notes.append(f"retry: {r['name']} on {r['head_branch']} failed for an outside reason; re-ran it: {r['html_url']}")
             gh.call("POST", rerun_path(r))
 
@@ -362,32 +429,52 @@ def tick(gh: GitHub, now: _dt.datetime | None = None, wait_cancel_s: float = 180
                         "One owner: assign yourself before working on it (CLAUDE.md).")})
                     open_flaky[title] = {"title": title}
 
-    # broken main -> one issue with the failing tests
+    # broken main -> one issue listing every red workflow (any workflow, not only tests, and files that never start)
     gh.ensure_label("ci-broken", "d73a4a", "main is red: one owner fixes it; other threads wait or rebase")
-    main = [r for r in runs if r["name"] == "tests" and r.get("head_branch") == "main"
-            and r["event"] in ("push", "schedule") and r["status"] == "completed" and r.get("conclusion") != "cancelled"]
+    all_runs = gh.runs()  # every workflow, not only WATCHED: an invalid file shows up under its path
+    red = red_on_main(all_runs, skip_ids=retried)
     broken_open = [i for i in gh.issues("ci-broken") if i["title"] == BROKEN_ISSUE]
-    if main:
-        last = main[0]
-        if last["conclusion"] == "failure":
-            jobs = gh.jobs(last["id"])
-            bad = [j for j in jobs if j.get("conclusion") == "failure"]
-            logs = {j["id"]: gh.log_tail(j["id"]) for j in bad}
-            if any(failure_cause(j, logs[j["id"]]) == "tests" for j in bad):
-                tests = sorted({t for j in bad for t in failed_tests(logs[j["id"]])})
-                body = (f"The newest `tests` run on main failed: {last['html_url']} (commit {last['head_sha'][:7]}).\n\n"
-                        + "".join(f"- `{t}`\n" for t in tests[:40])
-                        + "\n**One owner:** assign yourself before fixing; other threads wait or rebase on the fix "
-                          "instead of fixing it again (CLAUDE.md). The doctor closes this when main is green.")
-                if broken_open:
-                    gh.call("PATCH", f"issues/{broken_open[0]['number']}", {"body": body})
-                else:
-                    notes.append(f"broken: main is red in {len(tests)} tests: {last['html_url']}")
-                    gh.call("POST", "issues", {"title": BROKEN_ISSUE, "labels": ["ci-broken"], "body": body})
-        elif last["conclusion"] == "success" and broken_open:
-            notes.append("broken: main is green again; closed the ci-broken issue")
-            gh.call("POST", f"issues/{broken_open[0]['number']}/comments", {"body": f"Green again: {last['html_url']}"})
-            gh.call("PATCH", f"issues/{broken_open[0]['number']}", {"state": "closed"})
+    if red:
+        parts = []
+        for r in red:
+            jobs = gh.jobs(r["id"])
+            # the whole log: pytest's summary can sit far above the end (--durations, cleanup steps)
+            logs = {j["id"]: gh.log_tail(j["id"], 2_000_000) for j in jobs if j.get("conclusion") in ("failure", "timed_out")}
+            parts.append(red_summary(r, jobs, logs))
+        body = (f"{len(red)} workflow(s) are red on main (newest finished run of each; the CI doctor updates this "
+                f"list every tick and closes the issue when all are green):\n\n" + "".join(parts)
+                + "\n**One owner:** assign yourself before fixing; other threads wait or rebase on the fix "
+                  "instead of fixing it again (CLAUDE.md).")
+        names = ", ".join(r.get("name") or r.get("path", "?") for r in red)
+        if broken_open:
+            if broken_open[0].get("body") != body:
+                gh.call("PATCH", f"issues/{broken_open[0]['number']}", {"body": body})
+        else:
+            notes.append(f"broken: main is red in {names}")
+            gh.call("POST", "issues", {"title": BROKEN_ISSUE, "labels": ["ci-broken"], "body": body})
+    elif broken_open and any(r.get("head_branch") == "main" for r in all_runs):
+        notes.append("broken: main is green again; closed the ci-broken issue")
+        gh.call("POST", f"issues/{broken_open[0]['number']}/comments",
+                {"body": "Every workflow's newest finished run on main is green again."})
+        gh.call("PATCH", f"issues/{broken_open[0]['number']}", {"state": "closed"})
+
+    # nightlies GitHub's schedule missed -> start them by hand (once a day at most: the new run counts)
+    last = {}
+    for name, (file, _) in NIGHTLIES.items():
+        got = []
+        for ev in ("schedule", "workflow_dispatch"):
+            try:
+                ans = gh.call("GET", f"actions/workflows/{file}/runs?branch=main&event={ev}&per_page=5")
+            except RuntimeError:  # workflow file gone or renamed: nothing to start
+                ans = {"workflow_runs": [{"created_at": now.isoformat()}]}
+            got += ans.get("workflow_runs", []) if isinstance(ans, dict) else []
+        # (any hand-started run counts as that night's run: a gpu-tests run started for another reason
+        # delays its nightly by a day at most)
+        last[name] = max((r["created_at"] for r in got), default=None)
+    for name in missed_nightlies(last, now):
+        file, inputs = NIGHTLIES[name]
+        notes.append(f"nightly: {name} has had no nightly run for {NIGHTLY_MAX_AGE_H:.0f} h; started one by hand")
+        gh.call("POST", f"actions/workflows/{file}/dispatches", {"ref": "main", "inputs": inputs})
     return notes
 
 
@@ -417,6 +504,15 @@ def report(gh: GitHub, hours: float, now: _dt.datetime | None = None, to_issue: 
     return md
 
 
+def health_report_due(gh: GitHub, hours: float, now: _dt.datetime | None = None) -> bool:
+    """True when the "CI health" issue is missing or older than `hours` (the daily cron can't be relied on)."""
+    now = now or _dt.datetime.now(_dt.timezone.utc)
+    existing = gh.issues("ci-health")
+    if not existing:
+        return True
+    return (now - _parse(existing[0]["updated_at"])).total_seconds() / 3600 >= hours
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="python -m orrunfx.cloud.ci_doctor")
     sub = ap.add_subparsers(dest="cmd", required=True)
@@ -427,6 +523,8 @@ def main(argv: list[str] | None = None) -> int:
     rp.add_argument("--repo", required=True)
     rp.add_argument("--hours", type=float, default=24)
     rp.add_argument("--issue", action="store_true", help="also write it to the pinned 'CI health' issue")
+    rp.add_argument("--if-stale", type=float, metavar="HOURS",
+                    help="do nothing if the 'CI health' issue was updated less than HOURS ago")
     q = sub.add_parser("quarantine", help="print the quarantined test ids (open 'flaky' issues), one per line")
     q.add_argument("--repo", required=True)
     a = ap.parse_args(argv)
@@ -439,7 +537,11 @@ def main(argv: list[str] | None = None) -> int:
             print("\n".join(gh.actions))
         _summary("### CI doctor\n" + out)
     elif a.cmd == "report":
-        md = report(GitHub(a.repo), a.hours, to_issue=a.issue)
+        gh = GitHub(a.repo)
+        if a.if_stale is not None and not health_report_due(gh, a.if_stale):
+            print(f"CI health report is less than {a.if_stale:g} h old; nothing to do")
+            return 0
+        md = report(gh, a.hours, to_issue=a.issue)
         print(md)
         _summary(md)
     elif a.cmd == "quarantine":

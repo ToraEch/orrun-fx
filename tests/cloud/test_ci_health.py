@@ -65,12 +65,30 @@ def test_apt_installs_retry():
                 assert "Acquire::Retries" in line, f"{path.name}: {line.strip()}"
 
 
-def test_doctor_runs_on_a_schedule_on_githubs_runners():
+def test_doctor_runs_on_githubs_runners_without_relying_on_cron():
+    # GitHub's cron never fired in this repo (0 scheduled runs by December 12, 2026), so the doctor also runs
+    # on every merge and is woken by every finished tests run. Still no workflow_run (runner security).
     data = yaml.safe_load((ROOT / ".github/workflows/ci-doctor.yml").read_text(encoding="utf-8"))
     on = data.get("on", data.get(True))
-    assert set(on) == {"schedule", "workflow_dispatch"}
+    assert set(on) == {"schedule", "workflow_dispatch", "push"} and on["push"]["branches"] == ["main"]
     assert data["jobs"]["tick"]["runs-on"] == "ubuntu-latest"
     assert data["permissions"]["actions"] == "write"
+    assert data["concurrency"]["cancel-in-progress"] is False  # ticks queue, never pile up
+    report = next(st for st in data["jobs"]["tick"]["steps"] if st.get("name") == "Daily CI health report")
+    assert "if" not in report and "--if-stale 23" in report["run"]  # daily even when cron never fires
+    tests = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8"))
+    wake = tests["jobs"]["doctor"]
+    assert wake["if"].startswith("always()") and wake["permissions"] == {"actions": "write"}
+    assert set(wake["needs"]) == set(tests["jobs"]) - {"doctor"}
+    assert "ci-doctor.yml/dispatches" in wake["steps"][0]["run"]
+
+
+def test_every_nightly_the_doctor_may_start_accepts_a_hand_start():
+    for name, (file, inputs) in d.NIGHTLIES.items():
+        data = yaml.safe_load((ROOT / ".github/workflows" / file).read_text(encoding="utf-8"))
+        on = data.get("on", data.get(True))
+        assert data["name"] == name and "schedule" in on and "workflow_dispatch" in on, file
+        assert set(inputs) <= set((on["workflow_dispatch"] or {}).get("inputs") or {}), file
 
 
 WALL_CLOCK_ASSERT = re.compile(r"assert\b[^\n]*(time\.time\(\)|perf_counter\(\)|monotonic\(\)|_timed\()")
@@ -249,3 +267,97 @@ def test_tick_cancels_stuck_retries_infra_and_quarantines_flaky():
     issue = next(b for m, p, b in fake.writes if p == "issues")
     assert issue["title"] == "Flaky test: tests/x.py::test_y" and issue["labels"] == ["flaky"]
     assert any(n.startswith("watchdog") for n in notes) and any(n.startswith("retry") for n in notes)
+
+
+# ------------------------------------------------------------------------------------- red main, any workflow
+def _run(id, name, conclusion, minutes_ago, event="push", branch="main", **kw):
+    return {"id": id, "name": name, "workflow_id": kw.pop("workflow_id", hash(name) % 10000), "status": "completed",
+            "conclusion": conclusion, "event": event, "head_branch": branch, "created_at": _iso(minutes_ago),
+            "updated_at": _iso(minutes_ago - 1), "html_url": f"u{id}", "head_sha": f"sha{id}", "run_attempt": 1, **kw}
+
+
+def test_red_on_main_sees_every_workflow_including_files_that_never_start():
+    bad_file = ".github/workflows/components-clean-install.yml"  # an invalid file is listed under its path
+    runs = [
+        _run(1, bad_file, "failure", 5),
+        _run(2, "tests", "cancelled", 6),  # superseded: says nothing
+        _run(3, "tests", "success", 30),
+        _run(4, "tests", "failure", 60),  # older than the green one
+        _run(5, "gpu-tests", "failure", 10, event="pull_request", branch="x"),  # a PR: not main
+        _run(6, "look-test", "failure", 10, event="workflow_dispatch"),  # hand-run experiment
+        _run(7, "ui-stress", "failure", 12),
+        _run(8, "mutation", "failure", 13, event="workflow_dispatch"),  # a nightly the doctor started
+        _run(9, "gpu-image", "failure", 14),  # just re-run by the doctor
+        _run(10, "windows-app", "startup_failure", 15),
+        _run(11, "components-clean-install", "success", 20, event="workflow_dispatch", workflow_id=55),  # fixed, run by hand
+        _run(12, ".github/workflows/components-clean-install.yml", "failure", 40, workflow_id=55),
+        _run(13, "sound-reference", "failure", 20, event="workflow_dispatch"),  # a red hand run: an experiment
+    ]
+    red = d.red_on_main(runs, skip_ids=[9])
+    assert [r["id"] for r in red] == [1, 7, 8, 10]
+
+
+def test_red_summary_says_why():
+    never = d.red_summary(_run(1, ".github/workflows/x.yml", "failure", 5), [], {})
+    assert "never started" in never and "x.yml" in never
+    job = _job(id=5, failed_step="Stress")
+    job["name"] = "ubuntu-latest stress"
+    s = d.red_summary(_run(2, "ui-stress", "failure", 5), [job], {5: "FAILED tests/stress/test_ui_monkey.py::test_monkey[5105] - x"})
+    assert "`ubuntu-latest stress` failed in step `Stress` (tests)" in s and "test_monkey[5105]" in s
+
+
+def test_missed_nightlies():
+    last = {"tests": _iso(60 * 25), "gpu-tests": _iso(60 * 27), "ui-stress": None}
+    assert d.missed_nightlies(last, NOW) == ["gpu-tests", "ui-stress"]
+
+
+def _wf_runs(created):
+    return {"workflow_runs": [{"created_at": created}]}
+
+
+def test_tick_opens_one_issue_for_any_red_workflow_and_starts_missed_nightlies():
+    runs = [_run(1, ".github/workflows/components-clean-install.yml", "failure", 5),
+            _run(2, "tests", "success", 10)]
+    fresh = _wf_runs(_iso(60))
+    fake = FakeGitHub({
+        "actions/runs?": {"workflow_runs": runs},
+        "actions/runs/1/jobs": {"jobs": []},
+        "actions/runs/2/jobs": {"jobs": []},
+        "actions/workflows/tests.yml/runs": fresh,
+        "actions/workflows/ui-stress.yml/runs": fresh,
+        "actions/workflows/mutation.yml/runs": fresh,
+        "actions/workflows/gpu-tests.yml/runs": {"workflow_runs": []},  # never ran: start it
+        "commits/": {"check_runs": []},
+        "issues?": [],
+    })
+    notes = d.tick(d.GitHub("o/r", token="t", transport=fake), now=NOW, wait_cancel_s=0)
+    issue = next(b for m, p, b in fake.writes if p == "issues")
+    assert issue["title"] == d.BROKEN_ISSUE and issue["labels"] == ["ci-broken"]
+    assert "components-clean-install.yml" in issue["body"] and "never started" in issue["body"]
+    dispatches = [(p, b) for m, p, b in fake.writes if p.endswith("/dispatches")]
+    assert dispatches == [("actions/workflows/gpu-tests.yml/dispatches", {"ref": "main", "inputs": {"nightly": "true"}})]
+    assert any(n.startswith("broken:") for n in notes) and any(n.startswith("nightly: gpu-tests") for n in notes)
+
+
+def test_tick_closes_the_issue_when_every_workflow_is_green():
+    runs = [_run(1, "components-clean-install", "success", 5), _run(2, ".github/workflows/components-clean-install.yml",
+            "failure", 50, workflow_id=hash("components-clean-install") % 10000), _run(3, "tests", "success", 10)]
+    fresh = _wf_runs(_iso(60))
+    fake = FakeGitHub({
+        "actions/runs?": {"workflow_runs": runs},
+        "actions/workflows/": fresh,
+        "actions/runs/": {"jobs": []},
+        "commits/": {"check_runs": []},
+        "issues?state=open&labels=ci-broken": [{"number": 74, "title": d.BROKEN_ISSUE, "body": "old"}],
+        "issues?": [],
+    })
+    d.tick(d.GitHub("o/r", token="t", transport=fake), now=NOW, wait_cancel_s=0)
+    assert ("PATCH", "issues/74", {"state": "closed"}) in fake.writes
+    assert not any(p.endswith("/dispatches") for m, p, b in fake.writes)
+
+
+def test_health_report_runs_once_a_day_without_cron():
+    fake = FakeGitHub({"issues?": [{"number": 1, "updated_at": _iso(60 * 5)}]})
+    gh = d.GitHub("o/r", token="t", transport=fake)
+    assert not d.health_report_due(gh, 23, now=NOW) and d.health_report_due(gh, 4, now=NOW)
+    assert d.health_report_due(d.GitHub("o/r", token="t", transport=FakeGitHub({"issues?": []})), 23, now=NOW)

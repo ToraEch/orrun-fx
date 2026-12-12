@@ -27,7 +27,8 @@ permissions:
 
 concurrency:
   group: zozo-release-${{ github.ref }}
-  cancel-in-progress: true
+  # a release build on main (up to hours on the PC the first time) finishes; the next one waits its turn
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   # keep in step with tests.yml's ZOZO job
@@ -118,9 +119,9 @@ jobs:
   windows:
     needs: version
     if: needs.version.outputs.exists != 'true'
-    # the PC's second runner: it keeps the build folder between runs, so upstream's ~10 GB toolchain
-    # download (CUDA, MSVC, Rust, Python) happens once
-    runs-on: [self-hosted, Windows, pc-ci]
+    # either PC runner, whichever is free (both are the same machine): the build folder below stays
+    # between runs, so upstream's ~10 GB toolchain download (CUDA, MSVC, Rust, Python) happens once
+    runs-on: [self-hosted, Windows]
     timeout-minutes: 300
     env:
       ZOZO_SRC: C:\orrunfx-zozo-build\ppf-contact-solver
@@ -128,7 +129,8 @@ jobs:
       PPF_WIN_BACKENDS: cuda cpu
     defaults:
       run:
-        shell: pwsh
+        # Windows PowerShell 5.1: the PC has no PowerShell 7 (pwsh)
+        shell: powershell
     steps:
       - uses: actions/checkout@v4
         with:

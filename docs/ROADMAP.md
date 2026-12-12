@@ -2,7 +2,7 @@
 
 **The bar:** better than Houdini for simulation and better than Marvelous Designer for garments. Every gate is judged on how the shot looks and how the tool feels, not only on passing tests. When speed and quality conflict, quality wins.
 
-Feature coverage against Houdini FX, Nuke and Blender is tracked in [FEATURE_PARITY.md](FEATURE_PARITY.md); its "Add" items belong to the phases named there.
+Feature coverage against Houdini FX, Nuke and Blender is tracked in [FEATURE_PARITY.md](FEATURE_PARITY.md); its "Add" items belong to the phases named there. How Orrun FX keeps up with new tech after 1.0 (scene format versions, versioned nodes, LTS releases, model swaps, the Vulkan move, the re-audit schedule) is in [UPGRADE_PATH.md](UPGRADE_PATH.md).
 
 Each phase ends with a **gate**: a test shot that must pass before the next phase starts. Every gate shot becomes a coupling regression test that all later phases re-run, so new solvers can't silently break old interactions. Durations are left open.
 
@@ -29,7 +29,7 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
   3. Switchable constraints: latches, snaps and pins that engage or release at a chosen frame or when parts touch, keyframable or triggered by a character's hand (stretch goal). **Built** in part, by contact on ZOZO: a buckle's prong through a punched strap hole holds the strap, and keyframed hardware (a tongue swinging out of its hole) releases it at a chosen time. Snaps (`Snap`) join two points at a set time or when they meet, hold, and let go on cue. Still to come: triggering by a character's hand, snaps on VBD.
   4. Interactive adjustment: a character tightens or unbuckles a strap in a shot, driven by animation contacts (stretch goal). Until then, animate the adjustment with a rig and let the sim handle the loose parts.
 
-**Progress:** the cloth engine's first milestone is in (pattern garments, sewing, straps, hardware, materials, animated colliders, VBD adapter in the coupler) with its own cloth gate: see [CLOTH.md](CLOTH.md). The ZOZO contact solver is in as the core cloth backend and holds stiff leather at its real stiffness. Describe an outfit is in (a sentence becomes a sewn, belted, layered outfit with hanging items, with its own outfit gate), now with trousers, hoods, stand collars and a JSON Schema for agents and vision models. Straps now slide through buckle frames (stage 2 below). Characters from InsideOut's USD packages are now cloth colliders, skinned per frame through a shot. Garments dress real and animated characters, belts thread through their buckles and hold by the prong, and modeled hardware comes in from OBJ, USD and glTF. Tacks, gathers, curved pattern edges, fold lines, darts, inflation, grain bending, buckling (in Orrun FX's own ZOZO build) and snaps that engage on touch are in. Next: layer order, destruction. Garment checklist against Marvelous Designer: [GARMENT_PARITY.md](GARMENT_PARITY.md).
+**Progress:** the cloth engine's first milestone is in (pattern garments, sewing, straps, hardware, materials, animated colliders, VBD adapter in the coupler) with its own cloth gate: see [CLOTH.md](CLOTH.md). The ZOZO contact solver is in as the core cloth backend and holds stiff leather at its real stiffness. Describe an outfit is in (a sentence becomes a sewn, belted, layered outfit with hanging items, with its own outfit gate), now with trousers, hoods, stand collars and a JSON Schema for agents and vision models. Straps now slide through buckle frames (stage 2 below). Characters from InsideOut's USD packages are now cloth colliders, skinned per frame through a shot. Garments dress real and animated characters, belts thread through their buckles and hold by the prong, and modeled hardware comes in from OBJ, USD and glTF. Tacks, gathers, curved pattern edges, fold lines, darts, inflation, grain bending, buckling (in Orrun FX's own ZOZO build), snaps that engage on touch and garment layer order with contact offset are in. Next: destruction. Garment checklist against Marvelous Designer: [GARMENT_PARITY.md](GARMENT_PARITY.md).
 
 **Gate:** the cryo pod hull breaks apart on impact while a pilot in a cryosuit with straps is thrown around inside; cloth collides with debris through the coupler. **Built** as an integration shot of what exists now (rigid hull pieces, cryo liquid, the pilot's sewn suit and restraint straps on ZOZO, Blender render): see [GATES.md](GATES.md). Fracture, two-way cloth and debris, and a ragdoll pilot come with destruction.
 
@@ -38,6 +38,11 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 - Sparse Eulerian grid on dynamic NanoVDB; classic fuel-temperature pyro.
 - Leapfrog Flow Maps (MIT) as the first smoke reference; Vortex Particle Flow Maps for long-lasting swirls.
 - Debris and cloth sample the smoke velocity field; smoke sees rigid colliders.
+
+**Progress:** the gas core is in: a sparse 8^3-tile grid on the GPU (tiles are OpenVDB leaves), MacCormack
+advection, ideal-gas buoyancy, vorticity confinement, a multigrid-preconditioned pressure solve, sources, and
+an OpenVDB writer checked against the OpenVDB library in Blender. Design, method survey with licences, and
+the phase plan: [PYRO.md](PYRO.md). Next: combustion, then coupling, preset nodes and the Cycles look test.
 
 **Gate:** burning wreckage of the pod trails smoke; debris pushes the smoke and wind pushes cloth.
 

@@ -81,6 +81,7 @@ class CharacterPanel(QWidget):
 
     importRequested = Signal()
     characterPicked = Signal(str)
+    finalOutputChanged = Signal(str, str)  # character, "mesh" or "surfels"
 
     def __init__(self):
         super().__init__()
@@ -151,6 +152,30 @@ class CharacterPanel(QWidget):
         self.core_grid.setVerticalSpacing(3)
         self.core_grid.setColumnStretch(1, 1)
         lay.addWidget(self.core)
+
+        # which output renders for finals (a core character's setting; a package body only has its mesh)
+        self.final_label = _label("FINAL RENDER", "section")
+        lay.addWidget(self.final_label)
+        row = QHBoxLayout()
+        row.setSpacing(0)
+        self.final_buttons: dict[str, QToolButton] = {}
+        for i, (key, p) in enumerate(PIPELINES.items()):
+            b = QToolButton()
+            b.setText(p["output"])
+            b.setCheckable(True)
+            b.setAutoExclusive(True)
+            b.setObjectName("seg")
+            b.setProperty("seg", "first" if i == 0 else "last")
+            b.setToolTip(f"Render this character as its {p['output'].lower()} for finals ({p['uses']})")
+            out = "mesh" if key == "poly" else "surfels"
+            b.clicked.connect(lambda _=False, o=out: self._final(o))
+            row.addWidget(b, 1)
+            self.final_buttons[out] = b
+        self.final_row = QWidget()
+        self.final_row.setLayout(row)
+        lay.addWidget(self.final_row)
+        self.final_note = _label("", "faint", wrap=True)
+        lay.addWidget(self.final_note)
         lay.addStretch(1)
         self.set_characters([])
 
@@ -174,7 +199,8 @@ class CharacterPanel(QWidget):
         self.picker.setEnabled(has)
         self.picker.setPlaceholderText("No character")
         self.empty.setVisible(not has)
-        for w in (self.outputs_label, self.core_label, self.core, *self.cards.values()):
+        for w in (self.outputs_label, self.core_label, self.core, self.final_label, self.final_row,
+                  self.final_note, *self.cards.values()):
             w.setVisible(has)
         self._show_current()
 
@@ -195,22 +221,40 @@ class CharacterPanel(QWidget):
                 card.set_state("none", "")
             self._core_rows([])
             return
+        out = c.get("output", "mesh")
+        self.final_buttons[out].setChecked(True)
+        core = bool(c.get("core"))
+        self.final_buttons["surfels"].setEnabled(core)
+        self.final_note.setText("" if core else "A character package imported as a body renders as its mesh.")
+        self.final_note.setVisible(not core)
         tris, frames = c.get("triangles"), c.get("frames")
         if tris:
-            detail = f"{tris:,} triangles" + (f", {frames} frames" if frames and frames > 1 else ", rest pose")
+            detail = f"{tris:,} triangles" + (f", {frames} frames" if frames and frames > 1 else
+                                              "" if c.get("core") else ", rest pose")
+            self.cards["poly"].set_state("ready", detail)
+        elif c.get("core"):
+            self.cards["poly"].set_state("waiting", "The mesh from the skin sheet arrives with the polygon track (P1)")
         else:
-            detail = "Posed from the package at each frame"
-        self.cards["poly"].set_state("ready", detail)
+            self.cards["poly"].set_state("ready", "Posed from the package at each frame")
         if c.get("surfels"):
             self.cards["splat"].set_state("ready", f"{c['surfels']:,} surfels")
         else:
-            self.cards["splat"].set_state("waiting", "Arrives with the shared character core")
+            self.cards["splat"].set_state("waiting", "No surfels posed yet" if c.get("core") else
+                                          "Arrives with the shared character core")
         src = c.get("source", "")
-        rows = [("Package", Path(src).name or "inline mesh", src)]
+        name = Path(src).name or ("not published yet" if c.get("core") else "inline mesh")
+        rows = [("Package", name, src)]
+        if c.get("tier"):
+            rows.append(("Tier", c["tier"].capitalize(), ""))
         if c.get("version"):
             rows.append(("Version", str(c["version"]), ""))
         rows.append(("Motion", "skinned through the shot" if c.get("skinned") else "rest pose", ""))
         self._core_rows(rows)
+
+    def _final(self, output: str) -> None:
+        c = self.current
+        if c is not None and c.get("output", "mesh") != output:
+            self.finalOutputChanged.emit(c["name"], output)
 
     def _core_rows(self, rows) -> None:
         while self.core_grid.count():

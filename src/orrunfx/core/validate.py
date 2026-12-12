@@ -17,7 +17,7 @@ from typing import Any
 
 from . import params as P
 
-SOLVERS = ("rigid", "fluid", "cloth", "anim")
+SOLVERS = ("rigid", "fluid", "cloth", "anim", "gas")
 CLOTH_BACKENDS = ("auto", "vbd", "zozo", "nedo")
 COUPLING_MODES = ("one_way", "lagged", "strong")
 MAX_NAME = 128
@@ -149,6 +149,7 @@ def validate_scene(scene, known: set | None = None) -> None:
             seen.add(o.name)
             check_choice(o.solver, SOLVERS, "solver")
             _check_finite(o, f"{kind} {o.name!r}")
+    _check_gas(scene, seen)
     for a in scene.attachments:
         if a.object not in seen or (a.target != "world" and a.target not in seen):
             raise ValueError(f"attachment {a.object!r} → {a.target!r} points at a missing object")
@@ -175,6 +176,60 @@ def validate_scene(scene, known: set | None = None) -> None:
         if not isinstance(k, str):
             raise ValueError("node ids are text")
         check_vec(v, f"position of node {k!r}", 2)
+
+
+MAX_GAS_CELLS = 4096**3  # domain size in voxels (sparse: only busy tiles take memory)
+GAS_SIDES = ("-x", "+x", "-y", "+y", "-z", "+z")
+
+
+def _check_gas(scene, seen: set) -> None:
+    for d in getattr(scene, "gas_domains", []):
+        check_name(d.name)
+        if d.name in seen:
+            raise ValueError(f"object {d.name!r} appears twice")
+        seen.add(d.name)
+        _check_finite(d, f"gas domain {d.name!r}")
+        check_box(d.lo, d.hi, f"gas domain {d.name!r}")
+        if not is_number(d.voxel_size) or d.voxel_size <= 0:
+            raise ValueError(f"gas domain {d.name!r}: voxel size must be above 0")
+        cells = 1
+        for a, b in zip(d.lo, d.hi, strict=True):
+            cells *= math.ceil((b - a) / d.voxel_size)
+        if cells > MAX_GAS_CELLS:
+            raise ValueError(f"gas domain {d.name!r} spans ~{cells:,} voxels; the limit is {MAX_GAS_CELLS:,}"
+                             " (raise voxel size or shrink the domain)")
+        for side in d.closed:
+            check_choice(side, GAS_SIDES, "domain side")
+        check_int(d.max_steps, "gas max steps", 1, 64)
+        for name in ("ambient", "cfl"):
+            if getattr(d, name) <= 0:
+                raise ValueError(f"gas domain {d.name!r}: {name} must be above 0")
+        for name in ("burn_rate", "flame_lifetime", "heat", "max_temperature"):
+            if getattr(d, name) <= 0:
+                raise ValueError(f"gas domain {d.name!r}: {name.replace('_', ' ')} must be above 0")
+        for name in ("dissipation", "cooling", "vorticity", "soot", "expansion", "turbulence", "ignition"):
+            if getattr(d, name) < 0:
+                raise ValueError(f"gas domain {d.name!r}: {name} cannot be negative")
+        check_choice(d.solver, SOLVERS, "solver")
+    for g in getattr(scene, "gas_sources", []):
+        check_name(g.name)
+        if g.name in seen:
+            raise ValueError(f"object {g.name!r} appears twice")
+        seen.add(g.name)
+        _check_finite(g, f"gas source {g.name!r}")
+        check_choice(g.shape, ("sphere", "box"), "source shape")
+        check_choice(g.mode, ("max", "add"), "source mode")
+        check_vec(g.center, f"gas source {g.name!r} centre")
+        size = check_vec(g.size, f"gas source {g.name!r} size")
+        if min(size[:1] if g.shape == "sphere" else size) <= 0:
+            raise ValueError(f"gas source {g.name!r}: size must be above 0")
+        if not 0.0 <= g.noise <= 1.0:
+            raise ValueError(f"gas source {g.name!r}: noise is between 0 and 1")
+        if g.fuel < 0 or g.density < 0:
+            raise ValueError(f"gas source {g.name!r}: fuel and density cannot be negative")
+        if g.noise_size <= 0:
+            raise ValueError(f"gas source {g.name!r}: noise size must be above 0")
+        check_choice(g.solver, SOLVERS, "solver")
 
 
 def _check_finite(v, what: str, depth: int = 0) -> None:
