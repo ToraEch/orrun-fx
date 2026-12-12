@@ -101,3 +101,10 @@ def test_pins_a_runner_that_can_install_services():
 def test_failure_puts_the_gpu_runner_back():
     text = _text()
     assert "RestartOldRunner" in text.split("} catch {", 1)[1].split("throw", 1)[0]
+
+
+def test_waits_for_runner_processes_before_replacing_files():
+    text = _text()
+    assert '"Runner.Listener", "Runner.Worker", "Runner.PluginHost"' in text
+    assert "A runner process would not stop." in text
+    assert "a file is still in use" in text

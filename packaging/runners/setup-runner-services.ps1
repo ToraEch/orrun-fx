@@ -101,8 +101,16 @@ $oldTask = "GitHubRunner-obelisk"
 if ($needNew) {
     Say "Stopping the logon-started runner"
     Stop-ScheduledTask -TaskName $oldTask -ErrorAction SilentlyContinue
-    Get-Process Runner.Listener, Runner.Worker -ErrorAction SilentlyContinue |
-        Where-Object { $_.Path -like "C:\actions-runner\*" } | Stop-Process -Force -ErrorAction SilentlyContinue
+    # Every runner process on this PC belongs to these runners; stop them all and wait until they
+    # are gone, or their DLLs stay locked and the folder can't be updated.
+    $names = "Runner.Listener", "Runner.Worker", "Runner.PluginHost"
+    for ($i = 0; $i -lt 30; $i++) {
+        $procs = Get-Process $names -ErrorAction SilentlyContinue
+        if (-not $procs) { break }
+        $procs | Stop-Process -Force -ErrorAction SilentlyContinue
+        Start-Sleep -Seconds 1
+    }
+    if (Get-Process $names -ErrorAction SilentlyContinue) { throw "A runner process would not stop." }
 }
 
 # 4. Register each runner as a service.
@@ -128,7 +136,12 @@ function UseRunnerVersion($dir) {
     $z = RunnerZip  # download and check first, so a failed download never leaves the old runner broken
     New-Item -ItemType Directory -Force $dir | Out-Null
     foreach ($sub in "bin", "externals") {
-        if (Test-Path (Join-Path $dir $sub)) { Remove-Item -Recurse -Force (Join-Path $dir $sub) }
+        $path = Join-Path $dir $sub
+        for ($i = 0; (Test-Path $path) -and $i -lt 10; $i++) {  # a just-stopped process can hold a file briefly
+            Remove-Item -Recurse -Force $path -ErrorAction SilentlyContinue
+            if (Test-Path $path) { Start-Sleep -Seconds 2 }
+        }
+        if (Test-Path $path) { throw "Could not replace $path (a file is still in use)." }
     }
     Expand-Archive $z -DestinationPath $dir -Force
 }
