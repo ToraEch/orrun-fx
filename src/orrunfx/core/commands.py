@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import copy
 import functools
+import inspect
 import json
 import os
 import time
@@ -74,6 +75,71 @@ class InternalError(CommandError):
     """An unexpected failure inside a command (a bug). The scene is left as it was."""
 
 
+_HINTS: dict = {}
+
+
+def _type_ok(v, t) -> bool:
+    """Whether ``v`` fits the annotation ``t`` (the plain types JSON and MCP can carry)."""
+    import types
+    import typing
+
+    if t is typing.Any or t is inspect.Parameter.empty:
+        return True
+    origin = typing.get_origin(t)
+    if origin in (typing.Union, types.UnionType):
+        return any(_type_ok(v, a) for a in typing.get_args(t))
+    if t is type(None):
+        return v is None
+    if t is float:
+        return V.is_number(v)
+    if t is int:
+        return isinstance(v, int) and not isinstance(v, bool)
+    if t is bool:
+        return isinstance(v, bool)
+    if t is Path or t is str:  # file arguments may be Path objects when called from Python
+        return isinstance(v, str | os.PathLike)
+    if origin in (list, tuple):
+        if not isinstance(v, list | tuple):
+            return False
+        args = [a for a in typing.get_args(t) if a is not Ellipsis]
+        return not args or all(_type_ok(x, args[0]) for x in v)
+    if origin is dict:
+        if not isinstance(v, dict):
+            return False
+        args = typing.get_args(t)
+        return not args or all(_type_ok(k, args[0]) and _type_ok(x, args[1]) for k, x in v.items())
+    if isinstance(t, type):
+        return isinstance(v, t)
+    return True
+
+
+def _check_types(method, args, kwargs) -> None:
+    """Refuse arguments of the wrong type before the command runs, naming the argument and what it takes."""
+    import typing
+
+    hints = _HINTS.get(method)
+    if hints is None:
+        try:
+            hints = typing.get_type_hints(method)
+        except Exception:  # noqa: BLE001 - an annotation that cannot be resolved is simply not checked
+            hints = {}
+        hints.pop("return", None)
+        _HINTS[method] = hints
+    sig = inspect.signature(method)
+    try:
+        bound = sig.bind(None, *args, **kwargs)
+    except TypeError as e:
+        raise CommandError(f"bad arguments for {method.__name__}: {e}") from None
+    for name, value in bound.arguments.items():
+        p = sig.parameters[name]
+        if p.kind in (p.VAR_KEYWORD, p.VAR_POSITIONAL) or name not in hints:
+            continue
+        if not _type_ok(value, hints[name]):
+            t = hints[name]
+            want = t.__name__ if isinstance(t, type) else str(t).replace("typing.", "")
+            raise CommandError(f"{method.__name__}: {name} must be {want}, got {value!r:.80}")
+
+
 def _guarded(mutates: bool):
     """Make a command all-or-nothing.
 
@@ -87,6 +153,8 @@ def _guarded(mutates: bool):
     def wrap(method):
         @functools.wraps(method)
         def run(self, *args, **kwargs):
+            if self._before is None:  # only at the outer call: commands calling commands are trusted
+                _check_types(method, args, kwargs)
             if not mutates:
                 try:
                     return method(self, *args, **kwargs)

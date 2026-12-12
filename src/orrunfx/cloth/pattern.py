@@ -143,7 +143,10 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None) -> Panel
         inner = inner[_dist_to_polygon(inner, poly) > 0.6 * max(h, seg)]
 
     uv = np.concatenate([np.array(pts), inner]) if len(inner) else np.array(pts)
-    tri = Delaunay(uv, qhull_options="QJ Pp" if len(uv) < 4 else "Qbb Qc Qz").simplices
+    if len(uv) == 3:  # a small triangle panel is one triangle (Qhull needs four points to triangulate)
+        tri = np.array([[0, 1, 2]])
+    else:
+        tri = Delaunay(uv, qhull_options="QJ Pp" if len(uv) < 5 else "Qbb Qc Qz").simplices
     cent = uv[tri].mean(1)
     tri = tri[_inside(cent, poly)]
     # counter-clockwise in uv

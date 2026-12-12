@@ -13,7 +13,7 @@ from orrunfx_strategies import in_range
 
 from orrunfx_testing import examples
 from orrunfx.core import params as P
-from orrunfx.core.commands import CommandError, Engine
+from orrunfx.core.commands import CommandError, Engine, InternalError
 
 R = P.SPECS["rigid_box"]
 F = P.SPECS["fluid_block"]
@@ -48,8 +48,8 @@ def scenes(draw):
 def test_random_scenes_run_clean(e):
     try:
         e.step(4)
-    except CommandError as err:  # refusing a scene is fine; going unstable (NaN) is a bug
-        assert "unstable" not in str(err), err
+    except CommandError as err:  # refusing a scene is fine; going unstable (NaN) or crashing is a bug
+        assert not isinstance(err, InternalError) and "unstable" not in str(err), err
         return
     sim = e.sim
     if "fluid" in sim.solvers:

@@ -722,6 +722,11 @@ class ZozoClothSolver:
             out["hardware"][h.name] = {"position": t[:3].tolist(), "rotation": t[3:].tolist()}
         return out
 
+    def state_arrays(self) -> list:
+        """What the engine's NaN guard checks after every frame (ZOZO's state lives on the host)."""
+        x = getattr(self, "_x", None)
+        return [x] if x is not None else []
+
     def positions(self, name: str | None = None) -> np.ndarray:
         if name is None:
             return self._x

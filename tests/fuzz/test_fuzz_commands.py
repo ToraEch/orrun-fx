@@ -12,7 +12,7 @@ from hypothesis import strategies as st
 from orrunfx_strategies import assert_scene_valid, command_call
 
 from orrunfx_testing import examples
-from orrunfx.core.commands import CommandError, Engine
+from orrunfx.core.commands import CommandError, Engine, InternalError
 
 
 def _fresh(preset: str | None) -> Engine:
@@ -35,6 +35,7 @@ def test_any_command_with_any_arguments(preset, data):
         try:
             getattr(e, name)(**kw)
         except CommandError as err:
+            assert not isinstance(err, InternalError), f"{name} crashed: {err}"
             assert str(err), "an error needs a message"
             assert e.scene.to_dict() == before, f"refused {name} changed the scene"
             assert e.get_history() == history, f"refused {name} left an undo step"

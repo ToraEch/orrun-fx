@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import warp as wp
 
 from ..coupling.coupler import Coupler, CouplingRule
@@ -28,12 +29,16 @@ def _count_bad(x: wp.array[float], bad: wp.array[wp.int32]):
 def nonfinite_count(arrays, device) -> int:
     """How many NaN/inf numbers the Warp arrays hold, counted on the device (one int copied back)."""
     bad = wp.zeros(1, dtype=wp.int32, device=device)
+    host = 0
     for a in arrays:
         if a is None or a.size == 0:
             continue
+        if isinstance(a, np.ndarray):  # solvers that keep their state on the host (ZOZO)
+            host += int(np.count_nonzero(~np.isfinite(a)))
+            continue
         flat = a.view(dtype=float).flatten()
         wp.launch(_count_bad, flat.size, [flat, bad], device=device)
-    return int(bad.numpy()[0])
+    return int(bad.numpy()[0]) + host
 
 
 def resolve_cloth_backend(scene: Scene, requested: str | None = None) -> str:
