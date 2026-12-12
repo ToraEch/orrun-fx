@@ -36,7 +36,7 @@ import warp as wp
 from ..cloth import materials as mats
 from ..cloth.pattern import build_garment, euler_matrix, lay_strap, place, strap_length, strip_mesh
 from ..coupling.interfaces import BoxColliders, ForceBatch
-from ..cloth.hardware import hardware_boxes
+from ..cloth.hardware import hardware_boxes, mesh_surface
 from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Scene, Strap
 from .statics import add_static_colliders
 
@@ -258,7 +258,11 @@ class ClothSolver:
             # fixed hardware is kinematic: it keeps its pose, as if riveted to something solid
             body = b.add_body(xform=wp.transform(h.position, _quat(h.rotation)), is_kinematic=h.fixed, label=h.name)
             cfg = newton.ModelBuilder.ShapeConfig(density=h.density or m.density, mu=m.friction)
-            for centre, half in hardware_boxes(h):  # a frame is its bars, one body
+            if h.shape == "mesh":  # a modeled piece collides with its own surface, as a solid
+                v, f = mesh_surface(h)
+                solid = newton.Mesh(v.astype(np.float32), f.astype(np.int32).ravel(), is_solid=True)
+                b.add_shape_mesh(body, mesh=solid, cfg=cfg)
+            for centre, half in [] if h.shape == "mesh" else hardware_boxes(h):  # a frame is its bars, one body
                 b.add_shape_box(body, xform=wp.transform(centre, wp.quat_identity()), hx=half[0], hy=half[1], hz=half[2], cfg=cfg)
             self.body_of[h.name] = body
             self._hw_init_vel.append((body, h.velocity))
@@ -267,6 +271,8 @@ class ClothSolver:
         self.objects: dict[str, dict] = {}
         self.attachment_records: list[tuple[int, int, tuple]] = []  # (particle, body, body-local point)
         self._springs: list[tuple[int, int]] = []
+        if any(sn.solver == self.name for sn in scene.snaps):
+            raise ValueError("snaps need the zozo cloth backend")
         for g in scene.garments:
             if g.solver == self.name:
                 self._add_garment(b, g)
@@ -395,7 +401,9 @@ class ClothSolver:
         return start
 
     def _add_garment(self, b, g: Garment) -> None:
-        gm = build_garment(g.panels, g.seams, g.resolution)
+        if g.pressure:
+            raise ValueError(f"garment {g.name!r}: inflation pressure needs the zozo cloth backend")
+        gm = build_garment(g.panels, g.seams, g.resolution, g.tacks)
         if g.shrink_weft != 1.0 or g.shrink_warp != 1.0:
             # VBD's rest shape is fixed at build: the garment starts already shrunk (ZOZO shrinks it while sewing)
             gm.rest = gm.rest * np.array([g.shrink_weft, g.shrink_warp])
@@ -411,7 +419,7 @@ class ClothSolver:
         start = self._add_sheet(b, g.name, "garment", gm.rest, flat, gm.positions, gm.triangles, tri_mat, ranges, edges)
         for (a, c), si in zip(gm.seam_pairs, gm.seam_of_pair, strict=True):
             # critically damped seam springs: seams close without snapping the panels around
-            k = float(g.seams[si].stiffness)
+            k = float((g.seams + g.tacks)[si].stiffness)
             m_pair = 0.5 * (b.particle_mass[int(a) + start] + b.particle_mass[int(c) + start])
             b.add_spring(int(a) + start, int(c) + start, k, 2.0 * math.sqrt(k * max(m_pair, 1e-9)), 0.0)
             b.spring_rest_length[-1] = 0.0
@@ -439,8 +447,20 @@ class ClothSolver:
                 ids |= set(np.nonzero(near)[0].tolist())
             return [o["start"] + i for i in sorted(ids)]
         parts = where.split(":")
+        if len(parts) == 2 and parts[1].startswith("@") and parts[0] in o.get("panel_ranges", {}):
+            # a line across the panel at this share of the way along its u (0 = its left end, 1 = its right)
+            lo, hi = o["panel_ranges"][parts[0]]
+            u = o["rest_uv"][lo:hi, 0]
+            try:
+                share = float(parts[1][1:])
+            except ValueError:
+                raise ValueError(f"garment {obj!r}: {where!r}: give the share along the panel as '@0.5'") from None
+            if not 0.0 <= share <= 1.0:
+                raise ValueError(f"garment {obj!r}: {where!r}: the share along the panel is outside 0 to 1")
+            d = np.abs(u - (u.min() + share * (u.max() - u.min())))
+            return [o["start"] + lo + int(i) for i in np.nonzero(d <= d.min() + 0.006)[0]]
         if len(parts) not in (2, 3) or parts[0] not in o["edges"]:
-            raise ValueError(f"garment {obj!r}: where must be 'panel:edge' or 'panel:edge:k', got {where!r}")
+            raise ValueError(f"garment {obj!r}: where must be 'panel:edge', 'panel:edge:k' or 'panel:@share', got {where!r}")
         edge_list = o["edges"][parts[0]]
         e = int(parts[1])
         if not 0 <= e < len(edge_list):

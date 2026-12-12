@@ -109,14 +109,16 @@ set_settings(params={"cloth_backend": "auto"})   # zozo (stiff leather, full con
 
 A real character body comes from InsideOut: `import_character(path=...)` takes the character's folder, a package's root `.usda`, or a shot `.usda` that animates it, adds its collision proxy as a `mesh_collider` (skinned with UsdSkel at every time code), and returns its measurements (height_cm, mass_kg, bmi, age_years) and bounds, so you can place garments on it. A moving body needs the zozo backend.
 
-A strap threads through a buckle frame (`shape="frame"`, a ring `bar` wide with its slot along local z) by being laid through it with `path`, the points it passes between `start` and `end`. On the zozo backend it then slides through by contact friction: pull the tail (attach it to an animated box) and the strap tightens. Don't let the strap start touching the frame. For a latch give the strap `holes` ([[distance from start, size], ...]) and the frame a `prong` (its width) where a hole sits in the frame; to release on cue, use a separate fixed piece through a hole with `keys` that swing it out.
+A strap threads through a buckle frame (`shape="frame"`, a ring `bar` wide with its slot along local z) by being laid through it with `path`, the points it passes between `start` and `end`. On the zozo backend it then slides through by contact friction: pull the tail (attach it to an animated box) and the strap tightens. Don't let the strap start touching the frame. For a latch give the strap `holes` ([[distance from start, size], ...]) and the frame a `prong` (its width) where a hole sits in the frame; to release on cue, use a separate fixed piece through a hole with `keys` that swing it out. A `snap` joins two points (a, a_where, b, b_where: a garment's "panel:edge:k", a strap's "start" or "end", or a free hardware piece as b) at `engage_time`, or without one when they come within `distance`; `release_time` opens it again (zozo backend).
 
 ```
 create_object(kind="hardware", name="slide_buckle", params={"position": [0, 0, 1.0], "half_extents": [0.022, 0.01, 0.003], "material": "steel", "shape": "frame", "bar": 0.005, "fixed": True})
 create_object(kind="strap", name="threaded_strap", params={"start": [0, 0, 1.24], "end": [0, 0, 0.815], "across": [1, 0, 0]})   # straight through the slot; add "path" to fold it back
 ```
 
-To dress an imported character instead of the mannequin, add `"character": "<its name>"` to the outfit spec; the body must be still (dress it on the package, then animate).
+A modeled piece (a D-ring, a clasp, a plate) comes from a closed OBJ or USD mesh and is placed by its own origin: give `"shape": "mesh"`, `"source"` (the file), `"scale"` (file units to metres, e.g. 0.01 for centimetres; USD is read in metres) and a rigid `"material"`; `"prim"` picks a mesh in a USD file. A mesh with holes is refused with the number of open edges.
+
+To dress an imported character instead of the mannequin, add `"character": "<its name>"` to the outfit spec; a character imported from a shot is dressed on its first pose and the shot plays once the outfit is sewn on.
 
 To dress a character, describe the outfit; check the plan first when the wording is loose:
 

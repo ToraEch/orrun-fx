@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import asdict, dataclass, field, fields
+from dataclasses import replace as dc_replace
 
 import numpy as np
 
@@ -920,37 +921,76 @@ ITEM_DENSITY = {"pouch": 600.0, "sheath": None, "canteen": 1050.0}  # filled pou
 
 
 def _belt(o: Outfit, p: Piece, f: Frame, prof: Profile, out: Built) -> None:
+    """A belt round the hips. With a buckle the band is threaded through it, as a real belt is.
+
+    The buckle is a frame (cloth/hardware.py) standing at the front across the belt, its opening along
+    the belt, with a prong across the opening. One end of the band is tied to the frame's bar; the band
+    goes once round the body and its other end passes out through the opening and on over the first
+    end, a little further out. The prong goes through a hole punched in the band where it passes
+    through, which is all that holds it, as on a real belt. Sewing shrinks the band to the waist, so the
+    belt cinches against the prong. Without a buckle the two ends are sewn together.
+    """
     mat = p.material or DEFAULT_SHEET["belt"]
     hb = 0.04
     zc = f.z_hip + hb / 2 + 0.006  # just above the hip ledge it settles on
     z_lo, z_hi = zc - hb / 2, zc + hb / 2
     zz = np.linspace(z_lo, z_hi, 10)
     R = float(np.max(np.interp(zz, prof.z, prof.r))) + LAYER_GAP
-    L = 0.97 * 2 * math.pi * R  # leaves a gap at the front for the buckle
     # cinch to the waist plus room for what lies between (the top gathers into folds under it)
     target = 4 * (f.waist[0] + f.waist[1]) + 0.25
-    shrink = min(1.0, max(0.5, target / L))
-    outline = [(-L / 2, 0.0), (L / 2, 0.0), (L / 2, hb), (-L / 2, hb)]
     up = np.array([0.0, 0.0, 1.0])
-    out_v = np.array([0.0, 1.0, 0.0])  # centre of the strip at the back, ends meet at the front
+    out_v = np.array([0.0, 1.0, 0.0])
     rot = _frame_matrix(np.cross(up, out_v), up, out_v)
-    panel = Panel("band", outline, position=(f.cx, f.cy + R, z_lo), rotation=rot, wrap_radius=R, material=mat)
-    # a buckle joins the two ends (both are tied to it); without one the ends are sewn together
-    seams = [] if p.buckle else [Seam("band", 1, "band", 3)]
-    g = Garment(f"{o.name}_belt", [panel], seams, resolution=min(o.resolution, 0.02), sew_time=0.6, shrink_weft=shrink)
-    _orient([panel], g.seams)
-    out.garments.append(g)
     if p.buckle:
-        he = (0.032, 0.005, 0.026)
-        y = f.cy - R - he[1] - 0.004
+        rise, tail, bar, gap = 0.009, 0.07, 0.004, 0.007
+        # the band's line: from its tied end just past the buckle, once round the back, out through
+        # the buckle (rising by ``rise`` as it comes to the front) and on over its first end
+        s_a = gap / R  # angle from the front of the tied end
+        phis = np.linspace(s_a, 2 * math.pi + tail / (R + rise), 400)
+        ramp = np.clip((phis - (2 * math.pi - 0.45)) / 0.35, 0.0, 1.0)
+        r = R + rise * (3 * ramp**2 - 2 * ramp**3)
+        path = np.column_stack([f.cx + r * np.sin(phis), f.cy - r * np.cos(phis)])  # angle 0 = front, +x next
+        arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(path, axis=0), axis=1))])
+        L = float(arc[-1]) - 1e-4
+        shrink = min(1.0, max(0.5, target / (L - tail)))
+        outline = [(-L / 2, 0.0), (L / 2, 0.0), (L / 2, hb), (-L / 2, hb)]
+        s_through = float(np.interp(2 * math.pi, phis, arc))  # where the band passes through the frame
+        prong, hole = 0.003, 0.007
+        panel = Panel("band", outline, position=(f.cx, f.cy + R, z_lo), rotation=rot, material=mat,
+                      path=[tuple(round(float(c), 6) for c in q) for q in path],
+                      holes=[(round(s_through - L / 2, 6), hb / 2, hole)])  # fmt: skip
+        g = Garment(f"{o.name}_belt", [panel], [], resolution=min(o.resolution, 0.02), sew_time=0.6, shrink_weft=shrink)
+        out.garments.append(g)
+        # the frame: standing across the belt at the front, its opening along the belt (local z = +x),
+        # the band's width along local x (up), and the tail centred in its opening (local y = out, -y)
+        he = (hb / 2 + bar + 0.004, bar + 0.006, 0.002)
         name = f"{o.name}_buckle"
-        out.hardware.append(Hardware(name, (f.cx, y, zc), he, material=p.buckle))
-        out.attachments += [Attachment(g.name, "band:1", name), Attachment(g.name, "band:3", name)]
+        frot = euler_from_matrix(np.column_stack([up, -out_v, np.cross(up, -out_v)]))
+        out.hardware.append(Hardware(name, (f.cx, f.cy - (R + rise), zc), he, frot, material=p.buckle, shape="frame",
+                                     bar=bar, prong=prong))  # fmt: skip
+        out.attachments.append(Attachment(g.name, "band:3", name))  # the tied end; the prong holds the rest
+        rad = np.hypot(path[:, 0] - f.cx, path[:, 1] - f.cy)
+    else:
+        L = 0.97 * 2 * math.pi * R  # leaves a gap at the front where the ends are sewn
+        shrink = min(1.0, max(0.5, target / L))
+        outline = [(-L / 2, 0.0), (L / 2, 0.0), (L / 2, hb), (-L / 2, hb)]
+        panel = Panel("band", outline, position=(f.cx, f.cy + R, z_lo), rotation=rot, wrap_radius=R, material=mat)
+        g = Garment(f"{o.name}_belt", [panel], [Seam("band", 1, "band", 3)], resolution=min(o.resolution, 0.02),
+                    sew_time=0.6, shrink_weft=shrink)  # fmt: skip
+        _orient([panel], g.seams)
+        out.garments.append(g)
+        path = None
     # belt items: tied to the points of the belt's lower edge behind them
     n = default_edge_counts(outline, g.resolution)[0]
     us = -L / 2 + L * np.arange(n + 1) / n
-    ang_of_u = 180.0 + np.degrees(us / R)  # degrees from the front; u = 0 is at the back, +u towards the right
+    if path is None:
+        ang_of_u = 180.0 + np.degrees(us / R)  # degrees from the front; u = 0 is at the back, +u towards the right
+    else:  # along the threaded band: the angle of its line there (the tail, past a full turn, is left out)
+        x, y = np.interp(us + L / 2, arc, path[:, 0]) - f.cx, np.interp(us + L / 2, arc, path[:, 1]) - f.cy
+        ang_of_u = np.degrees(np.arctan2(x, -y))
     ang_of_u = (ang_of_u + 180.0) % 360.0 - 180.0
+    if path is not None:
+        ang_of_u[np.interp(us + L / 2, arc, rad) > R + 1e-4] = np.nan  # never tie an item to the tail
     used: list[float] = []
     for i, it in enumerate(p.items):
         pool = AUTO if it.side == "auto" else SLOTS[it.side]
@@ -978,7 +1018,7 @@ def _item(o: Outfit, it: Item, i: int, ang: float, R: float, z_belt_lo: float, b
     reach = math.degrees(half_w / R)
     ks = [k for k, u in enumerate(ang_of_u) if abs(_adiff(u, ang)) <= reach]
     if not ks:
-        ks = [int(np.argmin(np.abs([_adiff(u, ang) for u in ang_of_u])))]
+        ks = [int(np.nanargmin(np.abs([_adiff(u, ang) for u in ang_of_u])))]
     if it.kind in ("pouch", "sheath"):
         overlap = 0.02  # the item's top rises this far up the front of the belt
         pos = c + d * (R + 0.006 + he[1]) + np.array([0, 0, z_belt_lo + overlap - he[2]])
@@ -1041,9 +1081,7 @@ def character_frame(scene: Scene, o: Outfit) -> Frame | None:
     mc = next((m for m in scene.mesh_colliders if m.name == o.character), None)
     if mc is None:
         raise OutfitError(f"no mesh body {o.character!r} in the scene; add it with import_character")
-    times, frames, tris, _ = body_frames(mc)
-    if len(times) > 1:
-        raise OutfitError(f"{o.character!r} moves; dress the character still (its package), then animate it")
+    times, frames, tris, _ = body_frames(dc_replace(mc, hold=0.0))
     if o.motion != "still":
         raise OutfitError("an outfit on a real character is dressed still; the character's own animation moves it")
     try:
@@ -1057,12 +1095,50 @@ def character_frame(scene: Scene, o: Outfit) -> Frame | None:
                 raise OutfitError(f"{o.character!r}: its arms could not be followed, so {p.sleeves} sleeves cannot be laid; use short or none")
     m.pop("levels")
     o.body = Body(**{**m, "position": tuple(m["position"])})
+    f.motion = (mc, times, frames) if len(times) > 1 else None
     return f
+
+
+def follow_body(boxes: list[AnimatedBox], mc, times: np.ndarray, frames: np.ndarray, hold: float) -> None:
+    """Key the anchor boxes to ride an animated body: hold the first pose for ``hold`` seconds (the
+    outfit is sewn on then), then follow the shot.
+
+    Each box takes the rigid motion that best fits the body's points around it (the torso's for the
+    torso box, the hips' for the pelvis box), so a waistband slid onto the waist anchor, or a cape
+    pinned to the torso anchor, goes where that part of the body goes.
+    """
+    from ..solvers.cloth_zozo import _best_fit
+
+    mc.hold = float(hold)
+    t = np.concatenate([[0.0], np.asarray(times, float) + hold])
+    rest = frames[0]
+    for b in boxes:
+        c = np.asarray(b.keys[0].position, float)
+        he = np.asarray(b.half_extents, float)
+        reach = 2.5 * max(he[0], he[1]) + 0.05
+        near = (np.abs(rest[:, 2] - c[2]) <= he[2] + 0.01) & (np.hypot(rest[:, 0] - c[0], rest[:, 1] - c[1]) < reach)
+        if near.sum() < 4:
+            raise OutfitError(f"cannot follow the body around {b.name!r}: too few of its points are near it")
+        r0 = rest[near]
+        m0 = r0.mean(axis=0)
+        keys = [Keyframe(0.0, b.keys[0].position, b.keys[0].rotation)]
+        for tk, fk in zip(t[1:], frames, strict=True):
+            r, ctr = _best_fit(r0 - m0, fk[near])
+            pos = r @ (c - m0) + ctr
+            rot = euler_from_matrix(r @ euler_matrix(b.keys[0].rotation))
+            keys.append(Keyframe(round(float(tk), 6), tuple(round(float(v), 6) for v in pos), tuple(round(float(v), 4) for v in rot)))
+        b.keys = keys
 
 
 def dress(scene: Scene, o: Outfit, replace: bool = True) -> dict:
     """Add the mannequin (or, on a real character, its hidden anchors) and the outfit to ``scene``."""
-    boxes, b = build(o, character_frame(scene, o))
+    f = character_frame(scene, o)
+    boxes, b = build(o, f)
+    motion = getattr(f, "motion", None)
+    if motion is not None:  # an animated character: sew the outfit on its first pose, then play the shot
+        mc, times, frames = motion
+        follow_body(boxes, mc, times, frames, max((g.sew_time for g in b.garments), default=0.0) + 0.5)
+        b.notes.append(f"{mc.name!r} holds its first pose for {mc.hold:.1f} s while the outfit is sewn on, then its shot plays")
     old = owned(scene, o.name)
     if old and not replace:
         raise OutfitError(f"the scene already holds {o.name!r}; pass replace or pick another name")

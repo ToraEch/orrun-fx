@@ -32,6 +32,7 @@ class PanelMesh:
     uv: np.ndarray  # (N, 2) rest positions in metres
     triangles: np.ndarray  # (M, 3) counter-clockwise in uv
     edges: list[list[int]]  # per outline edge: vertex ids from its start corner to its end corner
+    folds: list[tuple[float, ...]] = field(default_factory=list)  # fold lines, ends moved onto outline points
 
     @property
     def boundary(self) -> list[int]:
@@ -54,6 +55,7 @@ class GarmentMesh:
     panel_edges: list[list[list[int]]]  # per panel, per outline edge: global vertex ids
     seam_pairs: np.ndarray = field(default_factory=lambda: np.zeros((0, 2), np.int32))  # (S, 2)
     seam_of_pair: np.ndarray = field(default_factory=lambda: np.zeros(0, np.int32))  # (S,) seam index
+    panel_folds: list[list[tuple[float, ...]]] = field(default_factory=list)  # per panel, as meshed
 
 
 # -- geometry helpers ---------------------------------------------------------------
@@ -84,21 +86,121 @@ def _dist_to_polygon(points: np.ndarray, poly: np.ndarray) -> np.ndarray:
     return np.sqrt((d * d).sum(-1)).min(axis=1)
 
 
-def edge_lengths(outline) -> list[float]:
+def _curve_map(curves, n_edges: int) -> dict[int, tuple[np.ndarray, np.ndarray]]:
+    """Edge index -> its two cubic Bézier control points, from ``Panel.curves`` rows (edge, c1u, c1v, c2u, c2v)."""
+    out = {}
+    for row in curves or ():
+        if len(row) != 5:
+            raise ValueError("a curved edge is (edge, c1 u, c1 v, c2 u, c2 v)")
+        e = int(row[0])
+        if not 0 <= e < n_edges:
+            raise ValueError(f"the outline has no edge {e} to curve")
+        if e in out:
+            raise ValueError(f"edge {e} is curved twice")
+        out[e] = (np.array(row[1:3], float), np.array(row[3:5], float))
+    return out
+
+
+def _bezier(a, c1, c2, b, t: np.ndarray) -> np.ndarray:
+    t = np.asarray(t, float)[:, None]
+    return (1 - t) ** 3 * a + 3 * (1 - t) ** 2 * t * c1 + 3 * (1 - t) * t**2 * c2 + t**3 * b
+
+
+def _edge_dense(a, b, ctrl, n: int = 256) -> np.ndarray:
+    """Points along an edge from a to b (n + 1 of them on a curve, just the ends on a straight edge)."""
+    if ctrl is None:
+        return np.array([a, b], float)
+    return _bezier(a, ctrl[0], ctrl[1], b, np.linspace(0.0, 1.0, n + 1))
+
+
+def _edge_points(a, b, ctrl, count: int) -> np.ndarray:
+    """``count`` points from a (included) towards b (excluded), evenly spaced along the edge."""
+    dense = _edge_dense(np.asarray(a, float), np.asarray(b, float), ctrl)
+    arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(dense, axis=0), axis=1))])
+    s = arc[-1] * np.arange(count) / count
+    return np.column_stack([np.interp(s, arc, dense[:, 0]), np.interp(s, arc, dense[:, 1])])
+
+
+def outline_polygon(outline, curves=None) -> np.ndarray:
+    """The outline with its curved edges sampled finely: the panel's true shape, as a polygon."""
     p = np.asarray(outline, float)
-    return [float(np.linalg.norm(p[(i + 1) % len(p)] - p[i])) for i in range(len(p))]
+    cm = _curve_map(curves, len(p))
+    parts = [_edge_dense(p[i], p[(i + 1) % len(p)], cm.get(i))[:-1] for i in range(len(p))]
+    return np.concatenate(parts)
 
 
-def default_edge_counts(outline, h: float) -> list[int]:
-    return [max(1, int(round(L / h))) for L in edge_lengths(outline)]
+def edge_lengths(outline, curves=None) -> list[float]:
+    p = np.asarray(outline, float)
+    cm = _curve_map(curves, len(p))
+    return [
+        float(np.linalg.norm(np.diff(_edge_dense(p[i], p[(i + 1) % len(p)], cm.get(i)), axis=0), axis=1).sum())
+        for i in range(len(p))
+    ]
+
+
+def default_edge_counts(outline, h: float, curves=None) -> list[int]:
+    return [max(1, int(round(L / h))) for L in edge_lengths(outline, curves)]
 
 
 # -- meshing --------------------------------------------------------------------------
-def mesh_panel(outline, h: float, edge_counts: list[int] | None = None) -> PanelMesh:
+def _hole_points(holes) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """For each square hole (u, v, size): its edge points, and a graded ring of points around it."""
+    edge, ring = [], []
+    for u, v, d in holes:
+        for side, n in ((d, 3), (2.6 * d, 4)):  # 3 segments a side on the hole, 4 on the ring at 2.6x
+            t = np.linspace(-0.5, 0.5, n + 1)[:-1] * side
+            half = side / 2
+            sq = np.concatenate([
+                np.column_stack([t, np.full(n, -half)]), np.column_stack([np.full(n, half), t]),
+                np.column_stack([-t, np.full(n, half)]), np.column_stack([np.full(n, -half), -t]),
+            ]) + (u, v)  # fmt: skip
+            (edge if side == d else ring).append(sq)
+    return edge, ring
+
+
+def _dist_to_segment(points: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    ab = b - a
+    t = np.clip(((points - a) @ ab) / max(float(ab @ ab), 1e-30), 0.0, 1.0)
+    return np.linalg.norm(points - (a + t[:, None] * ab), axis=1)
+
+
+def fold_sides(uv: np.ndarray, folds) -> list[np.ndarray]:
+    """For each fold line, which points lie on its left (the side that folds), by the line's direction."""
+    out = []
+    for line in folds or ():
+        a, b = np.array(line[0:2], float), np.array(line[2:4], float)
+        d = b - a
+        out.append((d[0] * (uv[:, 1] - a[1]) - d[1] * (uv[:, 0] - a[0])) > 1e-6 * float(np.linalg.norm(d)))
+    return out
+
+
+def folded_rest(uv: np.ndarray, folds) -> np.ndarray:
+    """The panel's local 3D rest shape (u, v, 0) folded along its fold lines, for bending's rest angles.
+
+    Each line (u0, v0, u1, v1, angle) turns the part on its left about the line by ``angle`` degrees
+    (positive lifts it towards local +z), in order.
+    """
+    x = np.column_stack([uv, np.zeros(len(uv))])
+    for line, left in zip(folds or (), fold_sides(uv, folds), strict=True):
+        a = np.array([line[0], line[1], 0.0])
+        k = np.array([line[2] - line[0], line[3] - line[1], 0.0])
+        k /= np.linalg.norm(k)
+        th = math.radians(float(line[4]))
+        p = x[left] - a
+        # Rodrigues' rotation about the line (left part turns towards +z for a positive angle)
+        p = p * math.cos(th) + np.cross(k, p) * math.sin(th) + np.outer(p @ k, k) * (1 - math.cos(th))
+        x[left] = p + a
+    return x
+
+
+def mesh_panel(outline, h: float, edge_counts: list[int] | None = None, holes=(), curves=None, folds=None) -> PanelMesh:
     """Triangulate a simple polygon (any winding) with target edge length ``h``.
 
     ``edge_counts`` forces the number of segments on each outline edge; edge i
-    runs from outline[i] to outline[i + 1].
+    runs from outline[i] to outline[i + 1]. ``holes``: (u, v, size) of square holes punched through
+    the panel (a belt's holes for a buckle's prong); the mesh is graded finer around each one.
+    ``curves``: (edge, c1 u, c1 v, c2 u, c2 v) rows making those edges cubic Béziers (a neckline, an armhole).
+    ``folds``: (u0, v0, u1, v1, angle) internal lines the mesh follows exactly (checked), to fold along.
     """
     from scipy.spatial import Delaunay
 
@@ -107,11 +209,13 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None) -> Panel
         raise ValueError("outline must be a list of at least three (u, v) points")
     if h <= 0:
         raise ValueError("resolution must be positive")
-    area = polygon_area(poly)
+    n_edges = len(poly)
+    cm = _curve_map(curves, n_edges)
+    shape = outline_polygon(poly, curves)  # the true outline, curved edges sampled
+    area = polygon_area(shape)
     if abs(area) < 1e-12:
         raise ValueError("outline has no area")
-    n_edges = len(poly)
-    counts = list(edge_counts) if edge_counts is not None else default_edge_counts(poly, h)
+    counts = list(edge_counts) if edge_counts is not None else default_edge_counts(poly, h, curves)
     if len(counts) != n_edges or min(counts) < 1:
         raise ValueError("edge_counts needs one count >= 1 per outline edge")
 
@@ -121,16 +225,15 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None) -> Panel
     for i in range(n_edges):
         a, b = poly[i], poly[(i + 1) % n_edges]
         start = len(pts)
-        for k in range(counts[i]):
-            pts.append(a + (b - a) * (k / counts[i]))
+        pts.extend(_edge_points(a, b, cm.get(i), counts[i]))
         edges.append(list(range(start, start + counts[i])) + [None])  # end filled below
     nb = len(pts)
     for i in range(n_edges):
         edges[i][-1] = edges[(i + 1) % n_edges][0]
 
     # interior: hexagonal lattice clear of the boundary
-    seg = max(L / c for L, c in zip(edge_lengths(poly), counts, strict=True))
-    lo, hi = poly.min(0), poly.max(0)
+    seg = max(L / c for L, c in zip(edge_lengths(poly, curves), counts, strict=True))
+    lo, hi = shape.min(0), shape.max(0)
     dy = h * math.sqrt(3.0) / 2.0
     rows = np.arange(lo[1] + dy / 2, hi[1], dy)
     lattice = []
@@ -139,16 +242,64 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None) -> Panel
         lattice.append(np.stack([xs, np.full_like(xs, y)], 1))
     inner = np.concatenate(lattice) if lattice else np.zeros((0, 2))
     if len(inner):
-        inner = inner[_inside(inner, poly)]
-        inner = inner[_dist_to_polygon(inner, poly) > 0.6 * max(h, seg)]
+        inner = inner[_inside(inner, shape)]
+        inner = inner[_dist_to_polygon(inner, shape) > 0.6 * max(h, seg)]
 
-    uv = np.concatenate([np.array(pts), inner]) if len(inner) else np.array(pts)
+    # fold lines: points along each one, so the mesh has an edge line there to fold along
+    fold_pts, snapped = [], []
+    bpts = np.array(pts)
+    for line in folds or ():
+        a, b = np.array(line[0:2], float), np.array(line[2:4], float)
+        if float(np.linalg.norm(b - a)) <= 0:
+            raise ValueError("a fold line needs two different end points")
+        # an end on the outline takes over the outline point nearest it (a corner stays put: then the
+        # end moves to the corner), so the line meets the mesh there; seams keep their point counts
+        corners = {e[0] for e in edges}
+        for end in (a, b):
+            if _dist_to_polygon(end[None], shape)[0] > 1e-6:
+                continue
+            d = np.linalg.norm(bpts - end, axis=1)
+            k = int(np.argmin(d))
+            if k in corners or d[k] < 1e-12:
+                end[:] = bpts[k]
+            else:
+                bpts[k] = end
+                pts[k] = end.copy()
+        snapped.append((float(a[0]), float(a[1]), float(b[0]), float(b[1]), float(line[4])))
+        L = float(np.linalg.norm(b - a))
+        n = max(2, int(math.ceil(L / (0.5 * h))))
+        t = np.linspace(0.0, 1.0, n + 1)[1:-1]
+        on = a + t[:, None] * (b - a)
+        if not _inside(on, shape).all():
+            raise ValueError(f"fold line {tuple(line[:4])} leaves the panel")
+        if not len(on):
+            raise ValueError(f"fold line {tuple(line[:4])} is too short for the resolution")
+        fold_pts.append(on)
+        if len(inner):
+            inner = inner[_dist_to_segment(inner, a, b) > 0.4 * h]
+    holes = [(float(u), float(v), float(d)) for u, v, d in holes]
+    hole_edge, hole_ring = _hole_points(holes)
+    for (u, v, d), ring in zip(holes, hole_ring, strict=True):
+        if d <= 0 or not _inside(ring, shape).all() or (_dist_to_polygon(ring, shape) < 0.25 * d).any():
+            raise ValueError(f"a hole of {d * 1000:.0f} mm at ({u:.3f}, {v:.3f}) does not fit in the panel")
+        if len(inner):
+            inner = inner[np.max(np.abs(inner - (u, v)), axis=1) > 1.3 * d + 0.5 * h]
+    for i, (u, v, d) in enumerate(holes):
+        for u2, v2, d2 in holes[i + 1 :]:
+            if max(abs(u - u2), abs(v - v2)) < 1.3 * (d + d2):
+                raise ValueError(f"holes at ({u:.3f}, {v:.3f}) and ({u2:.3f}, {v2:.3f}) are too close together")
+
+    extra = [*hole_edge, *hole_ring, *fold_pts]
+    uv = np.concatenate([np.array(pts), inner, *extra]) if len(inner) or extra else np.array(pts)
     if len(uv) == 3:  # a small triangle panel is one triangle (Qhull needs four points to triangulate)
         tri = np.array([[0, 1, 2]])
     else:
         tri = Delaunay(uv, qhull_options="QJ Pp" if len(uv) < 5 else "Qbb Qc Qz").simplices
     cent = uv[tri].mean(1)
-    tri = tri[_inside(cent, poly)]
+    keep = _inside(cent, np.array(pts))  # the boundary as meshed, so no triangle hangs over a curve's chord
+    for u, v, d in holes:
+        keep &= np.max(np.abs(cent - (u, v)), axis=1) > d / 2
+    tri = tri[keep]
     # counter-clockwise in uv
     e1, e2 = uv[tri[:, 1]] - uv[tri[:, 0]], uv[tri[:, 2]] - uv[tri[:, 0]]
     flip = (e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) < 0
@@ -163,7 +314,21 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None) -> Panel
             raise ValueError(
                 f"meshing lost outline segment {i}-{j}; use a finer resolution or fewer forced edge points"
             )
-    return PanelMesh(uv=uv, triangles=tri.astype(np.int32), edges=edges)
+    if fold_pts:
+        start = len(uv) - sum(len(f) for f in fold_pts)
+        for line, on in zip(snapped, fold_pts, strict=True):
+            ids = list(range(start, start + len(on)))
+            start += len(on)
+            # an end on the outline is an outline point now; an end inside the panel is left open
+            ends = []
+            for k in (0, 2):
+                d = np.linalg.norm(uv[:nb] - np.array(line[k:k + 2], float), axis=1)
+                ends.append(int(np.argmin(d)) if d.min() < 1e-12 else None)
+            chain = [e for e in (ends[0], *ids, ends[1]) if e is not None]
+            for i, j in zip(chain[:-1], chain[1:], strict=True):
+                if (min(i, j), max(i, j)) not in have:
+                    raise ValueError(f"meshing lost fold line {tuple(line[:4])}; use a finer resolution")
+    return PanelMesh(uv=uv, triangles=tri.astype(np.int32), edges=edges, folds=snapped)
 
 
 def strap_polyline(strap) -> np.ndarray:
@@ -450,13 +615,22 @@ def arrange(uv: np.ndarray, panel) -> np.ndarray:
 
     ``rings`` is a list of (v, ring...) in increasing v: a row between two rings goes along both and
     takes the blend of the two by height, a row below the first or above the last follows that one.
-    With ``spine`` the panel goes round a bent tube instead (see ``spine_points``).
+    With ``spine`` the panel goes round a bent tube instead (see ``spine_points``); with ``path`` each
+    row runs along that line by arc length.
     The height of each point still comes from ``place``. Trousers use this to start each leg rolled
     around its own leg and the top rolled around the hips.
     """
     if getattr(panel, "spine", None):
         return spine_points(uv, panel.spine, panel.wrap_radius, panel.rotation)
     pos = place(uv, panel.position, panel.rotation, panel.wrap_radius, getattr(panel, "cone_apex", None))
+    if getattr(panel, "path", None):
+        pts = np.asarray(panel.path, float)
+        arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+        s = uv[:, 0] - float(outline_polygon(panel.outline, getattr(panel, "curves", None))[:, 0].min())
+        if s.max() > arc[-1] + 1e-6:
+            raise ValueError(f"panel {panel.name!r}: its path is {arc[-1]:.3f} m long, shorter than the panel")
+        pos[:, 0], pos[:, 1] = np.interp(s, arc, pts[:, 0]), np.interp(s, arc, pts[:, 1])
+        return pos
     rings = getattr(panel, "rings", None)
     if not rings:
         return pos
@@ -464,7 +638,7 @@ def arrange(uv: np.ndarray, panel) -> np.ndarray:
     out = pos.copy()
     for v in np.unique(uv[:, 1]):
         sel = uv[:, 1] == v
-        lo, hi = _row_extent(panel.outline, float(v))
+        lo, hi = _row_extent(outline_polygon(panel.outline, getattr(panel, "curves", None)), float(v))
         j = int(np.clip(np.searchsorted(vs, v), 1, len(vs) - 1)) if len(vs) > 1 else 0
         i = max(j - 1, 0)
         w = 0.0 if vs[j] <= vs[i] else float(np.clip((v - vs[i]) / (vs[j] - vs[i]), 0.0, 1.0))
@@ -488,17 +662,33 @@ def euler_from_matrix(m) -> tuple[float, float, float]:
 
 
 # -- garments ---------------------------------------------------------------------------
-def build_garment(panels, seams, h: float) -> GarmentMesh:
+def _tack_point(where: str, index: dict, pedges) -> int:
+    parts = where.split(":")
+    if len(parts) != 3:
+        raise ValueError(f"a tack point is 'panel:edge:k', not {where!r}")
+    pn, e, k = parts[0], int(parts[1]), int(parts[2])
+    if pn not in index:
+        raise ValueError(f"tack names unknown panel {pn!r}")
+    edges = pedges[index[pn]]
+    if not 0 <= e < len(edges):
+        raise ValueError(f"panel {pn!r} has no edge {e}")
+    if not -len(edges[e]) <= k < len(edges[e]):
+        raise ValueError(f"edge {e} of panel {pn!r} has {len(edges[e])} points; there is no point {k}")
+    return int(edges[e][k])
+
+
+def build_garment(panels, seams, h: float, tacks=()) -> GarmentMesh:
     """Mesh and place every panel and pair the seam vertices.
 
     ``panels``: objects with name, outline, position, rotation, wrap_radius (and optionally cone_apex).
-    ``seams``: objects with a, a_edge, b, b_edge, reverse.
+    ``seams``: objects with a, a_edge, b, b_edge, reverse. ``tacks``: objects with a and b, each a
+    "panel:edge:k" point; they pair like seams, numbered after them in ``seam_of_pair``.
     """
     names = [p.name for p in panels]
     if len(set(names)) != len(names):
         raise ValueError("panel names must be unique")
     index = {n: i for i, n in enumerate(names)}
-    counts = [default_edge_counts(p.outline, h) for p in panels]
+    counts = [default_edge_counts(p.outline, h, getattr(p, "curves", None)) for p in panels]
     for s in seams:
         for pn, e in ((s.a, s.a_edge), (s.b, s.b_edge)):
             if pn not in index:
@@ -522,12 +712,20 @@ def build_garment(panels, seams, h: float) -> GarmentMesh:
         if not changed:
             break
 
-    rest, pos, tris, tri_panel, vpanel, offsets, pedges = [], [], [], [], [], [], []
+    rest, pos, tris, tri_panel, vpanel, offsets, pedges, pfolds = [], [], [], [], [], [], [], []
     off = 0
     for i, p in enumerate(panels):
-        m = mesh_panel(p.outline, h, counts[i])
+        m = mesh_panel(p.outline, h, counts[i], getattr(p, "holes", None) or (), getattr(p, "curves", None),
+                       getattr(p, "folds", None))  # fmt: skip
         rest.append(m.uv)
-        pos.append(arrange(m.uv, p))
+        laid = any(getattr(p, k, None) for k in ("rings", "spine", "path")) or p.wrap_radius > 0
+        pfolds.append(m.folds)
+        if m.folds and not laid:
+            # a flat-placed panel starts folded (short of fully shut, so its layers start apart)
+            start = [(*f[:4], max(-170.0, min(170.0, float(f[4])))) for f in m.folds]
+            pos.append(folded_rest(m.uv, start) @ euler_matrix(p.rotation).T + np.asarray(p.position, float))
+        else:
+            pos.append(arrange(m.uv, p))
         tris.append(m.triangles + off)
         tri_panel.append(np.full(len(m.triangles), i, np.int32))
         vpanel.append(np.full(len(m.uv), i, np.int32))
@@ -541,6 +739,11 @@ def build_garment(panels, seams, h: float) -> GarmentMesh:
         eb = pedges[index[s.b]][s.b_edge]
         eb = eb[::-1] if s.reverse else eb
         pairs += [(a, b, si) for a, b in zip(ea, eb, strict=True)]
+    for ti, t in enumerate(tacks):
+        a, b = _tack_point(t.a, index, pedges), _tack_point(t.b, index, pedges)
+        if a == b:
+            raise ValueError(f"tack {t.a} - {t.b} joins a point to itself")
+        pairs.append((a, b, len(seams) + ti))
     # corners shared by two seams would be paired twice; keep each pair once
     seen, uniq, owner = set(), [], []
     for a, b, si in pairs:
@@ -559,4 +762,5 @@ def build_garment(panels, seams, h: float) -> GarmentMesh:
         panel_edges=pedges,
         seam_pairs=np.array(uniq, np.int32).reshape(-1, 2),
         seam_of_pair=np.array(owner, np.int32),
+        panel_folds=pfolds,
     )

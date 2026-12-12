@@ -106,3 +106,81 @@ def test_garment_errors():
         build_garment([a, _panel("a")], [], 0.05)
     with pytest.raises(ValueError, match="itself"):
         build_garment([a], [NS(a="a", a_edge=1, b="a", b_edge=1, reverse=True)], 0.05)
+
+
+def test_holes_are_punched_through_a_panel():
+    from collections import Counter
+
+    belt = [(-0.45, 0.0), (0.45, 0.0), (0.45, 0.04), (-0.45, 0.04)]
+    m = mesh_panel(belt, 0.02, holes=[(0.3, 0.02, 0.007), (0.34, 0.02, 0.007)])
+    e1, e2 = m.uv[m.triangles[:, 1]] - m.uv[m.triangles[:, 0]], m.uv[m.triangles[:, 2]] - m.uv[m.triangles[:, 0]]
+    area = (e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) / 2
+    assert (area > 0).all() and area.sum() == pytest.approx(0.9 * 0.04 - 2 * 0.007**2)
+    edges = Counter(tuple(sorted(e)) for t in m.triangles for e in ((t[0], t[1]), (t[1], t[2]), (t[2], t[0])))
+    inner = lambda e: np.all(np.abs(m.uv[list(e), 1] - 0.02) < 0.01)  # noqa: E731 - off the outline
+    rim = [e for e, n in edges.items() if n == 1 and inner(e)]
+    assert len(rim) == 24 and max(edges.values()) == 2  # each hole is a clean square of 12 edges
+    cent = m.uv[m.triangles].mean(1)
+    assert not np.any(np.max(np.abs(cent - (0.3, 0.02)), axis=1) < 0.0035)  # nothing left inside
+    assert [len(e) for e in m.edges] == [len(e) for e in mesh_panel(belt, 0.02).edges]  # seams line up as before
+
+
+@pytest.mark.parametrize(
+    "holes, words",
+    [([(0.3, 0.038, 0.007)], "does not fit"), ([(0.3, 0.02, 0.007), (0.31, 0.02, 0.007)], "too close")],
+)
+def test_holes_that_do_not_fit_are_refused(holes, words):
+    with pytest.raises(ValueError, match=words):
+        mesh_panel([(-0.45, 0.0), (0.45, 0.0), (0.45, 0.04), (-0.45, 0.04)], 0.02, holes=holes)
+
+
+def test_panel_holes_survive_save_and_load():
+    from orrunfx.scene.scene import Panel, panel_from_dict
+
+    p = Panel("band", [(0, 0), (1, 0), (1, 0.04), (0, 0.04)], holes=[(0.5, 0.02, 0.007)])
+    assert panel_from_dict({**p.__dict__, "holes": [[0.5, 0.02, 0.007]]}) == p
+
+
+def test_curved_edges_follow_their_bezier():
+    from orrunfx.cloth.pattern import _bezier, edge_lengths, outline_polygon
+
+    sq = [(0.0, 0.0), (0.3, 0.0), (0.3, 0.3), (0.0, 0.3)]
+    scoop = [(2, 0.2, 0.15, 0.1, 0.15)]  # the top edge dips into a neckline
+    m = mesh_panel(sq, 0.02, curves=scoop)
+    t = np.linspace(0, 1, 20001)
+    curve = _bezier(np.array([0.3, 0.3]), np.array([0.2, 0.15]), np.array([0.1, 0.15]), np.array([0.0, 0.3]), t)
+    on_edge = m.uv[m.edges[2]]
+    assert np.min(np.linalg.norm(on_edge[:, None] - curve[None], axis=2), axis=1).max() < 1e-4  # on the curve
+    steps = np.linalg.norm(np.diff(on_edge, axis=0), axis=1)
+    assert steps.max() / steps.min() < 1.05  # evenly spaced along it
+    L = edge_lengths(sq, scoop)
+    assert L[2] == pytest.approx(np.linalg.norm(np.diff(curve, axis=0), axis=1).sum(), rel=1e-3) and L[0] == 0.3
+    e1, e2 = m.uv[m.triangles[:, 1]] - m.uv[m.triangles[:, 0]], m.uv[m.triangles[:, 2]] - m.uv[m.triangles[:, 0]]
+    area = ((e1[:, 0] * e2[:, 1] - e1[:, 1] * e2[:, 0]) / 2).sum()
+    assert area == pytest.approx(polygon_area(outline_polygon(sq, scoop)), rel=0.01)
+    assert area < 0.3 * 0.3 - 0.005  # the scoop is cut away
+
+
+def test_a_curved_edge_sews_to_a_straight_one():
+    a = NS(name="a", outline=[(0, 0), (0.3, 0), (0.3, 0.2), (0, 0.2)], position=(0, 0, 0), rotation=(0, 0, 0),
+           wrap_radius=0.0, curves=[(2, 0.2, 0.3, 0.1, 0.3)])  # fmt: skip
+    b = NS(name="b", outline=[(0, 0), (0.35, 0), (0.35, 0.1), (0, 0.1)], position=(0, 0, 0.5), rotation=(0, 0, 0),
+           wrap_radius=0.0)  # fmt: skip
+    gm = build_garment([a, b], [NS(a="a", a_edge=2, b="b", b_edge=0, reverse=True)], 0.02)
+    assert len(gm.seam_pairs) == len(gm.panel_edges[0][2]) == len(gm.panel_edges[1][0])
+
+
+@pytest.mark.parametrize(
+    "curves, words",
+    [([(4, 0, 0, 0, 0)], "no edge 4"), ([(1, 0, 0, 0)], "edge, c1 u"), ([(1, 0, 0, 0, 0), (1, 0, 0, 0, 0)], "twice")],
+)
+def test_bad_curves_are_refused(curves, words):
+    with pytest.raises(ValueError, match=words):
+        mesh_panel([(0, 0), (1, 0), (1, 1), (0, 1)], 0.1, curves=curves)
+
+
+def test_panel_curves_survive_save_and_load():
+    from orrunfx.scene.scene import Panel, panel_from_dict
+
+    p = Panel("front", [(0, 0), (1, 0), (1, 1), (0, 1)], curves=[(2, 0.7, 0.8, 0.3, 0.8)])
+    assert panel_from_dict({**p.__dict__, "curves": [[2, 0.7, 0.8, 0.3, 0.8]]}) == p

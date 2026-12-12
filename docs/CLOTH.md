@@ -21,7 +21,9 @@ admin rights needed). From source (Linux, or any OS for the CPU backend): clone 
 `cargo build --release --features cpu` (or `cuda`) with `CARGO_TARGET_DIR=target/<backend>`. Then
 `pip install -e ".[zozo]"` for the Python packages its frontend imports, and set `ORRUNFX_ZOZO_ROOT` to the ZOZO
 folder (and `CARGO_TARGET_DIR` to the build, for a source build). CI builds the CPU backend from a pinned commit and
-runs the ZOZO tests (`-m zozo`).
+runs the ZOZO tests (`-m zozo`). A packaged release carries a `.ppf-selfcontained` marker that makes ZOZO refuse
+every write outside its own folder, for the whole Python process; Orrun FX deletes it when it installs or loads ZOZO,
+so caches and renders can go anywhere.
 
 **How the adapter maps things** (`solvers/cloth_zozo.py`): each garment is one shell object, its seams are ZOZO
 stitches, and its bending rest shape is the flat pattern. Sewing runs without gravity, friction or momentum
@@ -35,14 +37,15 @@ separate process held between frames; Orrun FX advances it one frame at a time a
 
 | Piece | Where | Notes |
 | --- | --- | --- |
-| Physical material library | `orrunfx/cloth/materials.py` | Sheets (silk, cotton, denim, spandex, cryosuit shell, nylon webbing, leather, rubber) and rigids (steel, brass, aluminium, titanium, plastic, wood). SI units per unit area, so a material behaves the same at any mesh resolution. Each preset names a look for the renderer. `list_materials` over MCP. |
-| Flat sewing patterns | `orrunfx/cloth/pattern.py` | Any simple polygon outline (concave too) is meshed with a hexagonal lattice and Delaunay triangulation; every outline segment is checked to be a mesh edge. Seamed edges get matching vertex counts so seams pair one to one. |
+| Physical material library | `orrunfx/cloth/materials.py` | Sheets (silk, cotton, denim, spandex, cryosuit shell, nylon webbing, leather, rubber) and rigids (steel, brass, aluminium, titanium, plastic, wood). SI units per unit area, so a material behaves the same at any mesh resolution. Each preset names a look for the renderer. `list_materials` over MCP. Sheets can bend more stiffly along one grain (`bend_weft_scale`, `bend_warp_scale`; u is the weft), on ZOZO. |
+| Flat sewing patterns | `orrunfx/cloth/pattern.py` | Any simple polygon outline (concave too) is meshed with a hexagonal lattice and Delaunay triangulation; every outline segment is checked to be a mesh edge. Seamed edges get matching vertex counts so seams pair one to one. Edges can be cubic Béziers (`Panel.curves`: necklines, armholes, curved hems), their points spaced evenly along the curve; square holes punch through a panel (`Panel.holes`). Straight fold lines (`Panel.folds`) are followed by the mesh exactly, with a rest fold angle (ZOZO): a cuff, a lapel, a crease; a fold end on the outline takes over the outline point nearest it, so seam point counts stay the same. |
 | Panel placement | `Panel.position / rotation / wrap_radius / cone_apex` | Panels are placed around the body and can be rolled around a cylinder, or a cone (flared skirts, capes, A-line robes), before sewing; both rolls keep every length of the flat pattern. The **flat pattern stays the rest shape**: no wrinkles or stretch baked in from a draped mesh (the lesson from the NeDO tests). |
-| Sewing | `Seam`, `Garment.sew_time` | During the sewing phase gravity and friction are off, velocities are damped and each seam is drawn shut at a steady pace (seam rest length shrinks from the starting gap to zero), as in Marvelous Designer. Then gravity and friction come on. |
+| Sewing | `Seam`, `Garment.sew_time` | During the sewing phase gravity and friction are off, velocities are damped and each seam is drawn shut at a steady pace (seam rest length shrinks from the starting gap to zero), as in Marvelous Designer. Then gravity and friction come on. Edges of different lengths gather: points pair at the same share of each edge, so a ruffle twice as wide gathers into its band (Marvelous Designer's M:N sewing). `Garment.tacks` (`Tack`) stitch one point to another ("panel:edge:k") the same way: a corner caught up, a cuff turned back. |
 | Shrinkage and gathering | `Garment.shrink_weft / shrink_warp`, `Attachment.gather` | A garment's rest shape shrinks across (weft) or along (warp) during sewing, as Marvelous Designer's shrinkage: a belt cut loose enough to start clear of the layers under it cinches them. A gathered pin pulls a waistband or drawstring in towards its collider while sewing. ZOZO does both while sewing; VBD starts the garment already shrunk and ignores gathering. |
+| Inflation | `Garment.pressure` | Pressure in pascals on a closed garment (pillows, puffer baffles), ZOZO only. Each panel's faces are turned to point away from the garment's middle, since ZOZO pushes along each face's normal; ZOZO's `pressure` is three times the pascals (calibrated: a free sheet accelerates at p / (3 x areal density)). |
 | Describe an outfit | `orrunfx/cloth/outfit.py`, `describe.py`, `dress` and `plan_outfit` commands | See below. |
 | Straps | `Strap` | A strip of sheet material between two points; `across` sets which way its width faces. |
-| Hardware | `Hardware` | Rigid pieces with density from their material; solved in the same implicit solve as the cloth, so a heavy buckle drags its strap and the strap holds it, with no lag. `shape` "box" (solid) or "frame" (a buckle frame a strap passes through: a rectangular ring `bar` wide, opening along local z, `slots` 1 or 2 as on a slide). `fixed` holds a piece where it is (riveted to something solid); with `keys` a fixed piece is moved (ZOZO). `prong` adds a buckle's tongue. |
+| Hardware | `Hardware` | Rigid pieces with density from their material; solved in the same implicit solve as the cloth, so a heavy buckle drags its strap and the strap holds it, with no lag. `shape` "box" (solid) or "frame" (a buckle frame a strap passes through: a rectangular ring `bar` wide, opening along local z, `slots` 1 or 2 as on a slide). `fixed` holds a piece where it is (riveted to something solid); with `keys` a fixed piece is moved (ZOZO). `prong` adds a buckle's tongue. `shape` "mesh" is a modeled piece (ring, D-ring, clasp, plate) from an OBJ or USD file (`source`, `prim`, `scale`) or inline `points` and `triangles`; it must be a closed surface, and its volume gives its mass. |
 | Attachments | `Attachment`, `attach` command | Pin a strap end or a garment edge (or one point of it) to the world, a hardware piece, or a collider. `length` pins a patch (riveted or stitched, holds bending) instead of one row (a hinge, like a strap looped over a buckle bar). Hard or with a stiffness. |
 | Animated colliders | `AnimatedBox`, `solvers/animated.py` | Keyframed boxes (position, rotation) for simple props and stand-in bodies. Driven by the clock, they push every solver coupled to them. |
 | Character bodies | `MeshCollider`, `import_character`, `scene/usd_character.py` | Triangle-mesh bodies the cloth collides with, from USD: an InsideOut character package (its collision proxy) or a shot that animates it, skinned with UsdSkel at every time code so the body deforms through the shot. Still or moving on `zozo`, still on `vbd`. Also inline points and triangles for props. Needs `usd-core` (the `usd` extra). |
@@ -68,7 +71,15 @@ canteen, and a wool cloak")` builds the outfit in three steps:
 3. **Sewing and wearing.** The sewing phase closes the seams, the belt shrinks across to cinch the top at the waist
    and rests on the hips, the skirt's and trousers' waists are drawn onto the waist like a drawstring, the cape is
    pinned along its top, and belt items hang from the belt: pouches and sheaths are tied to it, a canteen hangs on a
-   short strap from a ring.
+   short strap from a ring. A belt with a buckle is threaded through it like a real one: the buckle is a frame
+   standing across the belt at the front, one end of the band is tied to its bar, and the band goes once round
+   (`Panel.path`, a row laid along a line by arc length) and out through the frame's opening, its 7 cm tail
+   lying over the tied end. The frame has a prong across its opening, and the band a hole punched where it passes
+   through (`Panel.holes`, square holes in any pattern piece, the mesh graded finer round each), laid round the
+   prong with clearance on every side. Nothing else holds the band: sewing shrinks it to the waist, it cinches
+   against the prong and stays up, on the mannequin and on a real body (base body: seams 9 mm, belt settles 2.5 cm
+   onto the hips over 3 s). `Attachment.where` "panel:@share" (a line across a panel) can still hold a band to
+   hardware directly; ZOZO ties points inside a frame's opening to its eight outer corners.
 
 **Trousers start around each leg.** Rolled around the whole body, a trouser panel's inseam would have to pass
 between the thighs to close, and the solver locks up there. So each panel's rows are laid around the body's parts
@@ -133,6 +144,21 @@ Last CPU runs (resolution 0.04 m):
 | Tunic stretch p99 / worst | 0.5 % / 0.9 % | 0.15 % / 0.4 % |
 | Brass buckle strap tension (weight 1.33 N) | about 10 N (under-converged) | 1.52 N (buckle plus strap) |
 | Pins | within 0.06 mm | exact |
+
+## Modeled hardware
+
+`Hardware(shape="mesh", source="d_ring.obj", scale=0.01)` brings in a piece modeled in Blender or anywhere else: an
+OBJ (polygons are split into fans, texture and normal indices ignored) or a USD mesh (`prim` picks it; transforms and
+the stage's metres per unit are applied). Points written twice along texture seams are merged. The surface has to
+be a closed solid, every edge shared by two triangles running opposite ways, and a piece authored inside out is
+turned outward; an open or torn mesh is refused with the number of open edges, since a piece with holes has no volume
+and so no mass. The piece's own coordinates are kept: `position` and `rotation` place its origin.
+
+On ZOZO the piece is filled with tetrahedra by fTetWild (`pytetwild`, MPL 2.0, in the `zozo` extra), one thread so
+it meshes the same way every run, and solved as a stiff solid like the other hardware, so a strap can pass through a
+ring's hole and the ring hangs on it (`tests/cloth/test_mesh_hardware.py`). VBD collides with the surface as a
+solid Newton mesh. Hardware stiffness on ZOZO is `young-mod` 3e4 per density (steel reads as E = 2.4e8 Pa, rigid under
+strap loads); stiffer solids made ZOZO's solve under-converge, and a dropped buckle sank at 1 cm/s instead of falling.
 
 ## Straps through buckles
 
@@ -216,13 +242,41 @@ off the mesh itself:
 On the InsideOut base body a sleeveless top, tops with short, elbow or long sleeves (with or without a
 hood), a skirt, trousers, a cape, and a top with trousers and a belt all sew shut (seams 2 to 12 mm
 after 1.5 s on CPU; long sleeves 8 mm, where a straight sleeve tube left 5 to 9 cm open on the base
-body's bent arms). Not yet: dressing a moving body (dress it still, then animate). Zero-area triangles in a collision mesh
+body's bent arms).
+
+**An animated character** (a shot from `import_character`) is dressed on its first pose: the body holds
+that pose (`MeshCollider.hold`, the outfit's sewing time plus half a second) while the outfit is sewn on,
+then the shot plays. The anchor boxes ride the body: each is keyed to the rigid motion that best fits
+the body's points around it (`outfit.follow_body`), so a waistband slid onto the waist anchor goes where
+the waist goes. The floor goes 5 mm under the lowest point a moving body reaches, since ZOZO cannot drive
+a pinned foot along an analytic wall it touches. Zero-area triangles in a collision mesh
 are dropped, since ZOZO refuses them. Tests: `tests/cloth/test_dress_character.py`, on a figure built of
 tubes (`tests/cloth/figures.py`).
 
 Checked in `tests/cloth/test_mesh_colliders.py` with a small package written by InsideOut's own publisher
 (`tests/data/insideout`): a scarf hangs on the still body and rides along when the shot walks it and leans
 its spine. The real base body (13,718 points, 104 joints) reads in 0.3 s and builds in ZOZO cleanly.
+
+### Snaps
+
+A `Snap` (a press stud, clasp or magnet) joins two points and can let go again. One half sits on cloth (`a`,
+`a_where`: a garment point `"panel:edge:k"`, or a strap's `"start"` / `"end"`), the other on cloth or on a free
+hardware piece (`b`, `b_where`; for hardware the point of it nearest the first half). With `engage_time` it shuts
+at that time. Without, it shuts by itself the first time the halves come within `distance` of each other, also
+when they pass between two frames. The halves are drawn together at half a metre a second, then held 1 mm apart
+and square to the cloth; `stiffness` [N/m] is how firmly at first (the hold stiffens as it is pulled open).
+`release_time` lets go. `ZozoClothSolver.snap_state(name)` tells whether a snap is shut, when it engaged and how
+far apart its halves are.
+
+ZOZO cannot add a constraint to a running simulation, so each snap is in the scene from the start as two
+weightless, limp triangles tied to the two halves (two arms in the first half's cloth, square to each other, and
+the second half's point). A timed snap keys their stiffness on and their rest shape shut. A snap on touch is found
+by running: at the frame the halves meet, the run is built again with that snap keyed in at that time and
+replayed up to the present frame, which on the CPU retraces the first run exactly. A shot with touch snaps so
+costs one replay per snap that shuts (snaps shutting in the same frame share one). Halves more than 1.25 m apart
+when a timed snap engages are refused. Not on VBD. Tests: `tests/cloth/test_snaps.py` (two straps snap together
+and part again, a swinging strap is caught as it passes, a sheet's corner is caught up, a charm hangs from a
+strap until it is let go).
 
 ## Known limits (next milestones)
 

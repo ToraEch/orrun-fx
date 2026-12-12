@@ -3,6 +3,7 @@
 
 import math
 import os
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -179,3 +180,46 @@ def test_an_outfit_sews_shut_on_a_character():
             assert inside_body(c.positions(g.name), body, step=0.002) <= 2, g.name
     finally:
         sim.close()
+
+
+def test_an_animated_character_holds_its_first_pose_while_the_outfit_is_sewn(body):
+    from orrunfx.cloth.outfit import follow_body
+
+    p, t = body
+    s = on_figure([{"kind": "skirt"}], body)
+    boxes = [b for b in s.animated_boxes if b.name.startswith("m_")]
+    mc = s.mesh_colliders[0]
+    # the figure walks 10 cm along x and turns 20 degrees about z over one second
+    times = np.linspace(0.0, 1.0, 5)
+    frames = []
+    for k in times:
+        a = math.radians(20 * k)
+        rz = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
+        frames.append(p @ rz.T + (0.1 * k, 0.0, 0.0))
+    frames = np.array(frames)
+    follow_body(boxes, mc, times, frames, hold=1.2)
+    assert mc.hold == 1.2
+    tz, fz, _, _ = Z.body_frames(replace(mc, points=[tuple(x) for x in frames[0]]))
+    assert len(tz) == 1  # an inline body is still: hold only delays a moving one
+    for b in boxes:
+        k = b.keys
+        assert [x.time for x in k] == pytest.approx([0.0, *(1.2 + times)])
+        assert k[1].position == pytest.approx(k[0].position, abs=1e-6)  # still at the start of the shot
+        c0 = np.array(k[0].position)
+        a = math.radians(20)
+        rz = np.array([[math.cos(a), -math.sin(a), 0], [math.sin(a), math.cos(a), 0], [0, 0, 1]])
+        assert k[-1].position == pytest.approx(rz @ c0 + (0.1, 0, 0), abs=2e-3)  # carried with the body
+        assert k[-1].rotation[2] == pytest.approx(20.0, abs=0.5)
+
+
+def test_a_moving_body_is_held_and_the_floor_sits_under_its_feet():
+    pts = [(0, 0, 0), (1, 0, 0), (0, 1, 0), (0, 0, 1)]
+    mc = MeshCollider("m", points=pts, triangles=[(0, 1, 2), (0, 1, 3), (0, 2, 3), (1, 2, 3)], hold=0.5)
+    with pytest.raises(ValueError, match="hold"):
+        Z.body_frames(replace(mc, hold=-1.0))
+    solver = Z.ZozoClothSolver.__new__(Z.ZozoClothSolver)
+    frames = np.array(pts, float)[None].repeat(3, axis=0) + np.array([0, 0, -0.002])[None, None]
+    solver.bodies = {"m": (np.array([0.0, 0.5, 1.0]), frames, None, 0.5)}
+    assert solver._floor_drop(0.0) == pytest.approx(0.007)  # 5 mm under the lowest foot
+    solver.bodies = {"m": (np.array([0.0]), frames[:1], None, 0.5)}
+    assert solver._floor_drop(0.0) == 0.0  # a still body stands on the floor itself
