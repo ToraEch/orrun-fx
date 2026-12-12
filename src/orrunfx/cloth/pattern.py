@@ -574,11 +574,27 @@ def euler_from_matrix(m) -> tuple[float, float, float]:
 
 
 # -- garments ---------------------------------------------------------------------------
-def build_garment(panels, seams, h: float) -> GarmentMesh:
+def _tack_point(where: str, index: dict, pedges) -> int:
+    parts = where.split(":")
+    if len(parts) != 3:
+        raise ValueError(f"a tack point is 'panel:edge:k', not {where!r}")
+    pn, e, k = parts[0], int(parts[1]), int(parts[2])
+    if pn not in index:
+        raise ValueError(f"tack names unknown panel {pn!r}")
+    edges = pedges[index[pn]]
+    if not 0 <= e < len(edges):
+        raise ValueError(f"panel {pn!r} has no edge {e}")
+    if not -len(edges[e]) <= k < len(edges[e]):
+        raise ValueError(f"edge {e} of panel {pn!r} has {len(edges[e])} points; there is no point {k}")
+    return int(edges[e][k])
+
+
+def build_garment(panels, seams, h: float, tacks=()) -> GarmentMesh:
     """Mesh and place every panel and pair the seam vertices.
 
     ``panels``: objects with name, outline, position, rotation, wrap_radius (and optionally cone_apex).
-    ``seams``: objects with a, a_edge, b, b_edge, reverse.
+    ``seams``: objects with a, a_edge, b, b_edge, reverse. ``tacks``: objects with a and b, each a
+    "panel:edge:k" point; they pair like seams, numbered after them in ``seam_of_pair``.
     """
     names = [p.name for p in panels]
     if len(set(names)) != len(names):
@@ -627,6 +643,11 @@ def build_garment(panels, seams, h: float) -> GarmentMesh:
         eb = pedges[index[s.b]][s.b_edge]
         eb = eb[::-1] if s.reverse else eb
         pairs += [(a, b, si) for a, b in zip(ea, eb, strict=True)]
+    for ti, t in enumerate(tacks):
+        a, b = _tack_point(t.a, index, pedges), _tack_point(t.b, index, pedges)
+        if a == b:
+            raise ValueError(f"tack {t.a} - {t.b} joins a point to itself")
+        pairs.append((a, b, len(seams) + ti))
     # corners shared by two seams would be paired twice; keep each pair once
     seen, uniq, owner = set(), [], []
     for a, b, si in pairs:

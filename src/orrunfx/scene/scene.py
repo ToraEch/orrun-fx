@@ -128,6 +128,18 @@ class Seam:
 
 
 @dataclass
+class Tack:
+    """Stitches one point of a garment to another, as Marvelous Designer's tack: a cuff turned back, a
+    cape's corner caught up, a drape held in a fold. ``a`` and ``b`` are "panel:edge:k" (point k along
+    an outline edge from its start corner; negative k counts back from its end corner). Sewing pulls
+    the two together and they stay joined."""
+
+    a: str
+    b: str
+    stiffness: float = 2.0e3  # N/m while sewing (VBD); ZOZO closes it like a seam
+
+
+@dataclass
 class Garment:
     name: str
     panels: list[Panel] = field(default_factory=list)
@@ -140,6 +152,7 @@ class Garment:
     # under it shrinks across to cinch them.
     shrink_weft: float = 1.0
     shrink_warp: float = 1.0
+    tacks: list[Tack] = field(default_factory=list)
 
 
 @dataclass
@@ -395,6 +408,7 @@ def garment_from_dict(d: dict) -> Garment:
     d = dict(d)
     d["panels"] = [p if isinstance(p, Panel) else panel_from_dict(p) for p in d.get("panels", [])]
     d["seams"] = [s if isinstance(s, Seam) else Seam(**s) for s in d.get("seams", [])]
+    d["tacks"] = [t if isinstance(t, Tack) else Tack(**t) for t in d.get("tacks", [])]
     return Garment(**d)
 
 

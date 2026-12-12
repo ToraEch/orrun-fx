@@ -615,7 +615,7 @@ class ZozoClothSolver:
         o.param.set("contact-gap", min(1.0e-3, 0.25 * h))
 
     def _add_garment(self, app, zs, g: Garment, start: int) -> int:
-        gm = build_garment(g.panels, g.seams, g.resolution)
+        gm = build_garment(g.panels, g.seams, g.resolution, g.tacks)
         flat = np.zeros_like(gm.positions)
         offs = list(gm.panel_offset) + [len(gm.rest)]
         for i, p in enumerate(g.panels):

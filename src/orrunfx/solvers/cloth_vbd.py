@@ -399,7 +399,7 @@ class ClothSolver:
         return start
 
     def _add_garment(self, b, g: Garment) -> None:
-        gm = build_garment(g.panels, g.seams, g.resolution)
+        gm = build_garment(g.panels, g.seams, g.resolution, g.tacks)
         if g.shrink_weft != 1.0 or g.shrink_warp != 1.0:
             # VBD's rest shape is fixed at build: the garment starts already shrunk (ZOZO shrinks it while sewing)
             gm.rest = gm.rest * np.array([g.shrink_weft, g.shrink_warp])
@@ -415,7 +415,7 @@ class ClothSolver:
         start = self._add_sheet(b, g.name, "garment", gm.rest, flat, gm.positions, gm.triangles, tri_mat, ranges, edges)
         for (a, c), si in zip(gm.seam_pairs, gm.seam_of_pair, strict=True):
             # critically damped seam springs: seams close without snapping the panels around
-            k = float(g.seams[si].stiffness)
+            k = float((g.seams + g.tacks)[si].stiffness)
             m_pair = 0.5 * (b.particle_mass[int(a) + start] + b.particle_mass[int(c) + start])
             b.add_spring(int(a) + start, int(c) + start, k, 2.0 * math.sqrt(k * max(m_pair, 1e-9)), 0.0)
             b.spring_rest_length[-1] = 0.0

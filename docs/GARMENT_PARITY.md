@@ -45,7 +45,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Sewing simulation | Seams pull panels together | **Built**: sewing phase with gravity and friction off, damping and steady seam closing. **Better**: deterministic, frame-accurate, scriptable | 2 |
 | Layers (inner / outer garment) | Layered clothing without fighting | **Add**: layer order per garment, with contact offset between layers | 2 |
 | Freeze, deactivate, solidify, strengthen | Lock parts in place, or stiffen them while setting up | **Add**: per-part simulation state (frozen, inactive, stiffened), keyframable | 2 |
-| Pin, tack | Hold points in place, or stitch two points together | **Built**: attachments to world, hardware or colliders. **Add**: tacks (point to point between cloth parts) | 2 |
+| Pin, tack | Hold points in place, or stitch two points together | **Built**: attachments to world, hardware or colliders, and `Garment.tacks` (one point of a garment stitched to another, closed while sewing: a corner caught up, a cuff turned back). **Add**: tacks between two garments | 2 |
 | Fold arrangement, fold tool | Pre-fold cuffs and collars | **Add**: internal line fold angles (rest angle per internal line) | 2 |
 
 ## 4. Fabric and physical properties
