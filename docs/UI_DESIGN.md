@@ -102,7 +102,7 @@ Studied from public documentation, December 2026. Images are linked, not copied,
 | In-viewport tool and display strips | Rails on the viewport's left (Persp, Front, Side, Top, Frame) and right (Grid, Tank, Points, Bodies). Move, pin and cut tools join the left rail with the tools that need them; drawn icons replace the text labels later | **Done** (milestone 2) |
 | Selected-node quick bar | Key parameters of the selection shown in a bar over the viewport | With the node editor |
 | Parameters above the network | Node editor along the bottom (Blender's Geometry Nodes workspace), parameters in the right column | **Done** (milestone 4) |
-| Saved desktops and workspaces | **Workspace tabs** in the header (Layout, Cloth, FX, Review), each a saved dock layout. Cloth is greyed out until phase 2 | **Done** (milestone 2) |
+| Saved desktops and workspaces | **Workspace tabs** in the header (Layout, Poly, Splat, Cloth, FX, Review), each a saved dock layout, kept between sessions. Poly and Splat are the two character workflows ([WORKSPACES.md](WORKSPACES.md)). Cloth is greyed out until cloth draws in the viewport | **Done** (milestone 2, Poly and Splat in W1) |
 | Pane tabs, maximize, pin | Every dock gets tabs, a maximize button and a pin to the selected object | Milestone 3 |
 | Cook controls | **Auto-cook toggle** in the timeline; cook progress with Cancel (Esc), keeping the frames already cooked | **Done** (milestone 2) |
 | Flags and badges | Node flags (output, bypass, freeze) and state badges (cooking, cached, error) in our token colours | With the node editor |

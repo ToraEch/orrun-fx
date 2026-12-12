@@ -10,11 +10,13 @@ reproduces; set ORRUNFX_STRESS_SEEDS / ORRUNFX_STRESS_STEPS for longer runs.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import random
 import sys
 import time
 import traceback
+from pathlib import Path
 
 import pytest
 
@@ -27,6 +29,8 @@ from PySide6.QtWidgets import QApplication, QDockWidget  # noqa: E402
 from orrunfx.app.main_window import WORKSPACE_DOCKS, MainWindow  # noqa: E402
 from orrunfx.core import nodegraph as G  # noqa: E402
 
+TEST_BODY = Path(__file__).parents[1] / "data" / "insideout" / "TestBody"  # a real InsideOut package
+HAVE_USD = importlib.util.find_spec("pxr") is not None
 SEEDS = [int(s) for s in os.environ.get("ORRUNFX_STRESS_SEEDS", "1,2,3").split(",")]
 STEPS = int(os.environ.get("ORRUNFX_STRESS_STEPS", "120"))
 PRESET_OPTS = dict(spacing=0.1, device="cpu")
@@ -160,7 +164,10 @@ def a_edit_param(r, w):
     except CommandError:
         return
 
-    key = r.choice([k for k in obj if P.spec(obj["kind"], k)])
+    keys = [k for k in obj if P.spec(obj["kind"], k)]
+    if not keys:  # an imported character has no scrubbable params yet (its panel still opens)
+        return
+    key = r.choice(keys)
     spec = P.spec(obj["kind"], key)
     if spec.choices:  # a drop-down: a listed pick, or now and then one that must be refused
         w._edit(name, key, None, r.choice(spec.choices) if r.random() < 0.9 else "teapot")
@@ -273,12 +280,23 @@ def a_timeline(r, w):
 
 
 def a_window(r, w):
-    op = r.choice(["resize", "workspace", "view", "display", "maximize", "maximize_dock", "pin", "palette", "dock",
-                   "repeatable", "components"])
+    op = r.choice(["resize", "workspace", "workspace_key", "show", "character", "view", "display", "maximize",
+                   "maximize_dock", "pin", "palette", "dock", "repeatable", "components"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
         w.set_workspace(r.choice(list(WORKSPACE_DOCKS)))
+    elif op == "workspace_key":  # Ctrl+PgUp / Ctrl+PgDn / Ctrl+1..5
+        w.setFocus()
+        QTest.keyClick(w, r.choice([Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_5]),
+                       Qt.ControlModifier)
+    elif op == "show":  # mesh, surfels or compare, in any workspace
+        w.show_buttons[r.choice(list(w.show_buttons))].click()
+    elif op == "character":  # import the test character (once per name), or pick one in the Character area
+        if r.random() < 0.5 and HAVE_USD and "TestBody" not in w.engine.scene.object_names():
+            w.import_character(str(TEST_BODY))
+        elif w.character_panel.picker.count():
+            w.character_panel.picker.setCurrentIndex(r.randrange(w.character_panel.picker.count()))
     elif op == "view":
         w.set_view(r.choice(["persp", "front", "side", "top"]))
     elif op == "display":

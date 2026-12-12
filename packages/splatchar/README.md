@@ -77,6 +77,7 @@ blocked, and checks the core never loads an extra.
 | `src/splatchar/validate.py` | Structured checks, the same for people and agents |
 | `src/splatchar/stub.py` | Stub arm character for building layers in parallel |
 | `src/splatchar/commands.py` | The one command API; `cli.py` and `mcp_server.py` wrap it |
+| `src/splatchar/family/` | Family traits (numpy only): relatives inherit face regions, proportions, height and colours from their parents; `family_*` commands; see [family-traits.md](../../docs/characters/family-traits.md) |
 | `src/splatchar/paint/` | Splat Painter engine (numpy only): layers, masks, bakes, smart materials, brushes; `paint_*` commands |
 | `blender/splat_painter/` | Splat Painter Blender add-on (thin UI on the engine); build with `scripts/build_blender_addon.py` |
 | `char-gpu-*` workflows | RunPod GPU jobs from Actions, light (4090) and heavy (L40S) tiers, through `orrunfx.cloud.runpod`; see [CLOUD_GPU.md](../../docs/characters/CLOUD_GPU.md) |

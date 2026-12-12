@@ -39,15 +39,14 @@ def token(settings: dict | None = None) -> str | None:
     t = os.environ.get("HF_TOKEN") or (settings or {}).get("hf_token")
     if t:
         return t
-    for p in (Path(os.environ.get("HF_HOME", Path.home() / ".cache" / "huggingface")) / "token",
-              Path.home() / ".cache" / "huggingface" / "token"):
-        try:
-            text = p.read_text(encoding="utf-8").strip()
-        except OSError:
-            continue
-        if text:
-            return text
-    return None
+    # the login file, where huggingface_hub keeps it: HF_TOKEN_PATH, else $HF_HOME/token (one place only)
+    home = os.environ.get("HF_HOME") or str(Path.home() / ".cache" / "huggingface")
+    path = Path(os.environ.get("HF_TOKEN_PATH") or Path(home) / "token")
+    try:
+        text = path.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return text or None
 
 
 @dataclass(frozen=True)

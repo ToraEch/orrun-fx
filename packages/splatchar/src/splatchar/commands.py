@@ -683,5 +683,6 @@ def run(command_name: str, /, **kwargs) -> dict:
 
 
 from .appearance import commands as _appearance_commands  # noqa: E402,F401  registers appearance commands
+from .family import commands as _family_commands  # noqa: E402,F401  registers family traits commands
 from .model import commands as _model_commands  # noqa: E402,F401  registers field modeling commands
 from .paint import commands as _paint_commands  # noqa: E402,F401  registers paint commands
