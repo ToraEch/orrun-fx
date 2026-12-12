@@ -188,3 +188,17 @@ def test_missing_required_lists_what_the_app_needs(home):
     m = manifest.load()
     ids = {c.id for c in store.missing_required(m)}
     assert ids == {c.id for c in m.for_platform() if c.required and c.product == "orrun-fx"}
+
+
+def test_zozo_self_contained_marker_is_dropped(server, home, monkeypatch):
+    data = make_zip({"zozo-win/frontend/__init__.py": b"", "zozo-win/.ppf-selfcontained": b"",
+                     "zozo-win/target/x": b"bin"})
+    name, sha, size = server.add("zozo-win64.zip", data)
+    monkeypatch.setattr(store, "_github_json", lambda url: [{"tag_name": "t", "draft": False, "assets": [
+        {"name": name, "size": size, "digest": f"sha256:{sha}", "browser_download_url": f"{server.url}/{name}"}]}])
+    monkeypatch.setattr(store, "_picker", lambda spec: lambda names: name)
+    c = manifest.load().get("zozo")
+    st = store.install(c)
+    root = Path(st.dest) / "zozo-win"
+    assert (root / "frontend" / "__init__.py").exists() and not (root / ".ppf-selfcontained").exists()
+    assert store.status(c).installed  # the marker's file list no longer names the dropped file

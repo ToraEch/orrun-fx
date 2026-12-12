@@ -56,6 +56,7 @@ class Component:
     asset: str = ""
     skip_tags: tuple[str, ...] = ()
     approx_size: int = 0
+    drop: tuple[str, ...] = ()  # globs (under dest) deleted after unpacking; say why in the manifest
     env: dict = field(default_factory=dict)
     modules: tuple[str, ...] = ()
     pins: dict = field(default_factory=dict)
@@ -164,7 +165,7 @@ def _component(d: dict) -> Component:
         if ":" not in d["asset"]:
             raise ManifestError(f"{cid}: asset must name a picker as module:function")
     return Component(**{**d, "platforms": plats, "files": files, "modules": tuple(d.get("modules", ())),
-                        "skip_tags": tuple(d.get("skip_tags", ()))})
+                        "skip_tags": tuple(d.get("skip_tags", ())), "drop": tuple(d.get("drop", ()))})
 
 
 def parse(text: str) -> Manifest:

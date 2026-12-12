@@ -365,6 +365,12 @@ def install(c: Component, emit: Listener | None = None, cancel: threading.Event 
             shutil.rmtree(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         os.replace(staging, dest)
+        for pattern in c.drop:
+            for p in list(dest.glob(pattern)):
+                if p.is_file():
+                    p.unlink()
+                    rel = p.relative_to(dest).as_posix()
+                    names = [n for n in names if n != rel]
     else:
         # loose files (models) go into a folder that may hold other things: only our files are touched
         dest.mkdir(parents=True, exist_ok=True)

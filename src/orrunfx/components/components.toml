@@ -85,6 +85,11 @@ asset = "orrunfx.solvers.cloth_zozo:pick_asset"
 skip_tags = ["addon"]
 approx_size = 1_000_000_000
 dest = "{components}/zozo"
+# ZOZO's packaged release carries a ".ppf-selfcontained" marker that makes its Python frontend add an
+# audit hook refusing every file write outside ZOZO's own folder, in whatever process imports it. Orrun FX
+# imports the frontend into its own process (and writes caches, logs and scenes elsewhere), so the marker
+# is removed: the tree then behaves like a source checkout, the way CI's ZOZO job runs it.
+drop = ["**/.ppf-selfcontained"]
 env = { ORRUNFX_ZOZO_ROOT = "{found:frontend/__init__.py}" }
 modules = ["orrunfx.solvers.cloth_zozo"]
 pins = { "orrunfx.solvers.cloth_zozo:RELEASES" = "https://api.github.com/repos/st-tech/ppf-contact-solver/releases" }
