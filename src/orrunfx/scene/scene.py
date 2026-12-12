@@ -100,6 +100,8 @@ class Panel:
     ``darts`` (each: edge, at, width, depth) cut a wedge into a straight edge, ``width`` across where it
     meets the edge (its middle at share ``at`` along it) and ``depth`` in to its tip; sewing closes it, so the
     flat panel takes a curve (a waist or bust dart). The edge keeps its number, as one edge across the dart.
+    ``inner_darts`` (each: u, v, width, length) cut a diamond out of the panel's inside, centred at (u, v),
+    ``width`` across and ``length`` along v, and sew its sides shut: a fitted waist with no seam there.
     ``folds`` (each: u0, v0, u1, v1, angle) are straight internal lines the mesh follows, with the panel
     resting folded along them by ``angle`` degrees (the part left of the line, looking from (u0, v0) to
     (u1, v1), turns towards the panel's local +z): a turned-back cuff, a lapel, a pressed crease (ZOZO).
@@ -121,6 +123,7 @@ class Panel:
     folds: list[tuple[float, float, float, float, float]] | None = None  # (u0, v0, u1, v1, degrees): fold lines
     darts: list[tuple[float, float, float, float]] | None = None  # (edge, at, width, depth): sewn-shut wedges
     layer: int | None = None  # None: the garment's layer
+    inner_darts: list[tuple[float, float, float, float]] | None = None  # (u, v, width, length): sewn-shut diamonds
 
 
 @dataclass
@@ -511,7 +514,7 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    lists = ("outline", "rings", "spine", "path", "holes", "curves", "folds", "darts")
+    lists = ("outline", "rings", "spine", "path", "holes", "curves", "folds", "darts", "inner_darts")
     for k in lists[1:]:
         if d.get(k) is not None:
             d[k] = [tuple(r) for r in d[k]]
