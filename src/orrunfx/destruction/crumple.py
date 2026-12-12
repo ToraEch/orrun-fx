@@ -170,29 +170,28 @@ def _welds(vid: wp.array[wp.int32], target: wp.array[wp.vec3], limit: wp.array[f
 
 
 @wp.func
-def _box_push(p: wp.vec3, xf: wp.transform, half: wp.vec3, pad: float):
-    """(push out of the box, outward normal) for a point inside the padded box, else zero."""
+def _hull_push(p: wp.vec3, xf: wp.transform, planes: wp.array[wp.vec4], pr: wp.vec2i, pad: float):
+    """(push out of the padded convex solid, along its outward normal) for a point inside it, else zero. The
+    solid is its face planes n . q <= d in its own frame (boxes are six planes)."""
     q = wp.transform_point(wp.transform_inverse(xf), p)
-    h = half + wp.vec3(pad)
-    dx = h[0] - wp.abs(q[0])
-    dy = h[1] - wp.abs(q[1])
-    dz = h[2] - wp.abs(q[2])
-    if dx <= 0.0 or dy <= 0.0 or dz <= 0.0:
+    depth = float(-1.0e30)
+    nl = wp.vec3(0.0, 0.0, 1.0)
+    for k in range(pr[1]):
+        pl = planes[pr[0] + k]
+        nk = wp.vec3(pl[0], pl[1], pl[2])
+        dk = wp.dot(nk, q) - pl[3] - pad
+        if dk > depth:
+            depth = dk
+            nl = nk
+    if depth >= 0.0:
         return wp.vec3(0.0)
-    n = wp.vec3(0.0)
-    if dx <= dy and dx <= dz:
-        n = wp.vec3(wp.sign(q[0]), 0.0, 0.0) * dx
-    elif dy <= dz:
-        n = wp.vec3(0.0, wp.sign(q[1]), 0.0) * dy
-    else:
-        n = wp.vec3(0.0, 0.0, wp.sign(q[2])) * dz
-    return wp.quat_rotate(wp.transform_get_rotation(xf), n)
+    return wp.quat_rotate(wp.transform_get_rotation(xf), nl * (-depth))
 
 
 @wp.kernel
 def _collide(x: wp.array[wp.vec3], x_prev: wp.array[wp.vec3], inv_m: wp.array[float], origin: wp.vec3, floor: float,
              pad: float,
-             mu: float, n_box: int, box_q: wp.array[wp.transform], box_half: wp.array[wp.vec3],
+             mu: float, n_box: int, box_q: wp.array[wp.transform], planes: wp.array[wp.vec4], prange: wp.array[wp.vec2i],
              box_qd: wp.array[wp.spatial_vector], dt: float, acc_f: wp.array[wp.vec3], acc_t: wp.array[wp.vec3]):
     i = wp.tid()
     if inv_m[i] == 0.0:
@@ -208,7 +207,7 @@ def _collide(x: wp.array[wp.vec3], x_prev: wp.array[wp.vec3], inv_m: wp.array[fl
             tang = tang * (wp.max(tl - mu * pen, 0.0) / tl)
         p = wp.vec3(x_prev[i][0] + tang[0], x_prev[i][1] + tang[1], floor + pad)
     for k in range(n_box):
-        push = _box_push(p + origin, box_q[k], box_half[k], pad)
+        push = _hull_push(p + origin, box_q[k], planes, prange[k], pad)
         pl = wp.length(push)
         if pl > 0.0:
             n = push / pl
@@ -455,20 +454,37 @@ class CrumpleSheets:
 
     # -- colliders --------------------------------------------------------------------------------------
     def set_boxes(self, colliders) -> None:
+        """Colliders from other solvers: boxes, or convex solids when they carry face planes (fracture pieces)."""
+        dev = self.device
+        to = lambda a: a if a.device == dev else a.to(dev)  # noqa: E731
         if colliders is None or colliders.count == 0:
             self.n_box = 0
-            self.box_q = wp.zeros(1, dtype=wp.transform, device=self.device)
-            self.box_half = wp.zeros(1, dtype=wp.vec3, device=self.device)
-            self.box_qd = wp.zeros(1, dtype=wp.spatial_vector, device=self.device)
+            self.box_q = wp.zeros(1, dtype=wp.transform, device=dev)
+            self.box_qd = wp.zeros(1, dtype=wp.spatial_vector, device=dev)
+            self.planes = wp.zeros(1, dtype=wp.vec4, device=dev)
+            self.prange = wp.zeros(1, dtype=wp.vec2i, device=dev)
         else:
             self.n_box = colliders.count
-            self.box_q = colliders.transform if colliders.transform.device == self.device else colliders.transform.to(self.device)
-            self.box_half = colliders.half_extents if colliders.half_extents.device == self.device else colliders.half_extents.to(self.device)
-            self.box_qd = colliders.velocity if colliders.velocity.device == self.device else colliders.velocity.to(self.device)
+            self.box_q, self.box_qd = to(colliders.transform), to(colliders.velocity)
+            if colliders.planes is not None:
+                self.planes, self.prange = to(colliders.planes), to(colliders.plane_range)
+            else:
+                from ..coupling.interfaces import box_planes
+
+                half = colliders.half_extents.numpy()
+                key = half.tobytes()
+                if getattr(self, "_box_key", None) != key:
+                    flat = [pl for h in half for pl in box_planes(h)]
+                    self._box_planes = (wp.array(np.asarray(flat, np.float32), dtype=wp.vec4, device=dev),
+                                        wp.array(np.array([(6 * k, 6) for k in range(len(half))], np.int32),
+                                                 dtype=wp.vec2i, device=dev))
+                    self._box_key = key
+                self.planes, self.prange = self._box_planes
         n = max(self.n_box, 1)
-        self.acc_f = wp.zeros(n, dtype=wp.vec3, device=self.device)
-        self.acc_t = wp.zeros(n, dtype=wp.vec3, device=self.device)
-        self.acc_steps = 0
+        if getattr(self, "acc_f", None) is None or self.acc_f.shape[0] != n:
+            self.acc_f = wp.zeros(n, dtype=wp.vec3, device=dev)
+            self.acc_t = wp.zeros(n, dtype=wp.vec3, device=dev)
+            self.acc_steps = 0
 
     def reset(self) -> None:
         self.x.assign(self._x0.astype(np.float32))
@@ -505,7 +521,8 @@ class CrumpleSheets:
                                                          self.weld_event, self.step_count], device=d)
         wp.launch(_collide, self.count, [self.x, self.x_prev, self.inv_m, wp.vec3(*[float(c) for c in self.origin]),
                                          self.floor_local, pad, self.friction, self.n_box,
-                                         self.box_q, self.box_half, self.box_qd, dt, self.acc_f, self.acc_t], device=d)
+                                         self.box_q, self.planes, self.prange, self.box_qd, dt, self.acc_f, self.acc_t],
+                   device=d)
         if len(self.quads):
             wp.launch(_yield_bend, len(self.quads), [self.quad, self.rest_ang, self.theta_y, self.x, self.b_plastic,
                                                      self.b_work, self.moment_y], device=d)

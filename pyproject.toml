@@ -38,6 +38,7 @@ zozo = ["cbor2", "tqdm", "psutil", "pillow", "pyyaml", "tomli", "ipywidgets", "p
 [project.scripts]
 orrunfx-mcp = "orrunfx.mcp.server:main"
 orrunfx-gate = "orrunfx.gate:main"
+orrunfx-destruction-gate = "orrunfx.destruction.gate:main"
 orrunfx-render = "orrunfx.cloud.render:main"
 orrunfx-blender = "orrunfx.render.blender:main"
 orrunfx-skill = "orrunfx.agent.cli:main"

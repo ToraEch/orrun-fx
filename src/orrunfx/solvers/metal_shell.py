@@ -14,7 +14,7 @@ import math
 import numpy as np
 import warp as wp
 
-from ..coupling.interfaces import BoxColliders, ForceBatch
+from ..coupling.interfaces import BoxColliders, ForceBatch, box_planes
 from ..destruction.crumple import SHEETS, CrumpleSheets, plate_mesh, sheet_material
 from ..scene.scene import MetalSheet, Scene
 
@@ -142,8 +142,22 @@ class MetalSheetSolver:
         cat = lambda key, dtype: wp.array(  # noqa: E731
             np.concatenate([getattr(c, key).numpy() for c in cols]), dtype=dtype, device=dev)
         n = sum(c.count for c in cols)
+        planes, ranges, start = [], [], 0
+        for c in cols:  # every source's shapes as planes: real ones where given, else its boxes
+            if c.planes is not None:
+                pl, pr = c.planes.numpy(), c.plane_range.numpy().copy()
+            else:
+                half = c.half_extents.numpy()
+                pl = np.asarray([q for h in half for q in box_planes(h)], np.float32)
+                pr = np.array([(6 * k, 6) for k in range(len(half))], np.int32)
+            pr[:, 0] += start
+            start += len(pl)
+            planes.append(pl)
+            ranges.append(pr)
         self.core.set_boxes(BoxColliders(n, cat("transform", wp.transform), cat("half_extents", wp.vec3),
-                                         cat("velocity", wp.spatial_vector), wp.zeros(n, dtype=wp.int32, device=dev)))
+                                         cat("velocity", wp.spatial_vector), wp.zeros(n, dtype=wp.int32, device=dev),
+                                         planes=wp.array(np.concatenate(planes), dtype=wp.vec4, device=dev),
+                                         plane_range=wp.array(np.concatenate(ranges), dtype=wp.vec2i, device=dev)))
 
     def reaction_forces(self, source: str) -> ForceBatch | None:
         cols = self._sources.get(source)

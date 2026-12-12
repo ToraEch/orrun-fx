@@ -355,7 +355,8 @@ STIFFNESS_CAP = 30.0  # bonds may be this many times stiffer than their bodies' 
 
 def solver_stiffness(bonds: list[Bond], inv_mass: np.ndarray, dt: float) -> np.ndarray:
     """Stiffness each bond is solved with [N/m]: its own ``stiffness`` if set, else its material
-    stiffness, scaled down per group so that no bond is stiffer than its bodies' mass over dt^2."""
+    stiffness, scaled down per group (and capped per bond) so that bonds stay within STIFFNESS_CAP times
+    their bodies' mass over dt^2."""
     k = np.array([bd.stiffness if bd.stiffness > 0 else bd.material_stiffness for bd in bonds], dtype=float)
     groups: dict[str, list[int]] = {}
     for i, bd in enumerate(bonds):
@@ -367,8 +368,12 @@ def solver_stiffness(bonds: list[Bond], inv_mass: np.ndarray, dt: float) -> np.n
             bd = bonds[i]
             w = (inv_mass[bd.a] if bd.a >= 0 else 0.0) + (inv_mass[bd.b] if bd.b >= 0 else 0.0)
             cap.append(STIFFNESS_CAP / (max(w, 1e-12) * dt * dt))
-        scale = min(1.0, float(np.min(np.array(cap) / k[idx])))
-        k[idx] *= scale
+        cap = np.array(cap)
+        # one scale for the group keeps its loads split by real stiffness; it is set by the typical bond, not
+        # the smallest piece (a few tiny shards round an impact made a whole pane as soft as a spring), and
+        # each bond is still held to its own cap
+        scale = min(1.0, float(np.percentile(cap / k[idx], 25)))
+        k[idx] = np.minimum(k[idx] * scale, cap)
     return k
 
 
@@ -444,6 +449,23 @@ class GlueNetwork:
                   self.step_index):
             x.zero_()
         self.broke_step.fill_(-1)
+
+    def sweep(self, model, body_q, body_qd, dt: float) -> None:
+        """One pass over every bond, inside the rigid solver's own iterations (between its contact passes), so
+        a hit on one small piece is resisted by everything it is glued to, not just by the piece. Velocities
+        follow the positions as the rigid solver's own corrections do; the multipliers keep accumulating."""
+        if not self.count:
+            return
+        wp.copy(self._q_before, body_q)
+        for col in self.colours:
+            wp.launch(_solve_colour, col.shape[0], [
+                col, self.kind, self.body_a, self.body_b, self.anchor_a, self.anchor_b, self.rest_rot,
+                self.axis_a, self.axis_b, self.compliance, self.compliance_ang, self.normal_a, self.tension,
+                self.compression, self.shear, self.torque, self.broken, self.lam_lin, self.lam_ang,
+                body_q, model.body_com, model.body_inv_mass, model.body_inv_inertia, dt,
+            ], device=self.device)
+        wp.launch(_fix_velocity, len(self._q_before), [self._q_before, body_q, model.body_com, body_qd,
+                                                        self.touched, 1.0 / dt], device=self.device)
 
     def solve(self, model, state, dt: float) -> None:
         """Project every unbroken bond on ``state`` (after the rigid step) and update velocities."""
