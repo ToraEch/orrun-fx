@@ -77,7 +77,11 @@ def test_gated_repo_explains_what_to_do(hub_env, tmp_path):
 def test_token_comes_from_env_settings_or_login(monkeypatch, tmp_path):
     monkeypatch.delenv("HF_TOKEN", raising=False)
     monkeypatch.setenv("HF_HOME", str(tmp_path))
-    assert hf.token({}) is None
+    # also hide the machine's own login (~/.cache/huggingface/token): on Tora's PC runner a real token was
+    # found here and printed into a public CI log. Compare to booleans so a failure never prints a token.
+    monkeypatch.setattr(hf.Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    no_token = hf.token({}) is None
+    assert no_token, "a Hugging Face token was found outside the test's folders (value hidden)"
     (tmp_path / "token").write_text("hf_login\n")
     assert hf.token({}) == "hf_login"
     assert hf.token({"hf_token": "hf_settings"}) == "hf_settings"
