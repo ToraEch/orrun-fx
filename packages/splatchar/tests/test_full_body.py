@@ -101,3 +101,32 @@ def test_anatomy_sits_under_mhr_skin(full):
     pts = np.asarray(full.body.points)[::10]
     inner = b.inner_sdf(pts)
     assert np.mean(inner < -0.002) < 0.02
+
+
+def test_vectorised_pose_matches_per_muscle_reference(full):
+    """MuscleField.at_pose works on all muscles at once; check it against the per-muscle functions."""
+    from splatchar.muscles import (
+        SEGMENTS,
+        MuscleField,
+        path_length,
+        path_points,
+        pose_world,
+        resample_path,
+        shaped_radii,
+    )
+
+    angles = {js.joint: {d.name: 0.3 * (d.min_deg + d.max_deg) for d in js.dofs} for js in full.joint_specs}
+    world = pose_world(full, angles)
+    act = {m.name: (i % 3) / 2 for i, m in enumerate(full.muscles)}
+    field = MuscleField(full)
+    posed = field.at_pose(world, act)
+    t = np.linspace(0.0, 1.0, SEGMENTS + 1)
+    first = len(posed.ra) - SEGMENTS * len(full.muscles)
+    for i, m in enumerate(full.muscles[::37]):
+        row = first + full.muscles.index(m) * SEGMENTS
+        path = path_points(full.skeleton, m, world)
+        pts = resample_path(path, t)
+        r = shaped_radii(m, path_length(path), field.rest_volume[m.name], act[m.name])
+        assert np.allclose(posed.a[row : row + SEGMENTS], pts[:-1], atol=1e-12), i
+        assert np.allclose(posed.ra[row : row + SEGMENTS], r[:-1], atol=1e-12), i
+        assert posed.owner[row] == m.name

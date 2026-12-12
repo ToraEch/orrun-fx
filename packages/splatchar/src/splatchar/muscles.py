@@ -109,7 +109,7 @@ def _profile(radii: np.ndarray, t: np.ndarray) -> np.ndarray:
 def belly_weight(t: np.ndarray, tendon_fraction: float) -> np.ndarray:
     """0 on the tendons at each end, a smooth bump peaking mid-belly."""
     half = tendon_fraction / 2
-    u = np.clip((t - half) / max(1.0 - tendon_fraction, 1e-6), 0.0, 1.0)
+    u = np.clip((t - half) / np.maximum(1.0 - tendon_fraction, 1e-6), 0.0, 1.0)
     return np.sin(np.pi * u) ** 2
 
 
@@ -244,7 +244,9 @@ class MuscleState:
 
 
 class MuscleField:
-    """Rest data of a character's muscles and bones; ``at_pose`` gives a posed field."""
+    """Rest data of a character's muscles and bones; ``at_pose`` gives a posed field.
+    The muscles, organs and bones are read once, at the first ``at_pose``: after editing
+    them, make a new field."""
 
     def __init__(self, ch, include_bones: bool = True):
         self.ch = ch
@@ -260,70 +262,142 @@ class MuscleField:
             self.rest_volume[m.name] = float(m.rest_volume) if m.rest_volume else geom
         self.bones = bone_segments(ch) if include_bones else []
 
+    def _prepare(self):
+        """Pose-independent arrays, so ``at_pose`` runs as a few array operations (a full body
+        has over 2,000 muscles)."""
+        sk = self.ch.skeleton
+        bones = self.bones
+        self._b_j = np.array([j for _, j, *_ in bones], np.int64)
+        self._b_a = np.array([np.r_[a, 1.0] for _, _, a, *_ in bones]).reshape(-1, 4)
+        self._b_b = np.array([np.r_[b, 1.0] for _, _, _, b, *_ in bones]).reshape(-1, 4)
+        self._b_r = np.array([[r0, r1] for *_, r0, r1 in bones], np.float64).reshape(-1, 2)
+        self._b_owner = [f"bone:{sk.joints[j]}" for j in self._b_j]
+        # organs: chains of points on one joint
+        oj, op, ora, orb, ok, oo, ia, ib = [], [], [], [], [], [], [], []
+        n = 0
+        for o in getattr(self.ch, "organs", []):
+            pts = np.asarray(o.points, np.float64).reshape(-1, 3)
+            rads = np.asarray(o.radii, np.float64)
+            if len(pts) == 1:
+                pts, rads = np.vstack([pts, pts]), np.r_[rads, rads]
+            j = sk.index(o.joint)
+            oj += [j] * len(pts)
+            op.append(np.c_[pts, np.ones(len(pts))])
+            for s_ in range(len(pts) - 1):
+                ia.append(n + s_)
+                ib.append(n + s_ + 1)
+                ora.append(float(rads[s_]))
+                orb.append(float(rads[s_ + 1]))
+                ok.append(o.blend_radius if s_ == 0 else INNER_K)
+                oo.append(f"organ:{o.name}")
+            n += len(pts)
+        self._o_j = np.array(oj, np.int64)
+        self._o_p = np.vstack(op) if op else np.zeros((0, 4))
+        self._o_ia, self._o_ib = np.array(ia, np.int64), np.array(ib, np.int64)
+        self._o_ra, self._o_rb, self._o_k = np.array(ora), np.array(orb), np.array(ok)
+        self._o_owner = oo
+        # muscles: padded path chains and rest profiles
+        ms = self.ch.muscles
+        K = max((len(m.via) + 2 for m in ms), default=2)
+        M = len(ms)
+        self._m_j = np.zeros((M, K), np.int64)
+        self._m_off = np.zeros((M, K, 4))
+        self._m_n = np.zeros(M, np.int64)
+        for i, m in enumerate(ms):
+            chain = [(m.origin_joint, m.origin_offset), *m.via, (m.insertion_joint, m.insertion_offset)]
+            self._m_n[i] = len(chain)
+            for c, (j, off) in enumerate(chain):
+                self._m_j[i, c] = sk.index(j)
+                self._m_off[i, c] = np.r_[off, 1.0]
+            self._m_j[i, len(chain) :] = self._m_j[i, len(chain) - 1]  # pad by repeating the end
+            self._m_off[i, len(chain) :] = self._m_off[i, len(chain) - 1]
+        ts = np.linspace(0.0, 1.0, SAMPLES)
+        t = np.linspace(0.0, 1.0, SEGMENTS + 1)
+        tf = np.array([m.tendon_fraction for m in ms])[:, None]
+        self._m_rS = np.array([_profile(m.radii, ts) for m in ms]).reshape(M, SAMPLES)
+        self._m_rT = np.array([_profile(m.radii, t) for m in ms]).reshape(M, SEGMENTS + 1)
+        self._m_wS = belly_weight(ts[None], tf) if M else np.zeros((0, SAMPLES))
+        self._m_wT = belly_weight(t[None], tf) if M else np.zeros((0, SEGMENTS + 1))
+        self._m_L0 = np.array([self.rest_length[m.name] for m in ms])
+        self._m_V = np.array([self.rest_volume[m.name] for m in ms])
+        self._m_tf = tf[:, 0] if M else np.zeros(0)
+        self._m_k = np.array([[m.blend_radius] + [INNER_K] * (SEGMENTS - 1) for m in ms]).reshape(M, SEGMENTS)
+        self._m_owner = [m.name for m in ms for _ in range(SEGMENTS)]
+
     def at_pose(self, world: np.ndarray | None = None, activations: dict[str, float] | None = None) -> PosedField:
         sk = self.ch.skeleton
         world = self.rest_world if world is None else np.asarray(world, np.float64)
         activations = activations or {}
-        rows_a, rows_b, ra, rb, ks, owner = [], [], [], [], [], []
-        states = {}
+        if not hasattr(self, "_m_j"):
+            self._prepare()
+        ms = self.ch.muscles
+        # bones ride their joint's skinning matrix
         skin = np.einsum("jab,jbc->jac", world, np.linalg.inv(sk.bind))
-        for _, j, a, b, r0, r1 in self.bones:
-            rows_a.append((skin[j] @ np.r_[a, 1.0])[:3])
-            rows_b.append((skin[j] @ np.r_[b, 1.0])[:3])
-            ra.append(r0)
-            rb.append(r1)
-            ks.append(BONE_K)
-            owner.append(f"bone:{sk.joints[j]}")
-        for o in getattr(self.ch, "organs", []):
-            j = sk.index(o.joint)
-            pts = np.array([(world[j] @ np.r_[p, 1.0])[:3] for p in o.points])
-            if len(pts) == 1:
-                pts = np.vstack([pts, pts])
-                rads = np.r_[o.radii, o.radii]
-            else:
-                rads = o.radii
-            for s in range(len(pts) - 1):
-                rows_a.append(pts[s])
-                rows_b.append(pts[s + 1])
-                ra.append(float(rads[s]))
-                rb.append(float(rads[s + 1]))
-                ks.append(o.blend_radius if s == 0 else INNER_K)
-                owner.append(f"organ:{o.name}")
-        for m in self.ch.muscles:
-            path = path_points(sk, m, world)
-            L = path_length(path)
-            L0 = self.rest_length[m.name]
-            act = float(np.clip(activations.get(m.name, 0.0), 0.0, 1.0))
-            r = shaped_radii(m, L, self.rest_volume[m.name], act)
-            t = np.linspace(0.0, 1.0, SEGMENTS + 1)
-            pts = resample_path(path, t)
-            for s in range(SEGMENTS):
-                rows_a.append(pts[s])
-                rows_b.append(pts[s + 1])
-                ra.append(r[s])
-                rb.append(r[s + 1])
-                ks.append(m.blend_radius if s == 0 else INNER_K)
-                owner.append(m.name)
-            T = m.tendon_fraction * L0
-            rest_r = _profile(m.radii, t)
-            ts = np.linspace(0.0, 1.0, SAMPLES)
-            states[m.name] = MuscleState(
-                m.name,
-                L,
-                L0,
-                (L - T) / max(L0 - T, 1e-9),
-                float(r.max() / rest_r.max()),
-                profile_volume(shaped_radii(m, L, self.rest_volume[m.name], act, ts), L),
-            )
-        return PosedField(
-            np.array(rows_a).reshape(-1, 3),
-            np.array(rows_b).reshape(-1, 3),
-            np.array(ra, np.float64),
-            np.array(rb, np.float64),
-            np.array(ks, np.float64),
-            owner,
-            states,
+        ba = np.einsum("nab,nb->na", skin[self._b_j], self._b_a)[:, :3]
+        bb = np.einsum("nab,nb->na", skin[self._b_j], self._b_b)[:, :3]
+        # organs ride their joint's world matrix
+        op = np.einsum("nab,nb->na", world[self._o_j], self._o_p)[:, :3] if len(self._o_j) else np.zeros((0, 3))
+        # muscles
+        M = len(ms)
+        path = np.einsum("mkab,mkb->mka", world[self._m_j], self._m_off)[..., :3]  # (M, K, 3)
+        seg = np.linalg.norm(np.diff(path, axis=1), axis=2)  # padded segments have length 0
+        L = seg.sum(1)
+        cum = np.concatenate([np.zeros((M, 1)), np.cumsum(seg, 1)], 1) / np.maximum(L, 1e-12)[:, None]
+        t = np.linspace(0.0, 1.0, SEGMENTS + 1)
+        # arc-length resampling: segment index and fraction for every t
+        Kseg = path.shape[1] - 1
+        idx = np.clip((cum[:, None, :] <= t[None, :, None]).sum(2) - 1, 0, max(Kseg - 1, 0))  # (M, T)
+        # step past zero-length padding: use the last real segment for t at the end
+        last = np.maximum(self._m_n - 2, 0)[:, None]
+        idx = np.minimum(idx, last)
+        rows = np.arange(M)[:, None]
+        c0, c1 = cum[rows, idx], cum[rows, idx + 1]
+        f = np.clip((t[None] - c0) / np.maximum(c1 - c0, 1e-15), 0.0, 1.0)
+        pts = path[rows, idx] + f[..., None] * (path[rows, idx + 1] - path[rows, idx])  # (M, T, 3)
+        act = (
+            np.array([float(np.clip(activations.get(m.name, 0.0), 0.0, 1.0)) for m in ms])
+            if activations
+            else np.zeros(M)
         )
+        rS, wS, rT, wT = self._m_rS, self._m_wS, self._m_rT, self._m_wT
+        wbar = (rS * rS * wS).sum(1) / np.maximum((rS * rS).sum(1), 1e-12)
+        gS = np.maximum(1.0 + ACTIVATION_GAIN * act[:, None] * (wS - wbar[:, None]), MIN_RADIUS_SCALE)
+        gT = np.maximum(1.0 + ACTIVATION_GAIN * act[:, None] * (wT - wbar[:, None]), MIN_RADIUS_SCALE)
+        r = rS * gS
+        x = _volume_scale_rows(r, wS, L, self._m_V)
+        r_t = rT * gT * np.maximum(1.0 + x[:, None] * wT, MIN_RADIUS_SCALE)  # (M, T)
+        r_s = r * np.maximum(1.0 + x[:, None] * wS, MIN_RADIUS_SCALE)
+        vol = np.pi * L * _trapz_rows(r_s * r_s)
+        T_len = self._m_tf * self._m_L0
+        belly = (L - T_len) / np.maximum(self._m_L0 - T_len, 1e-9)
+        rscale = r_t.max(1) / np.maximum(rT.max(1), 1e-12)
+        states = {
+            m.name: MuscleState(
+                m.name, float(L[i]), float(self._m_L0[i]), float(belly[i]), float(rscale[i]), float(vol[i])
+            )
+            for i, m in enumerate(ms)
+        }
+        a = np.concatenate([ba, op[self._o_ia], pts[:, :-1].reshape(-1, 3)])
+        b = np.concatenate([bb, op[self._o_ib], pts[:, 1:].reshape(-1, 3)])
+        ra = np.concatenate([self._b_r[:, 0], self._o_ra, r_t[:, :-1].ravel()])
+        rb = np.concatenate([self._b_r[:, 1], self._o_rb, r_t[:, 1:].ravel()])
+        ks = np.concatenate([np.full(len(ba), BONE_K), self._o_k, self._m_k.ravel()])
+        return PosedField(
+            a.reshape(-1, 3), b.reshape(-1, 3), ra, rb, ks, self._b_owner + self._o_owner + self._m_owner, states
+        )
+
+
+def _trapz_rows(y: np.ndarray) -> np.ndarray:
+    return (y[:, 1:] + y[:, :-1]).sum(1) / (2 * (y.shape[1] - 1))
+
+
+def _volume_scale_rows(r: np.ndarray, w: np.ndarray, length: np.ndarray, volume: np.ndarray) -> np.ndarray:
+    """``volume_scale`` for many muscles at once."""
+    A, B, Cc = _trapz_rows(r * r), _trapz_rows(r * r * w), _trapz_rows(r * r * w * w)
+    target = volume / (np.pi * np.maximum(length, 1e-9))
+    disc = np.maximum(B * B - Cc * (A - target), 0.0)
+    x = (-B + np.sqrt(disc)) / np.where(Cc < 1e-18, 1.0, Cc)
+    return np.where(Cc < 1e-18, 0.0, np.maximum(x, MIN_RADIUS_SCALE - 1.0))
 
 
 @dataclass
