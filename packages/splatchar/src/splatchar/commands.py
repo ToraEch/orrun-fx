@@ -146,12 +146,19 @@ def _republish(path: str, ch, note: str) -> dict:
 
 @command
 def create_anatomy_character(
-    out_dir: str, kind: str = "arm", name: str = "", note: str = "", fit: bool = False, check: bool = True
+    out_dir: str,
+    kind: str = "arm",
+    name: str = "",
+    note: str = "",
+    fit: bool = False,
+    check: bool = True,
+    detail: str = "full",
 ) -> dict:
     """Publish an anatomy character: "arm" (human chest and left arm, 14 muscles), "four_arms" (a creature)
     or "full_body" (every Z-Anatomy bone, muscle and organ on Meta MHR's skeleton). With fit, muscles and
     fat are sized to MHR's body shape first (a few minutes for the full body); check runs the anatomy
-    validator (about two minutes for the full body)."""
+    validator (about two minutes for the full body). For the full body, detail="background" gives
+    the reduced body for background characters (about half the field rows, skin within about 1 mm)."""
     from .arm import anatomy_arm, limbed_creature
     from .package import publish
 
@@ -163,7 +170,7 @@ def create_anatomy_character(
     elif kind == "full_body":
         from .full_body import zanatomy_body
 
-        ch = zanatomy_body(name or "FullBody")
+        ch = zanatomy_body(name or "FullBody", detail=detail)
     else:
         raise ValueError("kind must be 'arm', 'four_arms' or 'full_body'")
     out: dict = {}

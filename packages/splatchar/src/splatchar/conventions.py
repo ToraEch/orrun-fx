@@ -78,5 +78,7 @@ HEMOGLOBIN = "primvars:splatchar:hemoglobin"  # float
 BODY_MODEL = "splatchar:bodyModel"
 BODY_MODELS = ("mhr", "anny", "stub", "custom")
 BODY_PLAN = "splatchar:bodyPlan"  # human (checked against population data) or creature
+MUSCLE_SEGMENTS = "splatchar:muscleSegments"  # round cones per muscle in the field body
+MUSCLE_TOLERANCE = "splatchar:muscleTolerance"  # metres; > 0: fewest cones per muscle within it (LOD)
 
 FAT_THICKNESS = "primvars:splatchar:fatThickness"  # float per body point, metres

@@ -130,3 +130,17 @@ def test_vectorised_pose_matches_per_muscle_reference(full):
         assert np.allclose(posed.a[row : row + SEGMENTS], pts[:-1], atol=1e-12), i
         assert np.allclose(posed.ra[row : row + SEGMENTS], r[:-1], atol=1e-12), i
         assert posed.owner[row] == m.name
+
+
+def test_background_detail_keeps_the_skin(full, tmp_path):
+    """The background body has well under half the rows and nearly the same skin."""
+    bg = zanatomy_body(detail="background")
+    b_full, b_bg = BodyField(full).at_pose(), BodyField(bg).at_pose()
+    assert len(b_bg.fat) < 0.5 * len(b_full.fat)
+    assert {m.name for m in bg.muscles} == {m.name for m in full.muscles}
+    pts = b_full.project(np.asarray(full.body.points)[::12], 3)
+    err = np.abs(b_bg.sdf(pts))
+    assert err.mean() < 0.0015 and np.percentile(err, 95) < 0.005
+    back = read_character(publish(bg, tmp_path, note="background").path)
+    assert back.muscle_tolerance == pytest.approx(bg.muscle_tolerance)
+    assert len(BodyField(back).at_pose().fat) == len(b_bg.fat)

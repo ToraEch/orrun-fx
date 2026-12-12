@@ -67,6 +67,8 @@ class Character:
     sheet: SkinSheet | None = None  # v0.2 field-riding skin particles (needed by sheet-bound splats)
     organs: list[Organ] = field(default_factory=list)  # soft volumes under the muscles
     fat_layer: FatLayer | None = None  # fat over the field body; None = the default layer
+    muscle_segments: int = 10  # round cones per muscle in the field
+    muscle_tolerance: float = 0.0  # metres; > 0: as few cones per muscle as keep its shape within this (background LOD)
 
     def joint_spec(self, joint: str) -> JointSpec | None:
         return next((j for j in self.joint_specs if j.joint == joint), None)
@@ -466,6 +468,8 @@ def _write_root(ch: Character, path: Path, layers: list[str], version: str):
     if ch.body_plan not in BODY_PLANS:
         raise ValueError(f"unknown body plan {ch.body_plan!r}")
     prim.CreateAttribute(C.BODY_PLAN, Sdf.ValueTypeNames.Token, custom=True).Set(ch.body_plan)
+    prim.CreateAttribute(C.MUSCLE_SEGMENTS, Sdf.ValueTypeNames.Int, custom=True).Set(int(ch.muscle_segments))
+    prim.CreateAttribute(C.MUSCLE_TOLERANCE, Sdf.ValueTypeNames.Float, custom=True).Set(float(ch.muscle_tolerance))
     for k, v in sorted(ch.measurements.items()):
         _custom(prim, f"{C.IO}:measure:{prim_name(k)}", Sdf.ValueTypeNames.Float, float(v))
     st.GetRootLayer().Save()
@@ -820,6 +824,8 @@ def read_character(path: str | Path | Usd.Stage) -> Character:
         source=str(g(root, f"{C.NS}:source", "")),
         joint_specs=specs,
         body_plan=str(g(root, C.BODY_PLAN, "human")),
+        muscle_segments=int(g(root, C.MUSCLE_SEGMENTS, 10)),
+        muscle_tolerance=float(g(root, C.MUSCLE_TOLERANCE, 0.0)),
         sheet=read_sheet(stage),
         organs=organs,
         fat_layer=fat_layer,

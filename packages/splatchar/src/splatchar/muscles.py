@@ -261,6 +261,8 @@ class MuscleField:
             geom = profile_volume(_profile(m.radii, ts), L0)
             self.rest_volume[m.name] = float(m.rest_volume) if m.rest_volume else geom
         self.bones = bone_segments(ch) if include_bones else []
+        self.segments = int(getattr(ch, "muscle_segments", SEGMENTS) or SEGMENTS)
+        self.tolerance = float(getattr(ch, "muscle_tolerance", 0.0) or 0.0)
 
     def _prepare(self):
         """Pose-independent arrays, so ``at_pose`` runs as a few array operations (a full body
@@ -311,18 +313,44 @@ class MuscleField:
                 self._m_off[i, c] = np.r_[off, 1.0]
             self._m_j[i, len(chain) :] = self._m_j[i, len(chain) - 1]  # pad by repeating the end
             self._m_off[i, len(chain) :] = self._m_off[i, len(chain) - 1]
+        S = self.segments
         ts = np.linspace(0.0, 1.0, SAMPLES)
-        t = np.linspace(0.0, 1.0, SEGMENTS + 1)
         tf = np.array([m.tendon_fraction for m in ms])[:, None]
+        # where each muscle's round cones start and end, as arc-length fractions: S even steps,
+        # or (with a tolerance) as few steps as keep the rest shape within it
+        knots = [np.linspace(0.0, 1.0, S + 1)] * M
+        if self.tolerance > 0:
+            knots = [self._knots(m) for m in ms]
+        Kt = max((len(k) for k in knots), default=2)
+        self._m_t = np.ones((M, Kt))
+        self._m_valid = np.zeros((M, Kt - 1), bool)
+        for i, k in enumerate(knots):
+            self._m_t[i, : len(k)] = k
+            self._m_valid[i, : len(k) - 1] = True
         self._m_rS = np.array([_profile(m.radii, ts) for m in ms]).reshape(M, SAMPLES)
-        self._m_rT = np.array([_profile(m.radii, t) for m in ms]).reshape(M, SEGMENTS + 1)
+        self._m_rT = np.array([_profile(m.radii, t) for m, t in zip(ms, self._m_t, strict=True)]).reshape(M, Kt)
         self._m_wS = belly_weight(ts[None], tf) if M else np.zeros((0, SAMPLES))
-        self._m_wT = belly_weight(t[None], tf) if M else np.zeros((0, SEGMENTS + 1))
+        self._m_wT = belly_weight(self._m_t, tf) if M else np.zeros((0, Kt))
         self._m_L0 = np.array([self.rest_length[m.name] for m in ms])
         self._m_V = np.array([self.rest_volume[m.name] for m in ms])
         self._m_tf = tf[:, 0] if M else np.zeros(0)
-        self._m_k = np.array([[m.blend_radius] + [INNER_K] * (SEGMENTS - 1) for m in ms]).reshape(M, SEGMENTS)
-        self._m_owner = [m.name for m in ms for _ in range(SEGMENTS)]
+        k_all = np.full((M, Kt - 1), INNER_K)
+        if M:
+            k_all[:, 0] = [m.blend_radius for m in ms]
+        self._m_k = k_all[self._m_valid]
+        self._m_owner = [m.name for i, m in enumerate(ms) for _ in range(int(self._m_valid[i].sum()))]
+
+    def _knots(self, m) -> np.ndarray:
+        """Arc-length fractions of as few round cones as keep the rest muscle within the tolerance.
+        Via points are candidate knots, so a routed path keeps a corner where cutting it would show."""
+        sk = self.ch.skeleton
+        path = path_points(sk, m, self.rest_world)
+        seg = np.linalg.norm(np.diff(path, axis=0), axis=1)
+        corners = np.r_[0.0, np.cumsum(seg)] / max(seg.sum(), 1e-12)
+        t = np.unique(np.r_[np.linspace(0.0, 1.0, 2 * SEGMENTS + 1), corners])
+        r = shaped_radii(m, seg.sum(), self.rest_volume[m.name], 0.0, t)
+        keep = simplify_chain_indices(resample_path(path, t), r, self.tolerance)
+        return t[keep]
 
     def at_pose(self, world: np.ndarray | None = None, activations: dict[str, float] | None = None) -> PosedField:
         sk = self.ch.skeleton
@@ -343,16 +371,16 @@ class MuscleField:
         seg = np.linalg.norm(np.diff(path, axis=1), axis=2)  # padded segments have length 0
         L = seg.sum(1)
         cum = np.concatenate([np.zeros((M, 1)), np.cumsum(seg, 1)], 1) / np.maximum(L, 1e-12)[:, None]
-        t = np.linspace(0.0, 1.0, SEGMENTS + 1)
+        t = self._m_t  # (M, T) arc-length fractions of the round-cone ends
         # arc-length resampling: segment index and fraction for every t
         Kseg = path.shape[1] - 1
-        idx = np.clip((cum[:, None, :] <= t[None, :, None]).sum(2) - 1, 0, max(Kseg - 1, 0))  # (M, T)
+        idx = np.clip((cum[:, None, :] <= t[:, :, None]).sum(2) - 1, 0, max(Kseg - 1, 0))  # (M, T)
         # step past zero-length padding: use the last real segment for t at the end
         last = np.maximum(self._m_n - 2, 0)[:, None]
         idx = np.minimum(idx, last)
         rows = np.arange(M)[:, None]
         c0, c1 = cum[rows, idx], cum[rows, idx + 1]
-        f = np.clip((t[None] - c0) / np.maximum(c1 - c0, 1e-15), 0.0, 1.0)
+        f = np.clip((t - c0) / np.maximum(c1 - c0, 1e-15), 0.0, 1.0)
         pts = path[rows, idx] + f[..., None] * (path[rows, idx + 1] - path[rows, idx])  # (M, T, 3)
         act = (
             np.array([float(np.clip(activations.get(m.name, 0.0), 0.0, 1.0)) for m in ms])
@@ -370,21 +398,50 @@ class MuscleField:
         vol = np.pi * L * _trapz_rows(r_s * r_s)
         T_len = self._m_tf * self._m_L0
         belly = (L - T_len) / np.maximum(self._m_L0 - T_len, 1e-9)
-        rscale = r_t.max(1) / np.maximum(rT.max(1), 1e-12)
+        rscale = _profile_peak(r_t, self._m_valid) / np.maximum(_profile_peak(rT, self._m_valid), 1e-12)
         states = {
             m.name: MuscleState(
                 m.name, float(L[i]), float(self._m_L0[i]), float(belly[i]), float(rscale[i]), float(vol[i])
             )
             for i, m in enumerate(ms)
         }
-        a = np.concatenate([ba, op[self._o_ia], pts[:, :-1].reshape(-1, 3)])
-        b = np.concatenate([bb, op[self._o_ib], pts[:, 1:].reshape(-1, 3)])
-        ra = np.concatenate([self._b_r[:, 0], self._o_ra, r_t[:, :-1].ravel()])
-        rb = np.concatenate([self._b_r[:, 1], self._o_rb, r_t[:, 1:].ravel()])
-        ks = np.concatenate([np.full(len(ba), BONE_K), self._o_k, self._m_k.ravel()])
+        v = self._m_valid
+        a = np.concatenate([ba, op[self._o_ia], pts[:, :-1][v]])
+        b = np.concatenate([bb, op[self._o_ib], pts[:, 1:][v]])
+        ra = np.concatenate([self._b_r[:, 0], self._o_ra, r_t[:, :-1][v]])
+        rb = np.concatenate([self._b_r[:, 1], self._o_rb, r_t[:, 1:][v]])
+        ks = np.concatenate([np.full(len(ba), BONE_K), self._o_k, self._m_k])
         return PosedField(
             a.reshape(-1, 3), b.reshape(-1, 3), ra, rb, ks, self._b_owner + self._o_owner + self._m_owner, states
         )
+
+
+def _profile_peak(r: np.ndarray, valid: np.ndarray) -> np.ndarray:
+    """Largest radius at the knots of each muscle (padding knots repeat the last one)."""
+    return r.max(1) if valid.all() else np.where(np.c_[valid, valid[:, -1:]], r, 0.0).max(1)
+
+
+def simplify_chain_indices(points: np.ndarray, radii: np.ndarray, tol: float, fixed=None) -> list[int]:
+    """Indices of the points of a round-cone chain to keep: drop points (greedy, smallest error
+    first) while the cones without them stay within ``tol`` of every dropped point's sphere.
+    Ends and ``fixed`` points are kept."""
+    p, r = np.asarray(points, np.float64), np.asarray(radii, np.float64)
+    fixed = np.zeros(len(p), bool) if fixed is None else np.asarray(fixed, bool)
+    keep = list(range(len(p)))
+
+    def err(i0, i1):
+        if i1 - i0 < 2:
+            return 0.0
+        q = p[i0 + 1 : i1]
+        return float(np.abs(round_cone_sdf(q, p[i0], p[i1], r[i0], r[i1]) + r[i0 + 1 : i1]).max())
+
+    while len(keep) > 2:
+        costs = [np.inf if fixed[keep[k]] else err(keep[k - 1], keep[k + 1]) for k in range(1, len(keep) - 1)]
+        k = int(np.argmin(costs))
+        if costs[k] > tol:
+            break
+        del keep[k + 1]
+    return keep
 
 
 def _trapz_rows(y: np.ndarray) -> np.ndarray:

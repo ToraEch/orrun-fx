@@ -195,8 +195,11 @@ def mhr_joint_specs(sk: Skeleton, anatomy: dict | None = None) -> list[JointSpec
 
 
 # ---------------------------------------------------------------- the character
-def zanatomy_body(name: str = "ZAnatomyMHR", fat: float = 0.006) -> Character:
-    """MHR's neutral body with Z-Anatomy's full muscle, bone and organ set (CC BY-SA 4.0 data)."""
+def zanatomy_body(name: str = "ZAnatomyMHR", fat: float = 0.006, detail: str = "full") -> Character:
+    """MHR's neutral body with Z-Anatomy's full muscle, bone and organ set (CC BY-SA 4.0 data).
+    ``detail="background"`` gives the reduced body for background characters (see ``reduce_detail``)."""
+    if detail not in ("full", "background"):
+        raise ValueError("detail must be 'full' or 'background'")
     sk, body, height = mhr_neutral()
     data = _load(ANATOMY_FILE)
     muscles = [
@@ -260,7 +263,7 @@ def zanatomy_body(name: str = "ZAnatomyMHR", fat: float = 0.006) -> Character:
     # (skull, shins, knuckles shape it) and the fit thins it where muscles cover them
     by_owner = {f"organ:{o.name}": 0.0 for o in organs if o.kind != "muscle"}
     by_owner.update({f"organ:{o.name}": 0.002 for o in organs if o.name.startswith("eyeball")})
-    return Character(
+    ch = Character(
         name,
         body,
         sk,
@@ -273,3 +276,42 @@ def zanatomy_body(name: str = "ZAnatomyMHR", fat: float = 0.006) -> Character:
         organs=organs,
         fat_layer=FatLayer(default=fat, by_owner=by_owner, skin_blend=SKIN_BLEND),
     )
+    return reduce_detail(ch) if detail == "background" else ch
+
+
+# ---------------------------------------------------------------- level of detail
+def simplify_chain(points: np.ndarray, radii: np.ndarray, tol: float) -> tuple[np.ndarray, np.ndarray]:
+    """A round-cone chain with points dropped while it stays within ``tol`` of the original."""
+    from .muscles import simplify_chain_indices
+
+    keep = simplify_chain_indices(points, radii, tol)
+    return np.asarray(points)[keep], np.asarray(radii)[keep]
+
+
+def reduce_detail(ch: Character, tol: float = 0.003, deep_tol: float = 0.006) -> Character:
+    """A cheaper field body for background characters: each muscle gets as few round cones as keep
+    its rest shape within ``tol`` (via points stay), and bone,
+    organ and passive-muscle chains simplified to within ``tol`` (``deep_tol`` for buried organs,
+    which only shape the skin through what covers them). Joints, muscles and owners are unchanged,
+    so posing, fat and the simulation contract stay the same."""
+    import copy
+    import dataclasses
+
+    out = copy.deepcopy(ch)
+    out.muscle_tolerance = tol
+    fat = out.fat_layer or FatLayer()
+    if fat.by_row:  # per-row fat belongs to the full rows: keep each part's mean
+        by = dict(fat.by_owner)
+        by.update({o: float(np.mean(v)) for o, v in fat.by_row.items()})
+        fat = out.fat_layer = FatLayer(default=fat.default, by_owner=by, skin_blend=fat.skin_blend)
+    specs = []
+    for js in out.joint_specs:
+        if js.bone_chains:
+            js = dataclasses.replace(js, bone_chains=[simplify_chain(p, r, tol) for p, r in js.bone_chains])
+        specs.append(js)
+    out.joint_specs = specs
+    for o in out.organs:
+        if len(o.points) > 2:
+            buried = fat.thickness(f"organ:{o.name}") <= 0.0
+            o.points, o.radii = simplify_chain(o.points, o.radii, deep_tol if buried else tol)
+    return out

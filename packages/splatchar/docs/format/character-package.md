@@ -75,6 +75,15 @@ Each muscle is a distance-field volume along a path from an origin, through opti
 | `splatchar:muscle:tendonFraction` | float | Optional, default 0. Share of the rest length that is tendon, which does not stretch |
 | `splatchar:muscle:viaJoints`, `:viaOffsets` | token[], float3[] | Optional. Via points the path bends through, in order: joint paths and metres in each joint's bind frame |
 
+## Field detail
+
+On the root prim. They say how many round cones each muscle gets in the field body.
+
+| Attribute | Type | Meaning |
+| --- | --- | --- |
+| `splatchar:muscleSegments` | int | Round cones per muscle, evenly spaced along its path (default 10) |
+| `splatchar:muscleTolerance` | float | Metres. When above 0, each muscle gets as few cones as keep its rest shape within this distance, and `muscleSegments` is ignored. The background level of detail uses 3 mm |
+
 ## Joints
 
 Optional, one `Scope` per joint that moves or that needs bone geometry. Angles are degrees from the rest pose.
