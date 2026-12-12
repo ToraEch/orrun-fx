@@ -223,7 +223,7 @@ def _coerce(value: Any) -> Any:
 
 
 def _validate_box(kind: str, values: dict) -> None:
-    for k, v in values.items():
+    for k, v in values.items() if kind in P.SPECS else ():
         try:
             P.validate(kind, k, v)
         except ValueError as e:

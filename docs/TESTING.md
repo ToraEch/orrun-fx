@@ -64,6 +64,20 @@ ORRUNFX_SOAK_MINUTES=120 pytest tests/soak --nightly
 python tests/agent/agent_tester.py --turns 40             # AI tester (ANTHROPIC_API_KEY or `ant auth login`)
 ```
 
+### Mutation testing
+
+`mutmut` (free, `pip install mutmut`) changes one small thing at a time in the
+core input checks (`core/validate.py`) and the coupling scheduler, then runs
+the tests. A change that no test notices ("survived") marks code the tests run
+but do not really check. The `mutation` workflow runs it every night on GitHub's
+runners and lists survivors in the run summary; it never blocks a PR. Locally:
+`python -m mutmut run --max-children 4 && python -m mutmut results`. The first
+run (December 2026) found that nothing checked error messages, bools passed as
+numbers, the scheduler's exact step order and clock, or a typo in a parameter
+kind (which used to check nothing and now raises). `tests/core/test_validate_edges.py`
+and `tests/coupling/test_scheduler_edges.py` pin those down. Mutants that only drop
+`strict=True` from a `zip` survive on purpose: the lengths are already checked.
+
 A Hypothesis failure prints the shortest input that breaks the rule and a
 `@reproduce_failure(...)` line that replays it exactly.
 

@@ -47,6 +47,7 @@ packages = ["src/orrunfx"]
 
 [tool.pytest.ini_options]
 pythonpath = ["src"]
+norecursedirs = ["mutants", ".*", "build", "dist", "*.egg-info", "node_modules"]
 markers = [
   "slow: runs a simulation for several seconds (deselect with -m 'not slow')",
   "nightly: heavy test (soak, huge scene, long fuzz, AI agent); runs with --nightly",
@@ -60,3 +61,14 @@ markers = [
 # Warp kernels and device functions are compiled, never run as Python, so coverage cannot see them;
 # they are tested through the solvers that launch them.
 exclude_also = ["@wp\\.kernel", "@wp\\.func"]
+
+[tool.mutmut]
+# Mutation testing (nightly, see docs/TESTING.md): mutmut changes one small thing in
+# the code at a time and checks that some test fails. A mutant that survives marks
+# code the tests run but do not really check.
+source_paths = ["src/orrunfx/core/validate.py", "src/orrunfx/coupling/scheduler.py"]
+also_copy = ["src/", "tests/", "examples/"]
+pytest_add_cli_args = ["-p", "no:cacheprovider", "-q"]
+timeout_multiplier = 3.0
+timeout_constant = 5.0
+pytest_add_cli_args_test_selection = ["tests/core", "tests/coupling", "tests/property", "tests/test_scene.py", "tests/test_coupling.py", "tests/test_commands.py"]
