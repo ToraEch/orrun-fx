@@ -120,6 +120,12 @@ class Panel:
     curves: list[tuple[float, float, float, float, float]] | None = None  # (edge, c1u, c1v, c2u, c2v): Bézier edges
     folds: list[tuple[float, float, float, float, float]] | None = None  # (u0, v0, u1, v1, degrees): fold lines
     darts: list[tuple[float, float, float, float]] | None = None  # (edge, at, width, depth): sewn-shut wedges
+    # 2D pattern window only (the cloth never sees these): where the panel's (0, 0) sits in the window
+    # (None: in a row with the others, see cloth.edit.layouts), notches (edge, share) to line seams up by,
+    # and the panel this one mirrors (kept in step by pattern edits)
+    layout: tuple[float, float] | None = None
+    notches: list[tuple[float, float]] | None = None
+    mirror: str = ""
 
 
 @dataclass
@@ -503,7 +509,7 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    lists = ("outline", "rings", "spine", "path", "holes", "curves", "folds", "darts")
+    lists = ("outline", "rings", "spine", "path", "holes", "curves", "folds", "darts", "notches")
     for k in lists[1:]:
         if d.get(k) is not None:
             d[k] = [tuple(r) for r in d[k]]

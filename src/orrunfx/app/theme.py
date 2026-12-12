@@ -48,6 +48,8 @@ TOKENS = {
     # solver colours (outliner icons, cache lanes, viewport)
     "solver.rigid": "#c9a7ff",
     "solver.fluid": "#4cc2ff",
+    "solver.cloth": "#f2b36b",
+    "solver.anim": "#b8c4d6",
     # character pipelines (orrun-fx): the Poly and Splat workspaces, their tabs, output cards and outliner rows
     "pipe.poly": "#5fd4b4",
     "pipe.splat": "#f59ac8",

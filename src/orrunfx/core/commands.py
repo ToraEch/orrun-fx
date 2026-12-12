@@ -27,6 +27,7 @@ from ..audio.commands import (
     AudioCommands,
 )
 from ..audio.modal.commands import SOUND_COMMANDS, SoundCommands
+from ..cloth.commands import PATTERN_COMMANDS, PatternCommands
 from ..scene import presets
 from ..cloth import materials
 from ..scene.scene import (
@@ -235,7 +236,7 @@ def _validate_box(kind: str, values: dict) -> None:
         raise CommandError(f"hi {list(hi)} must be above lo {list(lo)} on every axis")
 
 
-class Engine(SoundCommands, AudioCommands):
+class Engine(SoundCommands, AudioCommands, PatternCommands):
     """Holds one scene and, once built, its running simulation.
 
     Every command that changes the scene is undoable: the engine keeps the
@@ -1109,6 +1110,9 @@ def _check_materials(obj) -> None:
 # anything unexpected becomes an InternalError that names the command
 for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS):
     setattr(Engine, _name, _guarded(mutates=False)(getattr(Engine, _name)))
+# pattern edits change the scene: all-or-nothing, validated, one undo step each (describe_pattern only reads)
+for _name in PATTERN_COMMANDS:
+    setattr(Engine, _name, _guarded(mutates=_name != "describe_pattern")(getattr(Engine, _name)))
 
 COMMANDS = [
     "new_scene", "list_presets", "describe_presets", "set_settings", "set_tank", "create_object", "delete_object",
@@ -1118,5 +1122,6 @@ COMMANDS = [
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
+    *PATTERN_COMMANDS,
     *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS,
 ]  # fmt: skip
