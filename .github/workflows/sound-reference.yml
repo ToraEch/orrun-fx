@@ -2,16 +2,16 @@
 # The recordings are downloaded onto the runner for the job and never stored in the repository or as artifacts:
 # only numbers (per-recording partial pitches and decays, fitted damping) leave the jobs, as notices and small JSON artifacts.
 #
-# Runs on Tora's PC (runner obelisk-2, label pc-ci) so it never holds GitHub's shared runners: monthly at night,
-# on PRs labelled "sound-reference" and by hand (Actions tab -> sound-reference -> Run workflow). Each run
-# streams about 36 GB per batch (about 110 GB for the default three) through the PC's internet connection.
+# Runs on Tora's PC (runner obelisk-2, label pc-ci) so it never holds GitHub's shared runners, by hand only
+# (Actions tab -> sound-reference -> Run workflow) or on PRs labelled "sound-reference". The recordings never
+# change, so one run is enough: it streams about 36 GB per batch (the archives also hold camera frames and
+# there is no audio-only download) and keeps only the measured rows, which the fit job prints to its log so
+# they can be kept and reused without downloading again.
 name: sound-reference
 
 on:
   pull_request:
     types: [labeled, synchronize]
-  schedule:
-    - cron: "0 11 1 * *"  # the 1st of each month, 11:00 UTC (3-4 AM in California)
   workflow_dispatch:
     inputs:
       batches:
@@ -97,7 +97,9 @@ jobs:
       - name: Fit damping per material
         env:
           PYTHONPATH: src
-        run: '"$VPY" -m orrunfx.audio.modal.objectfolder fit rows_*.json --notices | tee fit.txt'
+        run: |
+          "$VPY" -m orrunfx.audio.modal.objectfolder fit rows_*.json --notices | tee fit.txt
+          for f in rows_*.json; do echo "ROWS $f $(tr -d '\n' < "$f")"; done  # measured numbers only, no audio
       - uses: actions/upload-artifact@v4
         with:
           name: damping-fit
