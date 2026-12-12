@@ -47,8 +47,8 @@ orrunfx-drape info drape.npz
   kept. A sample whose seams did not close (wider than 15 mm) is kept but marked not ok, and training
   leaves it out.
 - `--batch N` puts N garments in one simulation, each on its own mannequin 2.5 m apart (stored as if it
-  stood alone). A small garment leaves the GPU mostly idle, and ZOZO allows one run per machine, so this is
-  how one machine makes several samples at once. A simulation past `--time-limit` seconds (default 600,
+  stood alone). Measured on the 4090 (2026-12-12) it saves no time: ZOZO's cost grows with the garments in
+  the run, and one garment blowing up slows the whole batch. Keep 1 there. A simulation past `--time-limit` seconds (default 600,
   times the square root of the batch size) is stopped, and its garments are retried one at a time.
 - Every 20th sample is held out. `eval` drapes them with the network and reports the mean distance to
   ZOZO's result, the widest seam gap after clean-up and the time per drape.
@@ -63,7 +63,7 @@ runs on the PC, and for how long).
 
 | Machine | Speed |
 | --- | --- |
-| Data, ZOZO on the 4090, one garment per run | about 70 to 100 s per sample (3 s simulated); a few take 200 s, and a blown-up garment can run for half an hour, hence the time limit |
+| Data, ZOZO on the 4090 | about 85 s per sample (3 s simulated), so about 400 a night; a few take 200 s, and a blown-up garment can run for half an hour, hence the time limit. About 1 in 8 random tops does not sew shut and is left out |
 | Data, VBD on the CPU (tests only) | about 35 to 60 s per sample (1 s simulated, 500 to 1100 vertices) |
 | Network on the CPU, numpy | about 0.3 s (width 32) to 0.7 s (width 64) per drape of 1100 vertices; the clean-up adds about 35 ms |
 

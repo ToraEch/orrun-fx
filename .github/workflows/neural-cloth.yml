@@ -26,8 +26,8 @@ on:
         description: Snapshots per sample (the network's steps per drape)
         default: "8"
       batch:
-        description: Garments sharing one ZOZO run (each on its own mannequin)
-        default: "4"
+        description: Garments sharing one ZOZO run (each on its own mannequin; on the 4090 this saved no time)
+        default: "1"
       gen_minutes:
         description: Stop making samples after this many minutes (training still runs)
         default: "540"
