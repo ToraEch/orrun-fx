@@ -63,7 +63,12 @@ def load_sim_ready(path: str | Path, prefix: str = "", default_material: str = "
         from pxr import Gf, Usd, UsdGeom, UsdPhysics, UsdShade
     except ImportError as e:  # pragma: no cover - usd-core ships with the app
         raise ValueError("reading USD needs usd-core") from e
-    stage = Usd.Stage.Open(str(path))
+    if not str(path) or not Path(path).is_file():
+        raise ValueError(f"no USD file at {str(path)!r}")
+    try:
+        stage = Usd.Stage.Open(str(path))
+    except Exception as e:  # noqa: BLE001 - pxr raises Tf.ErrorException for files it cannot read
+        raise ValueError(f"cannot open {path}: {str(e).strip().splitlines()[-1]}") from None
     if stage is None:
         raise ValueError(f"cannot open {path}")
     mpu = UsdGeom.GetStageMetersPerUnit(stage) or 1.0
