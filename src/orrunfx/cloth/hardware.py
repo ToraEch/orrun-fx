@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import os
 from functools import lru_cache
+from pathlib import Path
 
 import numpy as np
 
@@ -270,14 +271,27 @@ def fill_tets(verts, tris, edge: float | None = None) -> tuple[np.ndarray, np.nd
     """Points, outward surface triangles and tetrahedra filling a closed surface (fTetWild).
 
     ``edge`` is the target tetrahedron edge [m]; by default a sixteenth of the bounding box's diagonal.
-    fTetWild keeps the surface within 1/2000 of that diagonal of the input. One thread, so a piece is
-    meshed the same way every run.
+    fTetWild keeps the surface within 1/2000 of that diagonal of the input. fTetWild does not mesh a piece
+    the same way twice (even on one thread), and the sim follows its tetrahedra, so each result is kept in
+    a cache folder (``ORRUNFX_TET_CACHE``, default ``~/.cache/orrunfx/tets``) under a hash of its input:
+    the same piece then simulates the same way on every run.
     """
     v = np.ascontiguousarray(verts, np.float64)
     f = np.ascontiguousarray(tris, np.uint32)
     key = v.tobytes() + f.tobytes() + np.float64(edge or 0).tobytes()
     if key in _TETS:
         return _TETS[key]
+    import hashlib
+
+    folder = Path(os.environ.get("ORRUNFX_TET_CACHE") or Path.home() / ".cache" / "orrunfx" / "tets")
+    stored = folder / f"{hashlib.sha256(b'tets-v1' + key).hexdigest()[:32]}.npz"
+    if stored.is_file():
+        try:
+            with np.load(stored) as z:
+                _TETS[key] = (z["points"], z["surface"], z["tets"])
+            return _TETS[key]
+        except (OSError, KeyError, ValueError):
+            pass  # unreadable: mesh it again
     diag = float(np.linalg.norm(np.ptp(v, axis=0)))
     import tempfile
 
@@ -308,4 +322,11 @@ def fill_tets(verts, tris, edge: float | None = None) -> tuple[np.ndarray, np.nd
     _, inv, count = np.unique(np.sort(faces, axis=1), axis=0, return_inverse=True, return_counts=True)
     surface = faces[count[inv.ravel()] == 1]
     _TETS[key] = (pts, surface, tets)
+    try:
+        folder.mkdir(parents=True, exist_ok=True)
+        part = stored.with_suffix(f".{os.getpid()}.tmp.npz")
+        np.savez(part, points=pts, surface=surface, tets=tets)
+        os.replace(part, stored)  # whole or not at all, if two runs mesh the same piece at once
+    except OSError:
+        pass  # no cache folder: this run still has the tets it made
     return _TETS[key]

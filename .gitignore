@@ -14,3 +14,4 @@ coverage.xml
 .hypothesis/
 tests/golden/_out/
 packaging/build/
+mutants/
