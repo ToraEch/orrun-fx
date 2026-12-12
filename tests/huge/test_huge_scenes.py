@@ -13,6 +13,7 @@ import time
 
 import numpy as np
 import pytest
+from orrunfx_testing import assert_fast, check_speed
 
 from orrunfx_testing import cuda_device
 from orrunfx.core.commands import Engine
@@ -52,7 +53,7 @@ def _edit_everything(e: Engine, tmp_path, budget_s: float) -> dict:
         "delete": _timed(e.delete_object, "box0"),
     }
     slow = {k: round(v, 3) for k, v in t.items() if v > budget_s}
-    assert not slow, f"too slow with {n} objects (budget {budget_s}s): {slow}"
+    check_speed(not slow, f"too slow with {n} objects (budget {budget_s}s): {slow}")
     return t
 
 
@@ -63,8 +64,8 @@ def test_many_objects_one_at_a_time_scale_linearly(tmp_path):
         times.append(_timed(e.create_object, "rigid_box", f"box{i}", position=[i % 10 * 0.1, i // 10 * 0.1, 1],
                             half_extents=[0.04] * 3))
     early, late = np.median(times[50:150]), np.median(times[-100:])
-    assert late < 0.15, f"adding an object to a 600-object scene takes {late * 1000:.1f} ms"
-    assert late < early * 25, f"cost per edit grows too fast: {early * 1000:.2f} -> {late * 1000:.2f} ms"
+    check_speed(late < 0.15, f"adding an object to a 600-object scene takes {late * 1000:.1f} ms")
+    check_speed(late < early * 25, f"cost per edit grows too fast: {early * 1000:.2f} -> {late * 1000:.2f} ms")
     _edit_everything(e, tmp_path, budget_s=0.5)
 
 
@@ -85,7 +86,7 @@ def test_ten_thousand_objects(tmp_path):
     e = Engine()
     path = tmp_path / "10k.json"
     _grid_scene(10_000).save(path)
-    assert _timed(e.load_scene, str(path)) < 5.0
+    assert_fast(_timed(e.load_scene, str(path)), 5.0, "loading 10k objects")
     g = e.describe_graph()
     assert len(g["nodes"]) >= 10_000
     # Known limit: the node graph recooks in full after every edit (~1.3 s at 10k objects).

@@ -71,8 +71,9 @@ jobs:
 
   batches:
     # Adding some other label to the PR doesn't start a second run.
-    if: (github.event_name == 'workflow_dispatch' && inputs.source == 'objectfolder') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'sound-reference') && (github.event.action != 'labeled' || github.event.label.name == 'sound-reference'))
+    if: (github.event_name == 'workflow_dispatch' && inputs.source == 'objectfolder') || (github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'sound-reference') && (github.event.action != 'labeled' || github.event.label.name == 'sound-reference'))
     runs-on: ubuntu-latest
+    timeout-minutes: 5  # lists batches
     outputs:
       list: ${{ steps.b.outputs.list }}
     steps:
@@ -119,6 +120,7 @@ jobs:
     needs: extract
     if: always() && needs.extract.result != 'skipped'
     runs-on: [self-hosted, pc-ci]
+    timeout-minutes: 30  # usually 2-4 minutes
     defaults:
       run:
         shell: bash

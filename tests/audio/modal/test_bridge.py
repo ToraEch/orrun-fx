@@ -5,6 +5,7 @@ import json
 
 import numpy as np
 import pytest
+from orrunfx_testing import assert_fast
 
 from orrunfx.audio import wav
 from orrunfx.audio.modal import bridge
@@ -296,7 +297,7 @@ def test_many_objects_stay_fast_and_find_their_own_partners():
     scene = bridge.BakedScene([*objs, ground(n)], FPS)
     t0 = time.perf_counter()
     events = bridge.events_from_motion(scene)
-    assert time.perf_counter() - t0 < 30
+    assert_fast(time.perf_counter() - t0, 30, "events from 12 falling boxes")
     first = {}
     for e in events.of_kind("impact"):
         first.setdefault(e.a, e)

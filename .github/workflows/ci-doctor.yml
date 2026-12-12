@@ -1,0 +1,45 @@
+name: ci-doctor
+
+# Keeps CI moving without anyone nursing it (src/orrunfx/cloud/ci_doctor.py, docs/TESTING.md "Self-healing CI"):
+# every 15 minutes it cancels and re-runs a job stuck far past its usual time, re-runs once a run that failed
+# for an outside reason (lost runner, apt/download error, crash), turns "flaky test" warnings into `flaky`
+# issues (= quarantined on PRs, still run nightly) and keeps one `ci-broken` issue while main is red.
+# Once a day it writes the CI health report to the "CI health" issue.
+# Schedule only (no workflow_run or pull_request_target: tests/cloud/test_runner_security.py), GitHub's runners only.
+on:
+  schedule:
+    - cron: "*/15 * * * *"
+    - cron: "7 6 * * *"  # also the daily health report
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: Only print what it would do
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: write  # cancel stuck runs, re-run failed jobs
+  checks: read  # read "flaky test" annotations
+  issues: write  # flaky / ci-broken / CI health issues
+
+concurrency:
+  group: ci-doctor
+  cancel-in-progress: false
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      GITHUB_TOKEN: ${{ github.token }}
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: src/orrunfx/cloud
+      - name: Watchdog, retry, flaky quarantine, broken main
+        run: python3 -m orrunfx.cloud.ci_doctor tick --repo "${{ github.repository }}" ${{ inputs.dry_run && '--dry-run' || '' }}
+      - name: Daily CI health report
+        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '7 6 * * *'
+        run: python3 -m orrunfx.cloud.ci_doctor report --repo "${{ github.repository }}" --hours 24 --issue
