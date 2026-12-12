@@ -130,6 +130,7 @@ Licences: MeanVC, Qwen3-TTS: Apache 2.0. Praat/parselmouth, pedalboard: GPL-3. W
 Not a DAW: it puts every sound of a scene on its frame, mixes a first pass by rule, and hands Resolve (free) the dialogue, music and effects stems on one timeline. Changes in plain language are saved in the assembly file, so a re-run always gives the same mix.
 
 ```
+orrunfx-audio assembly-new sh010/                            # an assembly from what is in the shot folder
 orrunfx-audio assembly-render sc12.json                       # -> sc12_mix/: stems, mix, report.json, sc12.otio
 orrunfx-audio assembly-change sc12.json "make the crash louder"   # saved as an edit, then re-rendered
 orrunfx-audio assembly-change sc12.json "duck the music more"
@@ -138,6 +139,8 @@ orrunfx-audio assembly-elements sc12.json                     # everything it ga
 ```
 
 MCP group `assembly`: `assembly_elements`, `assembly_render`, `assembly_change`, `assembly_edit` (structured), `assembly_undo`.
+
+**Starting from a shot folder**: `assembly-new` looks through it for sim `events.json` (foley), sound engine `report.json` files (their stems), a `lines.csv` with a `voices/` folder (dialogue), other `.otio` timelines, music (`music/*.wav` or `music_cues.csv`) and a baked room IR (`*.stereo.wav`), and writes `<shot>/<shot>.json` listing what it found. It never overwrites an existing assembly (which may hold mix changes) unless told to.
 
 **The assembly file** lists inputs, each on a bus (D dialogue, M music, E effects): `otio` (a timeline from foley or the voice kit, or any OTIO with audio clips), `lines` + `voices` (a line sheet: the voice kit runs it), `events` (sim sound events: foley runs them), `file` (a WAV at `start`, for example a physical sound engine stem), `music` (a WAV, or a CSV cue sheet: `file,start,name,fade_in,fade_out,gain_db`), `sound` (a physical sound engine `report.json`: its stems, all from 0, without its own mixes; `stems` picks some by name). Rendered inputs are cached in `<name>_work/` and redone only when their files change. `rooms` gives a bus a baked IR from `acoustics_bake` and a wet amount; an input can carry its own `room`.
 
