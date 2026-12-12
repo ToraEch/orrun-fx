@@ -487,6 +487,29 @@ class GasSource:
 
 
 @dataclass
+class MetalSheet:
+    """A thin metal plate that dents, folds and tears out of its welds (hull plating; docs/DESTRUCTION.md, D4).
+
+    A flat ``size`` (width, height) plate in its own x-y plane, placed by ``position`` and ``rotation``
+    (degrees, XYZ). ``welded`` says which of its edges are welded into a frame: "all", "none", or any of
+    "left", "right", "top", "bottom" (its -x, +x, +y and -y edges), comma separated; a welded edge is clamped
+    (it holds rotation too) and lets go at ``weld_strength`` N per metre of seam (0 never)."""
+
+    name: str
+    position: Vec3 = (0.0, 0.0, 1.0)
+    size: tuple[float, float] = (1.0, 1.0)
+    rotation: Vec3 = (0.0, 0.0, 0.0)
+    thickness: float = 0.002  # m
+    material: str = "sheet_steel"  # sheet_steel, aluminium, titanium
+    resolution: float = 0.05  # m, triangle size
+    welded: str = "all"
+    weld_strength: float = 0.0  # N/m
+    velocity: Vec3 = (0.0, 0.0, 0.0)
+    solver: str = "metal"
+    sound_material: str = "auto"
+
+
+@dataclass
 class Joint:
     """How two parts are held together, and how hard they are to pull apart (docs/DESTRUCTION.md, D2).
 
@@ -517,6 +540,7 @@ class Scene:
     tank: Tank | None = None
     rigid_boxes: list[RigidBox] = field(default_factory=list)
     breakables: list[Breakable] = field(default_factory=list)
+    metal_sheets: list[MetalSheet] = field(default_factory=list)
     fluids: list[FluidBlock] = field(default_factory=list)
     garments: list[Garment] = field(default_factory=list)
     straps: list[Strap] = field(default_factory=list)
@@ -544,6 +568,7 @@ class Scene:
         return {
             RigidBox: self.rigid_boxes,
             Breakable: self.breakables,
+            MetalSheet: self.metal_sheets,
             FluidBlock: self.fluids,
             Garment: self.garments,
             Strap: self.straps,
@@ -607,6 +632,7 @@ class Scene:
             tank=Tank(**fix(data["tank"])) if data.get("tank") else None,
             rigid_boxes=[RigidBox(**fix(b)) for b in data.get("rigid_boxes", [])],
             breakables=[breakable_from_dict(b) for b in data.get("breakables", [])],
+            metal_sheets=[MetalSheet(**{k: _tup(v) for k, v in x.items()}) for x in data.get("metal_sheets", [])],
             fluids=[FluidBlock(**fix(f)) for f in data.get("fluids", [])],
             garments=[garment_from_dict(g) for g in data.get("garments", [])],
             straps=[

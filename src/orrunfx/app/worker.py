@@ -37,6 +37,7 @@ class Snapshot:
     debris: np.ndarray | None = None  # debris chunk positions (K, 3)
     debris_size: float = 0.0  # their mean radius (m)
     dust: np.ndarray | None = None  # live dust points (D, 3)
+    sheets: dict = field(default_factory=dict)  # metal sheet name -> (points (V, 3), triangles (F, 3))
 
 
 def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
@@ -56,6 +57,9 @@ def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
             x, r, _ = deb.chunks()
             s.debris, s.debris_size = x, float(r.mean()) if len(r) else 0.0
             s.dust = deb.dust()[0]
+    if "metal" in sim.solvers:
+        m = sim.solvers["metal"]
+        s.sheets = {sh.name: (m.positions(sh.name), m.triangles(sh.name)) for sh in m.sheets}
     s.characters = character_view.gather(engine)
     if "gas" in sim.solvers and sim.solvers["gas"].gas is not None:
         gas = sim.solvers["gas"]

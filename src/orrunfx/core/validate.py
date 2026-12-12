@@ -17,7 +17,7 @@ from typing import Any
 
 from . import params as P
 
-SOLVERS = ("rigid", "fluid", "cloth", "anim", "gas", "character")
+SOLVERS = ("rigid", "fluid", "cloth", "anim", "gas", "character", "metal")
 CHARACTER_TIERS = ("hero", "background", "crowd", "far")  # splatchar FleshSettings.preset levels
 CLOTH_BACKENDS = ("auto", "vbd", "zozo", "nedo")
 COUPLING_MODES = ("one_way", "lagged", "strong", "field")
@@ -164,6 +164,16 @@ def validate_scene(scene, known: set | None = None) -> None:
         from ..destruction.build import check as check_breakable
 
         check_breakable(b)
+    for m in getattr(scene, "metal_sheets", []):
+        check_name(m.name)
+        if m.name in seen:
+            raise ValueError(f"object {m.name!r} appears twice")
+        seen.add(m.name)
+        check_choice(m.solver, ("metal",), "solver")
+        _check_finite(m, f"metal sheet {m.name!r}")
+        from ..solvers.metal_shell import check_sheet
+
+        check_sheet(m)
     for kind, objs in (("garment", scene.garments), ("strap", scene.straps), ("hardware", scene.hardware),
                        ("animated_box", scene.animated_boxes),
                        ("mesh_collider", getattr(scene, "mesh_colliders", [])),

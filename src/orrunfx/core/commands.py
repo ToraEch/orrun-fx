@@ -47,6 +47,7 @@ from ..scene.scene import (
     Strap,
     Tank,
     MeshCollider,
+    MetalSheet,
     Snap,
     animated_box_from_dict,
     character_from_dict,
@@ -77,13 +78,14 @@ KINDS = {
     "mesh_collider": MeshCollider,
     "snap": Snap,
     "character": Character,
+    "metal_sheet": MetalSheet,
     "gas_domain": GasDomain,
     "gas_source": GasSource,
 }
 GRAPH_SOLVER = {"rigid_box": "rigid", "fluid_block": "fluid", "gas_domain": "gas", "gas_source": "gas"}
 # kinds whose parameters hold nested objects (panels, seams, keyframes)
-SCENE_SOLVERS = ("cloth", "anim", "character")  # solvers whose coupling rules live in the scene, not the graph
-CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider", "snap", "character")  # scene objects outside the node graph (for now)
+SCENE_SOLVERS = ("cloth", "anim", "character", "metal")  # solvers whose coupling rules live in the scene, not the graph
+CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider", "snap", "character", "metal_sheet")  # scene objects outside the node graph (for now)
 _BUILDERS = {
     "garment": garment_from_dict, "animated_box": animated_box_from_dict, "hardware": hardware_from_dict,
     "mesh_collider": mesh_collider_from_dict, "character": character_from_dict,
@@ -510,6 +512,9 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
         snap (a, a_where, b, b_where: two points that join, e.g. a garment's "panel:edge:k" or a strap's
         "end", b may be a hardware piece; engage_time in s, or omit it and the snap shuts when its halves
         come within distance; release_time opens it again; zozo);
+        metal_sheet (thin plating that dents, folds and tears out of its welds: position, size [w, h], rotation,
+        thickness in m, material sheet_steel|aluminium|titanium, resolution in m, welded all|none|left,right,
+        top,bottom, weld_strength in N per metre of seam (0 = never lets go), velocity; rigid boxes hit it).
         gas_domain (lo, hi, voxel_size, sides: ground|open|walls, ambient, buoyancy, vorticity, cooling, wind,
         combustion: ignition, burn_rate, heat, soot, flame_lifetime, expansion, turbulence; see describe_params);
         gas_source (center, size, shape sphere|box, density, temperature in K above the air, fuel, velocity,
@@ -649,7 +654,12 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
                 value = getattr(fresh, param)
             else:
                 value = _coerce(value)
-            if param == "material":
+            if isinstance(obj, MetalSheet):
+                try:
+                    _check_materials(type(obj)(**{**{f.name: getattr(obj, f.name) for f in fields(obj)}, param: value}))
+                except (KeyError, TypeError, ValueError) as e:
+                    raise CommandError(str(e)) from None
+            elif param == "material":
                 try:
                     _check_materials(type(obj)(**{**{f.name: getattr(obj, f.name) for f in fields(obj)}, "material": value}))
                 except KeyError as e:
@@ -671,7 +681,8 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
             raise CommandError("offset needs 3 finite numbers (x, y, z)")
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
         if self._in_scene(obj):
-            keys = {"hardware": ("position",), "strap": ("start", "end"), "breakable": ("position",)}
+            keys = {"hardware": ("position",), "strap": ("start", "end"), "breakable": ("position",),
+                    "metal_sheet": ("position",)}
             if kind not in keys:
                 raise CommandError(f"{kind} objects cannot be moved this way yet")
             moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True)) for k in keys[kind]}
@@ -908,7 +919,7 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
         (concrete, stone, glass, iron, wood...), plus a ground slab (``floor_material``). Writes a stem per
         sounding piece, mix.wav, events and report.json into ``out_dir`` (a new temp folder if empty); ``room``
         (booth, room, workshop, hangar or a baked impulse-response WAV) adds mix_room.wav. The scene is not
-        changed."""
+        changed. Metal sheets that dented add a crumple stem each (sheet_<name>/crumple.wav, under "sheets")."""
         import tempfile
 
         from ..audio.modal.render import SoundSettings
@@ -919,8 +930,8 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
             raise CommandError("seconds must be in (0, 120]")
         if not isinstance(max_modes, int) or not 1 <= max_modes <= 128:
             raise CommandError("max_modes must be from 1 to 128")
-        if not self.scene.breakables and not self.scene.rigid_boxes:
-            raise CommandError("the scene has no breakables or rigid boxes to make sound")
+        if not self.scene.breakables and not self.scene.rigid_boxes and not self.scene.metal_sheets:
+            raise CommandError("the scene has no breakables, rigid boxes or metal sheets to make sound")
         try:
             check_room(room)
         except ValueError as e:
@@ -1534,7 +1545,7 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
 
 def _sim_part(d: dict) -> dict:
     """The part of a scene that the simulation depends on (not markers, layout or the graph's shape)."""
-    keys = ("settings", "tank", "rigid_boxes", "breakables", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
+    keys = ("settings", "tank", "rigid_boxes", "breakables", "metal_sheets", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
             "mesh_colliders", "snaps", "attachments", "joints", "gas_domains", "gas_sources")  # fmt: skip
     return {k: d.get(k) for k in keys}
 
@@ -1580,6 +1591,10 @@ def _check_materials(obj) -> None:
         from ..cloth.hardware import check
 
         check(obj)
+    elif isinstance(obj, MetalSheet):
+        from ..solvers.metal_shell import check_sheet
+
+        check_sheet(obj)
     elif isinstance(obj, MeshCollider):
         from ..solvers.cloth_zozo import body_frames
 
