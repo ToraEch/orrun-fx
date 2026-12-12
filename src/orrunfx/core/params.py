@@ -93,6 +93,10 @@ def spec(kind: str, param: str) -> ParamSpec | None:
 
 
 def validate(kind: str, param: str, value) -> None:
+    """Check one parameter value. Unknown params pass (callers hand over whole objects);
+    an unknown kind is a bug in the caller, so it fails loudly instead of checking nothing."""
+    if kind not in SPECS:
+        raise KeyError(f"no parameter specs for {kind!r}")
     s = spec(kind, param)
     if s is not None:
         s.check(param, value)
