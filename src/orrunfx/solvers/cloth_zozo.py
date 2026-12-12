@@ -644,6 +644,14 @@ class ZozoClothSolver:
         body reaches. Cloth then lands 5 mm lower than the feet, which reads as the floor's own surface.
         """
         low = [float(fr[:, :, 2].min()) for t, fr, _, _ in self.bodies.values() if len(t) > 1]
+        # keyframed boxes too: debris that lands and slides on the ground (a rigid sim baked into keys)
+        for box in getattr(self, "colliders", {}).values():
+            if len(box.keys) < 2:
+                continue
+            corners = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]) * box.half_extents
+            for t in self._key_times(box):
+                m = self._pose_matrix(box, float(t))
+                low.append(float((corners @ m[:3, :3].T + m[:3, 3])[:, 2].min()))
         return max(0.0, z_floor - (min(low) - 0.005)) if low else 0.0
 
     def _add_statics(self, zs) -> None:

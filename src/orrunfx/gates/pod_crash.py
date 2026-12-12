@@ -401,9 +401,18 @@ def run_pilot(shot: Shot, a: dict, workdir: Path, device: str | None = None, log
     worst_stretch: dict[str, float] = {}
     worst_pin = 0.0
     t0 = time.time()
+    last_ok = None
     try:
         for f in range(n):
-            sim.step(1)
+            try:
+                sim.step(1)
+            except RuntimeError as e:
+                # say where it stopped and what the cloth was nearest to, then let the error go on
+                if last_ok is not None:
+                    _diagnose(a, tl, hold, last_ok, f, log)
+                raise RuntimeError(f"pass 2 stopped at {(f + 1) / FPS:.2f} s ({(f + 1) / FPS - hold - tl.shot0:+.2f} s from "
+                                   f"the shot's start): {str(e)[:300]}") from e  # fmt: skip
+            last_ok = {nm: cloth.positions(nm).copy() for nm in names}
             if sim.unstable_solvers():
                 raise RuntimeError(f"pass 2 went unstable at {(f + 1) / FPS:.2f} s")
             k = f + 1
@@ -423,6 +432,27 @@ def run_pilot(shot: Shot, a: dict, workdir: Path, device: str | None = None, log
     kinds = {nm: cloth.objects[nm]["kind"] for nm in names}
     data = {"seam_at_shot": seam_at_shot or {}, "stretch": worst_stretch, "pin": worst_pin}
     return scene, tl, hold, summary, frames, tri, kinds, data
+
+
+def _diagnose(a: dict, tl: Timeline, hold: float, last: dict, frame: int, log) -> None:
+    t = frame / FPS - hold  # pass-2 time of the last good frame, after the hold
+    log(f"  pass 2 last good frame {frame} (set-up time {t:.3f} s, shot starts at {tl.shot0:.3f} s)")
+    if t >= tl.shot0:
+        f = min(int(round((t - tl.shot0) * FPS_A)), len(a["q"]) - 1)
+        poses = a["q"][f]
+    else:
+        poses = None
+    for nm, x in last.items():
+        line = f"    {nm}: z {x[:, 2].min():.3f}..{x[:, 2].max():.3f}"
+        if poses is not None:
+            near = []
+            for i, pn in enumerate(a["names"]):
+                lp = np.abs(_local(x, poses[i])) - a["half"][i]
+                d = float(np.linalg.norm(np.maximum(lp, 0.0), axis=1).min())
+                if d < 0.01:
+                    near.append(f"{pn} {d * 1000:.1f} mm")
+            line += "; near " + (", ".join(near) or "nothing")
+        log(line)
 
 
 def _inside_box(x: np.ndarray, q, half, margin: float) -> int:

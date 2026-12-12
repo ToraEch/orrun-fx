@@ -62,6 +62,8 @@ def noise_material(name: str, c1, c2, rough: float, scale: float, bump: float, m
     bsdf = nt.nodes["Principled BSDF"]
     tex = nt.nodes.new("ShaderNodeTexNoise")
     tex.inputs["Scale"].default_value = scale
+    coord = nt.nodes.new("ShaderNodeTexCoord")  # object space: the pattern keeps its size in metres
+    nt.links.new(coord.outputs["Object"], tex.inputs["Vector"])
     tex.inputs["Detail"].default_value = 12.0
     ramp = nt.nodes.new("ShaderNodeValToRGB")
     ramp.color_ramp.elements[0].color = (*c1, 1)
@@ -78,7 +80,7 @@ def noise_material(name: str, c1, c2, rough: float, scale: float, bump: float, m
 
 def materials() -> dict:
     m = {
-        "ground": noise_material("Ground", (0.16, 0.09, 0.06), (0.36, 0.24, 0.16), 0.9, 1.8, 0.6),
+        "ground": noise_material("Ground", (0.05, 0.035, 0.03), (0.30, 0.17, 0.10), 0.92, 1.2, 0.8),
         "rock": noise_material("Rock", (0.10, 0.09, 0.09), (0.30, 0.27, 0.25), 0.8, 4.0, 1.0),
         "hull": noise_material("Hull", (0.55, 0.57, 0.60), (0.75, 0.76, 0.78), 0.32, 30.0, 0.05, metallic=1.0),
         "bed": principled("Bed", **{"Base Color": (0.08, 0.09, 0.10, 1), "Metallic": 1.0, "Roughness": 0.45}),
@@ -189,7 +191,7 @@ def world_and_sun() -> None:
             if hasattr(sky, attr):
                 setattr(sky, attr, v)
         nt.links.new(sky.outputs["Color"], bg.inputs["Color"])
-        bg.inputs["Strength"].default_value = 0.35
+        bg.inputs["Strength"].default_value = 0.12
     except RuntimeError:
         bg.inputs["Color"].default_value = (0.55, 0.42, 0.35, 1)
     sun = bpy.data.lights.new("Sun", "SUN")
@@ -211,7 +213,7 @@ def world_and_sun() -> None:
 
 def camera(res: tuple[int, int]):
     cam = bpy.data.cameras.new("Camera")
-    cam.lens = 32.0
+    cam.lens = 28.0
     cam.dof.use_dof = True
     cam.dof.aperture_fstop = 5.6
     ob = bpy.data.objects.new("Camera", cam)
@@ -225,9 +227,9 @@ def camera(res: tuple[int, int]):
 def place_camera(ob, k: int, n: int, focus: Vector) -> None:
     s = k / max(1, n - 1)
     s = s * s * (3 - 2 * s)
-    start, end = Vector((-0.5, -6.8, 1.3)), Vector((1.6, -5.6, 1.05))
+    start, end = Vector((-0.5, -6.8, 1.4)), Vector((1.8, -6.2, 1.15))
     ob.location = start.lerp(end, s)
-    target = Vector((1.6, 0.0, 0.7)).lerp(Vector((3.6, 0.2, 0.35)), s)
+    target = Vector((1.8, 0.0, 0.7)).lerp(Vector((4.4, 0.2, 0.4)), s)
     ob.rotation_mode = "QUATERNION"
     ob.rotation_quaternion = (target - ob.location).to_track_quat("-Z", "Y")
     ob.data.dof.focus_distance = (focus - ob.location).length
@@ -335,6 +337,7 @@ def main(argv: list[str] | None = None) -> int:
     scn.cycles.samples = a.samples
     scn.cycles.use_denoising = True
     scn.view_settings.view_transform = "AgX" if "AgX" in [v.identifier for v in type(scn.view_settings).bl_rna.properties["view_transform"].enum_items] else "Filmic"
+    scn.view_settings.exposure = -0.6
     scn.view_settings.look = "AgX - Medium High Contrast" if scn.view_settings.view_transform == "AgX" else "None"
     w, h = (int(v) for v in a.res.split("x"))
     mats = materials()
