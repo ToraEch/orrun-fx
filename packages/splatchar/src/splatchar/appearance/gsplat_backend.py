@@ -138,6 +138,17 @@ def render_gsplat(cam, sv, colors, background=(0.0, 0.0, 0.0), device="cuda"):
 
 
 # ---------------------------------------------------------------- fit
+def _frames_about(n: np.ndarray) -> np.ndarray:
+    """(N, 3, 3) orthonormal frames with z = n (columns t, b, n); z itself gives the identity."""
+    n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
+    # tangent: x projected off n (x is never parallel to a shading normal near z)
+    ref = np.where(np.abs(n[:, :1]) < 0.9, np.array([[1.0, 0, 0]]), np.array([[0, 1.0, 0]]))
+    t = ref - (ref * n).sum(1, keepdims=True) * n
+    t /= np.linalg.norm(t, axis=1, keepdims=True)
+    b = np.cross(n, t)
+    return np.stack([t, b, n], -1)
+
+
 def fit_appearance_gsplat(
     rest_points: np.ndarray,
     s: SplatSet,
@@ -174,8 +185,11 @@ def fit_appearance_gsplat(
     a_p = logit(s.albedo).requires_grad_()
     r_p = logit(np.full(N, 0.45) if s.roughness is None else s.roughness).requires_grad_()
     s_p = logit(np.full(N, 0.5) if s.specular is None else s.specular).requires_grad_()
-    nl0 = np.tile([0.0, 0.0, 1.0], (N, 1)) if s.normal is None else np.asarray(s.normal)
-    tilt_p = torch.tensor(nl0[:, :2] / np.maximum(nl0[:, 2:3], 1e-3), **f32).requires_grad_()
+    # the tilt is fitted around each splat's base shading normal (the geometry detail kept at
+    # binding, or z), so a small tilt cap limits what the captures add, not the geometry
+    base = np.tile([0.0, 0.0, 1.0], (N, 1)) if s.normal is None else np.asarray(s.normal, np.float64)
+    base_frames = torch.tensor(_frames_about(base), **f32)
+    tilt_p = torch.zeros(N, 2, **f32).requires_grad_()
     params = [a_p, r_p, s_p, tilt_p] if fit_material else [a_p, tilt_p]
     # lighting
     unknown = [i for i, c in enumerate(captures) if c.lighting is None]
@@ -233,7 +247,7 @@ def fit_appearance_gsplat(
         rough = torch.sigmoid(r_p)
         spec = torch.sigmoid(s_p)
         tilt = max_tan * torch.tanh(tilt_p / max_tan)
-        n_local = torch.cat([tilt, torch.ones(N, 1, **f32)], 1)
+        n_local = torch.einsum("nij,nj->ni", base_frames, torch.cat([tilt, torch.ones(N, 1, **f32)], 1))
         n = torch.einsum("nij,nj->ni", v["frames"], n_local)
         center = torch.tensor(v["cam"].center, **f32)
         vd = center - v["means"]
@@ -271,8 +285,8 @@ def fit_appearance_gsplat(
         if log_every and step % log_every == 0:
             log.append({"step": step, "loss": float(loss.detach()), "seconds": round(time.time() - t0, 1)})
     with torch.no_grad():
-        tilt = (max_tan * torch.tanh(tilt_p / max_tan)).cpu().numpy()
-        nl = np.c_[tilt, np.ones(N)]
+        tilt = max_tan * torch.tanh(tilt_p / max_tan)
+        nl = torch.einsum("nij,nj->ni", base_frames, torch.cat([tilt, torch.ones(N, 1, **f32)], 1)).cpu().numpy()
         nl /= np.linalg.norm(nl, axis=1, keepdims=True)
         out = dataclasses.replace(s)
         out.albedo = torch.sigmoid(a_p).cpu().numpy().astype(np.float64)

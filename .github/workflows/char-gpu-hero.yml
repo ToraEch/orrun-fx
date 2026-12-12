@@ -24,7 +24,7 @@ on:
         default: "600000"
       minutes:
         description: Hard pod deadline in minutes
-        default: "75"
+        default: "100"
 
 permissions:
   contents: read
@@ -74,7 +74,7 @@ jobs:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           TIER: ${{ inputs.tier || 'light' }}
-          MINUTES: ${{ inputs.minutes || '75' }}
+          MINUTES: ${{ inputs.minutes || '100' }}
           PYTHONPATH: src
         run: |
           resp=$(curl -sS -w '\n%{http_code}' -X POST \
@@ -104,7 +104,7 @@ jobs:
     needs: start
     if: needs.start.outputs.target == 'cloud'
     runs-on: [self-hosted, "runpod-${{ github.run_id }}-${{ github.run_attempt }}"]  # this run's own pod only
-    timeout-minutes: 65
+    timeout-minutes: 95
     permissions:
       contents: write  # commits the renders to the PR branch
     defaults:
@@ -143,11 +143,15 @@ jobs:
             libxext6 libx11-6 libgl1 libegl1 libglu1-mesa >/dev/null 2>&1 || echo "::warning::apt could not install bpy's X11/GL libs"
           # (bpy 5.3 wheels are Python 3.13 only; uv fetches that Python if the pod has another)
           if "$VPY" -m pip install -q uv && "$VPY" -m uv venv -q /tmp/bpyenv --python 3.13 \
-             && "$VPY" -m uv pip install -q --python /tmp/bpyenv/bin/python "bpy==5.3.1" numpy; then
+             && "$VPY" -m uv pip install -q --python /tmp/bpyenv/bin/python "bpy==5.3.1" numpy OpenEXR; then
             echo "CYCLES_PY=/tmp/bpyenv/bin/python" >> "$GITHUB_ENV"
           else
             echo "::warning::bpy did not install: no Cycles reference this run"
           fi
+      - name: Close-up skin test (S1 gate, fixed colour, before / after / polygon / Cycles)
+        run: |
+          set -o pipefail
+          "$VPY" scripts/skin_closeup.py --out closeup-out --device cuda:0 --splats "${{ inputs.splats || '600000' }}" | tee closeup-summary.json
       - name: Hero test
         run: |
           set -o pipefail
@@ -172,6 +176,10 @@ jobs:
               keep = {k: e[k] for k in ("shot", "film_render_ms", "film_shadow_maps_ms", "legacy_render_ms", "see_through", "metrics", "cycles") if k in e}
               print("::notice::" + json.dumps(keep, default=str)[:1800])
           print(f"::notice::gpu after {r.get('gpu_after')}")
+          c = pathlib.Path("closeup-out/report.json")
+          if c.exists():
+              cr = json.loads(c.read_text())
+              print("::notice::closeup verdict: " + json.dumps(cr.get("verdict"), default=str)[:3000])
           PY
       - name: Commit renders to the PR branch
         if: always() && github.event_name == 'pull_request'
@@ -187,10 +195,17 @@ jobs:
               Image.open(p).convert("RGB").save(dst / (p.stem + ".jpg"), quality=88)
           if (src / "report.json").exists():
               shutil.copy(src / "report.json", dst / "report.json")
+          src, dst = pathlib.Path("closeup-out"), pathlib.Path("../../docs/characters/images/closeup")
+          if src.exists():
+              dst.mkdir(parents=True, exist_ok=True)
+              for p in src.glob("*.png"):
+                  Image.open(p).convert("RGB").save(dst / (p.stem + ".jpg"), quality=90)
+              if (src / "report.json").exists():
+                  shutil.copy(src / "report.json", dst / "report.json")
           PY
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add ../../docs/characters/images/hero
+          git add ../../docs/characters/images/hero ../../docs/characters/images/closeup
           git commit -m "Hero test renders and report (gpu-hero run ${{ github.run_id }})" || exit 0
           git push origin "HEAD:$HEAD_REF"
       - if: always()
@@ -200,6 +215,7 @@ jobs:
           path: |
             packages/splatchar/hero-out/
             packages/splatchar/hero-summary.json
+            packages/splatchar/closeup-out/
           if-no-files-found: warn
 
   cleanup:

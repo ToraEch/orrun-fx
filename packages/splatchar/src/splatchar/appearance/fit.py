@@ -323,15 +323,20 @@ def _fit_normals(views, s, albedo, rough, spec, max_tilt_deg):
     b = np.linalg.solve(AtA, Atb[..., None])[..., 0]
     nb = np.linalg.norm(b, axis=1)
     usable &= nb > 1e-6
-    n = np.where(usable[:, None], b / np.maximum(nb, 1e-12)[:, None], np.array([0.0, 0, 1]))
-    # limit the tilt from the skin normal (detail, not geometry)
+    # the base is the splat's shading normal before fitting (geometry detail kept at binding, or z)
+    base = np.tile([0.0, 0, 1], (N, 1)) if s.normal is None else np.asarray(s.normal, np.float64)
+    base = base / np.linalg.norm(base, axis=1, keepdims=True)
+    n = np.where(usable[:, None], b / np.maximum(nb, 1e-12)[:, None], base)
+    # limit the tilt from the base normal (detail, not geometry)
     cosmax = np.cos(np.radians(max_tilt_deg))
-    tilt_ok = n[:, 2] >= cosmax
-    xy = n[:, :2]
-    k = np.sqrt((1 - cosmax**2) / np.maximum((xy**2).sum(1), 1e-12))
-    n = np.where(tilt_ok[:, None], n, np.c_[xy * k[:, None], np.full(N, cosmax)])
+    c = np.einsum("ni,ni->n", n, base)
+    tilt_ok = c >= cosmax
+    side = n - c[:, None] * base
+    side /= np.maximum(np.linalg.norm(side, axis=1, keepdims=True), 1e-12)
+    capped = cosmax * base + np.sqrt(1 - cosmax**2) * side
+    n = np.where(tilt_ok[:, None], n, capped)
     n /= np.linalg.norm(n, axis=1, keepdims=True)
-    return np.where(usable[:, None], n, np.array([0.0, 0, 1])), int(usable.sum())
+    return np.where(usable[:, None], n, base), int(usable.sum())
 
 
 # ---------------------------------------------------------------- main entry

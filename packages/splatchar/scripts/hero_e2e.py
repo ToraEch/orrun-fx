@@ -157,7 +157,7 @@ def build(splats: int, spacing: float, assets: str | None):
     from splatchar.appearance.raster import triangulate, vertex_normals
     from splatchar.full_body import zanatomy_body
     from splatchar.sheet import bind_to_sheet, seed_sheet
-    from splatchar.surfels import sample_surface
+    from splatchar.surfels import detail_density, sample_surface
 
     ch = zanatomy_body("HeroSplat")
     lod1 = mhr_lod1_body(assets)
@@ -169,15 +169,16 @@ def build(splats: int, spacing: float, assets: str | None):
     add_implant(ch, imp)
     ch.sheet = seed_sheet(b.points, tris, spacing, b.joint_indices, b.joint_weights)
     rng = np.random.default_rng(1)
-    ti, bary = sample_surface(b.points, tris, splats, rng)
+    # more, smaller surfels where the skin curves tightly (eyelids, lips, nostrils, ears): S1
+    tri_area = 0.5 * np.linalg.norm(np.cross(*(b.points[tris[:, k]] - b.points[tris[:, 0]] for k in (1, 2))), axis=1)
+    sigma0 = 0.75 * np.sqrt(tri_area.sum() / splats)
+    dens = detail_density(b.points, tris, vn, sigma0)
+    ti, bary = sample_surface(b.points, tris, splats, rng, density=dens)
     pos = np.einsum("nk,nki->ni", bary, b.points[tris[ti]])
     nrm = np.einsum("nk,nki->ni", bary, vn[tris[ti]])
     nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
-    area = float(
-        np.linalg.norm(np.cross(*(b.points[tris[:, k]] - b.points[tris[:, 0]] for k in (1, 2))), axis=1).sum() / 2
-    )
-    sigma = 0.75 * np.sqrt(area / splats)
-    scale = np.tile([sigma, sigma, 0.0], (splats, 1))
+    sigma = 0.75 * np.sqrt((tri_area * dens).sum() / splats / dens[ti])
+    scale = np.c_[sigma, sigma, np.zeros(splats)]
     alb = np.tile([0.42, 0.30, 0.24], (splats, 1))
     ch.splats = bind_to_sheet(
         ch.sheet,
@@ -390,7 +391,7 @@ def implant_mesh(imp: dict, T: np.ndarray, segs: int = 32, rings: int = 8):
 
 # ---------------------------------------------------------------- film look (deferred, shadows, SSS)
 METAL_ALBEDO, METAL_ROUGH, METAL_F0 = (0.0, 0.0, 0.0), 0.22, 0.56  # polished steel: no diffuse, F0 56 %
-SKIN_ROUGH = 0.5
+SKIN_ROUGH = 0.6  # perceptual; measured skin is broad (Weyrich et al. 2006), 0.5 read as wet
 
 
 def erode_masks(kit: Path, px: int) -> int:

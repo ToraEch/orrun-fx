@@ -162,13 +162,55 @@ The 4090 was not shared (one process, ours). nvidia-smi was recorded before and 
 
 Neck back after the head tilt: back-of-body leak went from 9.9% to 0.6%, and background showing through from 9.1% to 3.9%. Film render time per 1080p frame (2x2 supersampled, 600k surfels plus the implant) is 1.0 to 1.2 s, almost all of it torch shading and SSS. The 35 shadow and visibility maps per light setup take 3.0 s. Neither is optimised. The legacy path took 2.8 s, mostly host-side preparation. A Cycles frame at 256 spp with OptiX took 6 to 9 s.
 
-### What is still short of film
+### What PR 33 left short of film
 
 - **Geometry, not shading, now limits the splats up close.** The skin sheet (52k particles, 6 mm spacing) is smoother than the MHR mesh: eyelids, lip lines and nostrils blur. That is why the polygon twin beats the splats against Cycles (26.7 vs 24.4 dB). The reference itself is the polygon mesh, so this comparison favours polygons. Next: finer sheet spacing on the face, or seeding the sheet from the mesh's detail.
 - **The colour source.** SD 1.5 views disagree, which gives a black blob for a moustache and no eyes. Both renderers inherit it. A multi-view-consistent generator, or one image projected and inpainted, is the fix.
 - **Pores read as wet wrinkles in hard light.** The wrinkle term is too strong in grazing specular (sunset close-up). It needs tuning against a real close-up and a lower wrinkle amplitude.
 - **Missing pieces**: SSS transmission through ears and thin parts, eyes (cornea, wet line), hair and peach fuzz (3DGS strands), ray-traced or contact shadows finer than about 1 mm, and temporal stability in motion (untested).
 - **Body-distance shots** still show splat-scale colour noise (speckle 0.035 vs Cycles 0.016), because the reference's per-vertex colour is blurrier than the per-splat fit. That is partly the reference's own limit.
+
+## S1: film-look skin up close (orrun-fx, 12 December 2026)
+
+The go/no-go said NOT YET for splats as the hero look up close: speckle, glassy skin, wet highlights. S1 found three causes beyond PR 33's, fixed them, and added a test that can tell.
+
+**A test that judges the renderer, not the colour.** `scripts/skin_closeup.py` holds the colour fixed: one procedural skin albedo (tone, mottling, redder cheeks and lips) evaluated at rest positions and shared exactly by every renderer, so the SD 1.5 colour problems (a painter matter, handled in its own thread) cannot hide or cause anything. It renders a face shot and a beauty close-up under studio light and a low sunset sun four ways: `before` (the go/no-go settings), `after` (S1), the polygon twin with the same shading, and Cycles. The Cycles reference now has the same skin: the film renderer's dual-lobe specular (two mixed Principled BSDFs) and its pore and wrinkle bump built from shader nodes on the rest positions (Voronoi F1 as `cellular_f1`; Perlin noise scaled to `value_noise`'s standard deviation). Cycles also writes its glossy and diffuse passes, so `image_metrics.light_metrics` can put numbers on the three complaints: `wet` (fine-scale highlight energy over brightness), `spec_share` (glassy: how much of the skin's light is sheen) and `highlight_peak` (hot spots). It runs in `char-gpu-hero` before the hero test, and on the CPU at low resolution (`--renderer numpy`).
+
+**Causes and fixes**
+
+1. **Blurred eyelids, lips and nostrils.** `bind_to_sheet` replaced each surfel's normal with the 6 mm sheet's averaged normal and laid every disc in the sheet's plane, so the face's creases were lost however many surfels there were. Now each disc faces the normal of the surface it was sampled on (`detail_normals`, the default), and posing carries that tilt through F^-T instead of flattening it back onto the sheet (numpy and the Warp kernel both). The appearance fits tilt the shading normal around that base normal, so the hero's 5-degree cap limits what the AI views add, not the geometry.
+2. **Wet highlights.** The dual lobe put 85% of the specular energy at GGX alpha 0.14 (roughness 0.5 x 0.75). Measured faces are broader (Weyrich et al. 2006: Torrance-Sparrow m of about 0.3 to 0.45). Skin roughness is now 0.6 with lobes at 0.85x and 1.25x (70/30), and the skin clamp is 0.5 to 0.8.
+3. **Speckle and glints.** Detail finer than a pixel sparkled or vanished. Specular anti-aliasing now widens the lobe by the normal spread inside a pixel (the composited normal's shortfall from unit length: Toksvig), by how fast the normal turns between pixels (Kaplanyan and Tokuyoshi), and by the pore and wrinkle slope that the footprint fade removes. Wrinkles are 20 um deep instead of 30.
+4. **Denser surfels where the skin curves.** `surfels.detail_density` gives triangles whose radius of curvature is under four surfel widths up to 16 times the surfels (a quarter of the size); the total stays the same.
+5. **Shadow specks on the CPU path.** The numpy G-buffer now drops splats behind the first surface like the gsplat one, which removed self-shadowing specks beside the nose.
+
+**Results on an RTX 4090 (gpu-hero run 48949068818, 1080p, 2x2 supersampled, 600k surfels, Cycles 256 spp OptiX).** Images: `images/closeup/compare_*.jpg` (before, after, polygon twin, Cycles); the CPU run at 480 x 270 is in `images/closeup/cpu/` and agrees.
+
+| Shot | Row | Before | After | Polygon twin | Cycles |
+| --- | --- | --- | --- | --- | --- |
+| Close-up, studio | PSNR / SSIM vs Cycles | 27.3 dB / 0.937 | 30.5 dB / 0.967 | 30.1 dB / 0.969 | ref |
+| | wet | 0.0126 | 0.0028 | | 0.0034 |
+| | glassy (spec share) | 0.073 | 0.056 | | 0.063 |
+| | highlight peak | 0.94 | 0.29 | | 0.29 |
+| | speckle | 0.0052 | 0.0028 | | 0.0037 |
+| Close-up, sunset | PSNR / SSIM vs Cycles | 24.8 dB / 0.935 | 24.7 dB / 0.955 | 24.6 dB / 0.955 | ref |
+| | wet | 0.032 | 0.0068 | | 0.0084 |
+| | glassy (spec share) | 0.147 | 0.106 | | 0.128 |
+| | highlight peak | 2.86 | 0.99 | | 1.12 |
+| Face, studio | PSNR / SSIM vs Cycles | 27.5 dB / 0.932 | 29.1 dB / 0.960 | 28.8 dB / 0.966 | ref |
+| | wet | 0.030 | 0.0063 | | 0.0056 |
+
+Film render of a 1080p close-up: 1.9 to 2.4 s with shadow maps (Cycles: 7 to 10 s at 256 spp on the same 4090).
+
+What it shows: wet and glassy are gone. Highlights went from 3 to 4 times Cycles' to within about 20% of it (a little softer), speckle is now at or under the reference, and with the creases back the splats match the polygon twin against Cycles (PSNR equal or better, SSIM within 0.006), where the go/no-go had them 2.3 dB behind.
+
+**Bounce light.** The remaining gap was light level: under sky light the film renderer was 16% darker than Cycles in diffuse (studio 3%, sunset 20%), because ambient occlusion removed the light that bounces between nearby skin. Multi-bounce occlusion (Jimenez et al. 2016) puts it back: on the CPU close-ups, overcast went from 0.84 to 0.90 of Cycles' diffuse and the sunset close-up from 24.5 to 26.0 dB (polygon twin 26.3).
+
+**Still short of film, honestly:**
+
+- Under the low sun both our renderers are still darker than Cycles (diffuse 0.83 of it after multi-bounce occlusion), and environment reflections are 0.64 to 0.71 of Cycles': Cycles carries light across the shadow edge and through thin parts (nose, ears) with random-walk SSS, and its environment specular is exact where ours is a split-sum on spherical harmonics. That is the film shader, not splats (the polygon twin shares it).
+- Speckle is a little under Cycles: the Cycles reference's per-vertex colour and Perlin wrinkles are not pixel-identical to ours, so the speckle row is a sanity check, not a target.
+- Eyes, hair, peach fuzz, thin-part transmission (ears) and motion stability are untested, as before. The AI colour source is the painter thread's.
 
 ## Limits and next steps
 

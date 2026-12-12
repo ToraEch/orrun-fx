@@ -176,7 +176,7 @@ A splat prim says how it is bound with `splatchar:bind:mode`: `triangle` (the v0
 | `splatchar:bind:particles` | int[], elementSize K | Sheet particle ids (K = 8) |
 | `splatchar:bind:weights` | float[], elementSize K | Gaussian weights of those particles, >= 0, sum 1 |
 | `splatchar:bind:restDelta` | float3 | Rest position minus the weighted rest centroid of the particles |
-| `splatchar:bind:restOrientation` | quatf | Rest orientation in world space; its z axis is the weighted rest normal |
+| `splatchar:bind:restOrientation` | quatf | Rest orientation in world space; its z axis is the surfel's rest normal: the normal of the surface it was sampled on (the sheet's weighted normal for packages bound before S1); posing carries its tilt from the sheet |
 | `splatchar:bind:localScale` | float3 | As for triangle binding; z is 0 for surfels |
 
 and a relationship `splatchar:bind:sheet` to `Geo/SkinSheet`. Material primvars are the same in both modes.

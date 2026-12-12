@@ -11,6 +11,20 @@ viewer judges) and a boolean mask of the skin region to score.
 - ``clipped``: fraction of pixels with a channel at or above 0.98: blown-out, wet highlights.
 - ``psnr`` and ``ssim`` against a reference image (SSIM on luminance, 1.5-pixel Gaussian
   window, Wang et al. 2004).
+
+``light_metrics`` reads the light split instead (linear specular and diffuse radiance, from
+the film renderer's buffers or Cycles' glossy and diffuse passes), to name the go/no-go's
+"wet" and "glassy" with numbers:
+
+- ``wet``: fine-scale (2-pixel high-pass) standard deviation of the specular luminance over
+  the mean total luminance: glints and streaky highlights that read as a wet film;
+- ``spec_share``: specular over total light on the skin: glassy skin is mostly sheen;
+- ``highlight_peak``: 99.5th percentile of specular over mean diffuse: hot spots.
+
+Path-traced passes are not denoised, so both buffers get a 1-pixel blur first; Cycles noise
+still adds a little to its ``wet`` at low sample counts.
+
+All are compared with the reference, not with zero: real skin has some of each.
 """
 
 from __future__ import annotations
@@ -79,6 +93,40 @@ def ssim(img: np.ndarray, ref: np.ndarray, mask: np.ndarray, sigma: float = 1.5)
     c1, c2 = 0.01**2, 0.03**2
     s = ((2 * mx * my + c1) * (2 * cxy + c2)) / ((mx * mx + my * my + c1) * (vx + vy + c2))
     return float(s[mask].mean())
+
+
+def light_metrics(specular: np.ndarray, diffuse: np.ndarray, mask: np.ndarray, prefilter: float = 1.0) -> dict:
+    """Light-split metrics. ``prefilter`` (pixels) blurs both buffers first, because a path
+    tracer's passes are not denoised: it treats every renderer alike."""
+    sp, df = luma(specular), luma(diffuse)
+    if prefilter:
+        sp, df = _blur(sp, prefilter), _blur(df, prefilter)
+    if mask.sum() < 10:
+        return {}
+    tot = float((sp + df)[mask].mean())
+    return {
+        "wet": round(_masked_hp_std(sp, mask) / max(tot, 1e-9), 4),
+        "spec_share": round(float(sp[mask].mean()) / max(tot, 1e-9), 4),
+        "highlight_peak": round(float(np.percentile(sp[mask], 99.5)) / max(float(df[mask].mean()), 1e-9), 3),
+    }
+
+
+def side_by_side(path, panels: list[tuple[str, np.ndarray]], crop=None) -> None:
+    """One image of labelled display-space panels (H, W, 3 in 0..1)."""
+    from PIL import Image, ImageDraw
+
+    ims = []
+    for label, img in panels:
+        im = Image.fromarray((np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8))
+        if crop is not None:
+            im = im.crop(crop)
+        ImageDraw.Draw(im).text((12, 10), label, fill=(235, 235, 235))
+        ims.append(im)
+    w, h = ims[0].size
+    out = Image.new("RGB", (w * len(ims), h))
+    for i, im in enumerate(ims):
+        out.paste(im, (i * w, 0))
+    out.save(path)
 
 
 def compare(img: np.ndarray, mask: np.ndarray, ref: np.ndarray | None = None) -> dict:
