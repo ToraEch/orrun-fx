@@ -70,7 +70,7 @@ KINDS = {
     "character": Character,
 }
 # kinds whose parameters hold nested objects (panels, seams, keyframes)
-SCENE_SOLVERS = ("cloth", "anim")  # solvers whose coupling rules live in the scene, not the graph
+SCENE_SOLVERS = ("cloth", "anim", "character")  # solvers whose coupling rules live in the scene, not the graph
 CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider", "snap", "character")  # scene objects outside the node graph (for now)
 _BUILDERS = {
     "garment": garment_from_dict, "animated_box": animated_box_from_dict, "hardware": hardware_from_dict,
@@ -759,7 +759,9 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
 
     @_guarded(mutates=True)
     def set_coupling(self, source: str, target: str, mode: str = "lagged") -> list[dict]:
-        """Couple two solvers. mode: one_way, lagged (two-way, one step late) or strong (not yet)."""
+        """Couple two solvers. mode: one_way, lagged (two-way, one step late) or strong (not yet).
+        Characters: character -> fluid and character -> cloth (one_way) keep water and clothes outside the
+        skin; rigid -> character (lagged) lets boxes land and rest on it."""
         _check(V.check_choice, mode, V.COUPLING_MODES, "coupling mode")
         known = (*G.SOLVER_KINDS, *SCENE_SOLVERS)
         for k in (source, target):
@@ -767,6 +769,11 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
                 raise CommandError(f"unknown solver {k!r}; choose from {list(known)}")
         if source == target:
             raise CommandError("a solver cannot be coupled to itself")
+        if source == "character" and mode != "one_way":
+            raise CommandError("characters are not pushed back yet: couple character -> fluid or cloth with mode one_way")
+        if target == "character" and (source != "rigid" or mode != "lagged"):
+            raise CommandError("only rigid bodies land on characters: couple rigid -> character with mode lagged "
+                               "(the skin pushes the boxes; for fluid or cloth use character -> fluid / cloth)")
         if source in SCENE_SOLVERS or target in SCENE_SOLVERS:
             # cloth and animated colliders are not graph nodes yet: their rules live in the scene
             self._checkpoint(f"couple {source} → {target}")
