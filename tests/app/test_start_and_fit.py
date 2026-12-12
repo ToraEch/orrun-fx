@@ -171,7 +171,7 @@ def test_top_bar_never_overlaps_or_elides(app, width):
         tabs_shown = all(b.isVisible() for b in w.workspace_buttons.values())
         if not tabs_shown:  # tabs fold last: the search text and the scene name went first
             assert w.palette_button.text() == w.TOPBAR_SEARCH[2] and not w.scene_label.isVisible()
-        if width >= 1600:  # wide enough on any platform font
+        if width >= 1920:  # wide enough with any platform font (Windows CI's is wider)
             assert tabs_shown
     finally:
         w.close()
@@ -184,7 +184,7 @@ def test_narrow_window_folds_workspace_tabs_into_one_button(app):
         assert w.ws_menu_btn.isVisible() and not w.workspace_buttons["Layout"].isVisible()
         w.set_workspace("FX")
         assert w.ws_menu_btn.text() == "FX"
-        need_width(app, w, 1600, 900)
+        need_width(app, w, 1920, 900)
         assert not w.ws_menu_btn.isVisible() and w.workspace_buttons["FX"].isVisible()
     finally:
         w.close()
@@ -194,8 +194,9 @@ def test_headers_fold_into_a_more_menu_instead_of_forcing_width(app):
     w = make(app, width=1000, height=700)
     try:
         assert w.centralWidget().minimumSizeHint().width() < 500  # the Cloth pattern column can have room
-        w.resize(400, 700)  # as narrow as the window goes
+        w.viewport_area.setMaximumWidth(420)  # a narrow centre whatever the platform font
         app.processEvents()
+        w._fit_headers()
         assert w.view_more.isVisible() and w.display_row.isHidden()
         m = w.view_more.menu()
         m.aboutToShow.emit()
@@ -203,7 +204,9 @@ def test_headers_fold_into_a_more_menu_instead_of_forcing_width(app):
         assert "Show grid" in texts
         hd = w.viewport_area.header
         assert hd.lay.minimumSize().width() <= hd.width()
-        need_width(app, w, 1800, 1000)
+        w.viewport_area.setMaximumWidth(16777215)
+        need_width(app, w, 1920, 1000)
+        w._fit_headers()
         assert not w.view_more.isVisible() and w.display_row.isVisible()
     finally:
         w.close()
