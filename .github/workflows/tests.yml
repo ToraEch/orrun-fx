@@ -123,6 +123,8 @@ jobs:
     # Same check names as before ("windows-latest / Python 3.x"): main's branch protection requires them.
     name: windows-latest / Python ${{ matrix.python }}
     needs: where
+    # a full Windows run takes about 25 minutes; a hung test must not hold the PC's runner for GitHub's 6 hours
+    timeout-minutes: 60
     # Docs-only PRs: the steps are skipped, so a cheap Linux runner reports the required check names.
     runs-on: ${{ needs.where.outputs.code == 'true' && fromJSON(needs.where.outputs.windows) || 'ubuntu-latest' }}
     strategy:

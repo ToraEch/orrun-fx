@@ -98,3 +98,8 @@ def test_guard_refuses_a_missing_event_file(tmp_path):
                         "-EventName", "pull_request", "-EventPath", str(tmp_path / "none.json"),
                         "-Repository", "ToraEch/orrun-fx"], capture_output=True, text=True, timeout=60)
     assert r.returncode == 1
+
+
+def test_windows_tests_cannot_hold_the_pc_runner_for_hours():
+    data = yaml.safe_load((ROOT / ".github/workflows/tests.yml").read_text(encoding="utf-8"))
+    assert data["jobs"]["test-windows"]["timeout-minutes"] <= 60
