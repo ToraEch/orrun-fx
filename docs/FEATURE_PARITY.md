@@ -2,7 +2,7 @@
 
 This maps what the reference tools do to the Orrun FX roadmap, so nothing important is missed. It is built from the tools' **public documentation and release notes only** (links at the end). No binaries were inspected.
 
-Garment features (Marvelous Designer) have their own checklist, [GARMENT_PARITY.md](GARMENT_PARITY.md), kept by the cloth work, and are not repeated here.
+Garment features (Marvelous Designer) have their own checklist, [GARMENT_PARITY.md](GARMENT_PARITY.md), kept by the cloth work, and are not repeated here. Texture painting (Substance 3D Painter, for meshes and splats) has its own checklist too, [PAINTER_PARITY.md](PAINTER_PARITY.md).
 
 ## How to read it
 

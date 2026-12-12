@@ -15,9 +15,14 @@ Fill layer channel sources (one per channel, a dict):
   along x, y and z; albedo images must already be linear ACEScg.
 - ``{"bump": {"scale", "octaves", "strength", "seed"}}``: normal channel only, a
   noise bump (hammered metal, pores, grain).
+- ``{"udim": {"maps": {tile: path or array}}}`` (or ``{"maps": {channel: {tile: ...}}}``): UDIM
+  texture maps read at each sample's uv (texels have uvs; surfels get the mesh's through a
+  ``sync.PaintLink``). EXR maps are linear (albedo in ACEScg); PNG albedo is read as sRGB.
+  This is how AI painted maps and imported textures enter the stack as ordinary layers.
 
 Mask kinds: ``paint``, ``curvature``, ``ao``, ``noise``, ``height``, ``facing``,
-``region``, ``bake`` (any baked array), ``constant`` and ``part`` (the shapes of a field
+``region``, ``bake`` (any baked array: curvature, ao, cavity, thickness, ...), ``udim`` (a UDIM
+map, such as the AI painter's confidence), ``constant`` and ``part`` (the shapes of a field
 model that own each splat, like Substance's ID masks); each goes through levels
 (lo, hi, contrast, invert) and combines with the masks below it by ``op``.
 """
@@ -32,7 +37,10 @@ import numpy as np
 from .noise import fbm, fbm_gradient, triplanar
 
 BLEND_MODES = ("normal", "multiply", "add", "subtract", "screen", "overlay", "detail")
-MASK_KINDS = ("paint", "curvature", "ao", "noise", "height", "facing", "region", "bake", "constant", "part")
+MASK_KINDS = (
+    "paint", "curvature", "ao", "cavity", "thickness", "noise", "height", "facing", "region", "bake", "constant",
+    "part", "udim",
+)  # fmt: skip
 MASK_OPS = ("multiply", "add", "subtract", "max", "min", "replace")
 CLIP01 = {"roughness", "specular"}
 
@@ -42,14 +50,24 @@ def _unit(v):
 
 
 def ensure_bake(scene, name: str) -> np.ndarray:
-    """A bake the stack needs, baked now with defaults if missing."""
+    """A bake the stack needs, baked now with defaults if missing. A scene with its own
+    bakers (``TexelScene.make_bake``: bakes on the mesh) uses them."""
     if name not in scene.bakes:
         from .bake import bake_ao, bake_curvature
 
-        if name == "curvature":
+        if hasattr(scene, "make_bake"):
+            scene.bakes[name] = scene.make_bake(name)
+        elif name == "curvature":
             scene.bakes[name] = bake_curvature(scene.positions, scene.normals, scene.opacity, radius=scene.radius)
         elif name == "ao":
             scene.bakes[name] = bake_ao(scene.positions, scene.normals, radius=scene.radius)
+        elif name == "cavity":
+            # fine concave creases only (pores, panel gaps, wrinkles)
+            c = bake_curvature(scene.positions, scene.normals, scene.opacity, edge_width=0.003, radius=scene.radius)
+            scene.bakes[name] = np.maximum(-c, 0)
+        elif name == "thickness":
+            ext = float((scene.positions.max(0) - scene.positions.min(0)).max())
+            scene.bakes[name] = bake_ao(scene.positions, -scene.normals, radius=scene.radius, distance=0.05 * ext)
         else:
             raise ValueError(f"no bake named {name!r} in this scene")
     return scene.bakes[name]
@@ -94,8 +112,13 @@ class Mask:
         if k == "ao":
             ao = ensure_bake(scene, "ao")
             return 1.0 - ao if p.get("occluded", True) else ao
+        if k in ("cavity", "thickness"):
+            return ensure_bake(scene, k)
         if k == "bake":
             return ensure_bake(scene, p["name"])
+        if k == "udim":
+            v = sample_udim(scene, p["maps"])
+            return v[:, int(p.get("channel", 0))] if v.ndim == 2 else v
         if k == "part":
             # an ID mask: splats owned by the named shapes of a field model
             if "part" not in scene.bakes:
@@ -173,6 +196,72 @@ def mask_stack(scene, masks: list[Mask], cache: dict | None = None) -> np.ndarra
     return np.ones(len(scene)) if m is None else m
 
 
+# ---------------------------------------------------------------- UDIM maps
+_IMAGE_CACHE: dict = {}
+
+
+def load_map(src, srgb: bool = False) -> np.ndarray:
+    """A texture map as (H, W, C) float: a path (EXR linear, PNG/JPG/TIF) or an array."""
+    if not isinstance(src, (str, bytes)) and not hasattr(src, "__fspath__"):
+        a = np.asarray(src, np.float64)
+        return a[..., None] if a.ndim == 2 else a
+    import os
+
+    path = os.fspath(src)
+    key = (path, os.path.getmtime(path), srgb)
+    if key not in _IMAGE_CACHE:
+        if path.lower().endswith(".exr"):
+            from .exr import read_rgb
+
+            img = read_rgb(path).astype(np.float64)
+        else:
+            from PIL import Image
+
+            im = Image.open(path)
+            a = np.asarray(im)
+            scale = 65535.0 if a.dtype == np.uint16 or im.mode.startswith("I;16") else 255.0
+            img = a.astype(np.float64) / scale
+            if img.ndim == 2:
+                img = img[..., None]
+            if srgb and img.shape[2] >= 3:
+                from .colors import srgb_to_acescg
+
+                img = np.concatenate([srgb_to_acescg(img[..., :3].reshape(-1, 3)).reshape(img[..., :3].shape),
+                                      img[..., 3:]], -1)  # fmt: skip
+        if len(_IMAGE_CACHE) > 64:
+            _IMAGE_CACHE.clear()
+        _IMAGE_CACHE[key] = img
+    return _IMAGE_CACHE[key]
+
+
+def sample_udim(scene, maps: dict, srgb: bool = False) -> np.ndarray:
+    """Sample UDIM maps {tile: path or array} at each sample's uv: (N,) or (N, C).
+    Samples on tiles with no map get 0."""
+    from .noise import sample_image
+
+    uv = getattr(scene, "uv", None)
+    if uv is None:
+        raise ValueError("these samples have no uvs: link the splats to a mesh (sync.PaintLink) to use UDIM maps")
+    uv = np.asarray(uv, np.float64)
+    tiles = 1001 + np.floor(uv[:, 0]).astype(np.int64) + 10 * np.floor(uv[:, 1]).astype(np.int64)
+    out = None
+    for tile, src in maps.items():
+        img = load_map(src, srgb=srgb)
+        if out is None:
+            out = np.zeros((len(uv), img.shape[2]))
+        m = tiles == int(tile)
+        if not m.any():
+            continue
+        t = int(tile) - 1001
+        ou, ov = t % 10, t // 10
+        # image row 0 is the top (v = 1 of the tile)
+        loc = np.stack([uv[m, 0] - ou, 1 - (uv[m, 1] - ov)], 1)
+        out[m] = sample_image(img, loc, wrap=False)[:, : out.shape[1]]
+    if out is None:
+        return np.zeros(len(uv))
+    return out[:, 0] if out.shape[1] == 1 else out
+
+
 # ---------------------------------------------------------------- layers
 @dataclass
 class Layer:
@@ -185,6 +274,8 @@ class Layer:
     painted: dict = field(default_factory=dict)  # paint: channel -> (N,) or (N, 3) values
     alpha: dict = field(default_factory=dict)  # paint: channel -> (N,) coverage 0..1
     masks: list = field(default_factory=list)
+    # free notes: uid (pairs layers across mesh and splats), made_by ("ai"), recipe, folder
+    meta: dict = field(default_factory=dict)
 
     def __post_init__(self):
         if self.kind not in ("fill", "paint"):
@@ -268,6 +359,20 @@ def _fill_values(scene, ch: str, spec: dict) -> np.ndarray:
         if ch == "albedo":
             return v[:, :3] if v.shape[1] >= 3 else np.repeat(v[:, :1], 3, 1)
         return v[:, :3].mean(1)
+    if "udim" in spec:
+        maps = spec["udim"]["maps"]
+        if ch in maps and isinstance(maps[ch], dict):
+            maps = maps[ch]
+        v = sample_udim(scene, maps, srgb=ch == "albedo")
+        if ch == "albedo":
+            if v.ndim == 1:
+                return np.repeat(v[:, None], 3, 1)
+            return v[:, :3] if v.shape[1] >= 3 else np.repeat(v[:, :1], 3, 1)
+        if ch == "normal":  # a tangent-space normal map
+            t = (v[:, :3] if v.ndim == 2 else np.repeat(v[:, None], 3, 1)) * 2 - 1
+            R = scene.frames
+            return _unit(np.einsum("nij,nj->ni", R, t))
+        return v[:, 0] if v.ndim == 2 else v
     if "bump" in spec:
         if ch != "normal":
             raise ValueError("bump is a normal-channel source")

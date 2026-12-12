@@ -31,6 +31,7 @@ def _json(value, default):
 def _summary(sc: PaintScene) -> dict:
     return {
         "splats": len(sc),
+        "domain": sc.domain,
         "bakes": sorted(sc.bakes),
         "channels": sc.channel_names(),
         "layers": [
@@ -42,6 +43,8 @@ def _summary(sc: PaintScene) -> dict:
                 "opacity": layer.opacity,
                 "channels": layer.channel_names(),
                 "masks": [m.kind for m in layer.masks],
+                "uid": layer.meta.get("uid"),
+                "made_by": layer.meta.get("made_by", "hand"),
             }
             for i, layer in enumerate(sc.layers)
         ],
@@ -259,10 +262,18 @@ def paint_pose(project: str, pose: str = "", package: str = "", device: str = ""
 
 def _bake(sc: PaintScene, which: str, edge_width: float = 0.01, ao_distance: float = 0.0, ao_rays: int = 24):
     from .bake import bake_ao, bake_curvature
+    from .layers import ensure_bake
 
     done = {}
     for name in [w.strip() for w in (which or "").split(",") if w.strip()]:
-        if name == "curvature":
+        if hasattr(sc, "make_bake"):  # a mesh: bake on the mesh
+            sc.bakes[name] = sc.make_bake(
+                name, edge_width=float(edge_width), distance=float(ao_distance) or None, rays=int(ao_rays)
+            )
+        elif name in ("cavity", "thickness"):
+            sc.bakes.pop(name, None)
+            ensure_bake(sc, name)
+        elif name == "curvature":
             sc.bakes["curvature"] = bake_curvature(
                 sc.positions, sc.normals, sc.opacity, edge_width=float(edge_width), radius=sc.radius
             )
@@ -271,7 +282,7 @@ def _bake(sc: PaintScene, which: str, edge_width: float = 0.01, ao_distance: flo
                 sc.positions, sc.normals, radius=sc.radius, distance=float(ao_distance) or None, rays=int(ao_rays)
             )
         else:
-            raise ValueError(f"unknown bake {name!r}; use curvature, ao")
+            raise ValueError(f"unknown bake {name!r}; use curvature, ao, cavity, thickness")
         v = sc.bakes[name]
         done[name] = {"min": float(v.min()), "mean": float(v.mean()), "max": float(v.max())}
     return done
@@ -281,7 +292,9 @@ def _bake(sc: PaintScene, which: str, edge_width: float = 0.01, ao_distance: flo
 def paint_bake(
     project: str, which: str = "curvature,ao", edge_width: float = 0.01, ao_distance: float = 0.0, ao_rays: int = 24
 ) -> dict:
-    """Bake curvature and/or ambient occlusion from the splats (masks and smart materials use them)."""
+    """Bake curvature, ambient occlusion, cavity and/or thickness (masks and smart materials use
+    them). Splat projects bake from the splats, mesh projects on the mesh (also position and
+    world_normal)."""
     sc = PaintScene.load(project)
     done = _bake(sc, which, edge_width, ao_distance, ao_rays)
     sc.save(project)
@@ -491,6 +504,23 @@ def paint_render(
     ch = evaluate(sc)
     ss = max(int(supersample), 1)
     cam = _camera(sc, {"azimuth": azimuth, "elevation": elevation, "zoom": zoom}, (int(size) * ss, int(size) * ss))
+    if sc.domain == "texels":
+        from .view import render_mesh
+
+        lt_spec = lighting if not lighting.strip().startswith("{") else json.loads(lighting)
+        values = None
+        if channel == "mask":
+            values = layer_mask(sc, sc.layers[mask_layer])
+        elif channel in sc.bakes:
+            values = sc.bakes[channel] * 0.5 + 0.5 if channel == "curvature" else sc.bakes[channel]
+        img, alpha = render_mesh(sc, ch, cam, channel, make_lighting(lt_spec, light_rotate), exposure, values=values)
+        out = np.concatenate([img, alpha[..., None]], -1)
+        pil = Image.fromarray((out * 255 + 0.5).astype(np.uint8), "RGBA")
+        if ss > 1:
+            pil = pil.resize((int(size), int(size)), Image.LANCZOS)
+        Path(out_png).parent.mkdir(parents=True, exist_ok=True)
+        pil.save(out_png)
+        return {"image": out_png, "channel": channel, "domain": "texels", "camera": cam.to_json()}
     if channel == "lit":
         lt_spec = lighting if not lighting.strip().startswith("{") else json.loads(lighting)
         rad = lit_radiance(sc, ch, make_lighting(lt_spec, light_rotate), view_origin=cam.center)
@@ -526,6 +556,54 @@ def paint_render(
     pil.save(out_png)
     return {"image": out_png, "channel": channel, "lighting": lighting if channel == "lit" else None,
             "posed": sc.is_posed, "camera": cam.to_json()}  # fmt: skip
+
+
+@command
+def paint_new_mesh(
+    source: str, out: str, resolution: str = "2048", bake: str = "curvature,ao", edge_width: float = 0.01
+) -> dict:
+    """Start a mesh paint project from an OBJ with UVs (UDIM tiles from the UV layout). Every
+    texel of every tile becomes a paint sample, so all layers, masks, smart materials and
+    brushes work as on splats. resolution: one number for every tile, or JSON {tile: size}."""
+    from .texels import TexelScene, read_obj
+
+    V, F, UV, UVF = read_obj(source)
+    res = json.loads(resolution) if resolution.strip().startswith("{") else int(resolution)
+    sc = TexelScene.from_mesh(V, F, UV, UVF, resolution=res, name=Path(source).stem.split(".")[0])
+    sc.meta["source"] = str(source)
+    _bake(sc, bake, edge_width)
+    sc.save(out)
+    return {"project": str(out), "tiles": {str(k): v for k, v in sc.tiles.items()}, **_summary(sc)}
+
+
+@command
+def paint_export_maps(project: str, out_dir: str, fmt: str = "exr", pad: int = 8) -> dict:
+    """Write a mesh project's channels as UDIM texture maps: <name>_<channel>.<tile>.<fmt>.
+    exr: linear (albedo ACEScg, normal tangent space); png: albedo sRGB 8-bit, the rest 16-bit."""
+    sc = PaintScene.load(project)
+    if sc.domain != "texels":
+        raise ValueError("this is a splat project: export it with paint_export_ply, or sync it to a mesh first")
+    written = sc.write_maps(out_dir, fmt=fmt, pad=int(pad))
+    return {"maps": {c: {str(t): p for t, p in d.items()} for c, d in written.items()}}
+
+
+@command
+def paint_sync(mesh_project: str, splat_project: str, source: str = "mesh", layers: str = "") -> dict:
+    """Keep a mesh and its splats painted alike: give the splats the mesh's uvs (so UDIM layers
+    reach them), pair the two layer stacks, and make the other side match ``source`` (mesh or
+    splats) for the listed layer uids (default: all). Reports how close the two results are."""
+    from .sync import PaintLink
+
+    tx, sp = PaintScene.load(mesh_project), PaintScene.load(splat_project)
+    if tx.domain != "texels":
+        raise ValueError(f"{mesh_project} is not a mesh project")
+    link = PaintLink(tx, sp)
+    src = "texels" if source in ("mesh", "texels") else "surfels"
+    for uid in [u for u in layers.split(",") if u.strip()] or link.uids():
+        link.push(uid.strip(), src)
+    tx.save(mesh_project)
+    sp.save(splat_project)
+    return {"layers": link.uids(), "parity": link.parity()}
 
 
 @command
