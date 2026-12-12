@@ -2,8 +2,12 @@ name: CI
 
 on:
   push:
+    # docs and notes only: no tests (Tora, 2026-12-12)
+    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
     branches: [main]
   pull_request:
+    # docs and notes only: no tests (Tora, 2026-12-12)
+    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
 
 # A newer push to the same PR (or to main) cancels the older run, so
 # superseded runs don't hold the account's shared job slots.

@@ -44,6 +44,38 @@ the Warp kernel evaluates exactly those rows (exact round-cone distance, analyti
 gradient), and `flesh/field.py` is its numpy reference, tested against `PosedField.sdf`.
 `BodyField` hands over its outer rows the same way, already grown by their fat.
 
+**Row culling.** The full Z-Anatomy body has about 11,000 rows, and a smooth minimum over
+all of them per particle per substep is far too slow. At build, and every `cull_refresh`
+frames (8), each particle keeps only the rows whose distance is within `dmin + 3k +
+cull_margin` (3 cm) of its nearest row, stored as a CSR list on the device. A row that far
+out changes the smooth minimum by nothing (the polynomial smin is exact beyond `k`), so
+results match the all-rows field to 5e-5 m. On the full body that is about 130 rows per
+particle instead of 11,000. The margin covers how far a row can move in 8 frames of fast
+motion; raise it or lower `cull_refresh` for very fast shots.
+
+**Skinning on the device.** Anchors are skinned in a Warp kernel (joint weights are
+normalised at build), so `set_pose` only uploads the joint matrices and the posed rows.
+Building the sheet's rest depths and normals also runs in Warp.
+
+## Posed skin for rendering and export
+
+`splatchar.flesh.pose` hides the solver for callers that only want positions:
+
+```python
+from splatchar.flesh.pose import pose_skin, simulate_skin
+
+skin = pose_skin(ch, {"lowerarm01.L": [90, 0, 0]})  # settled: slide and sag, no jiggle
+view = make_view_fn(rest_points_of(ch), ch.sheet)(skin.points, skin.normals, ch.splats)
+
+for frame in simulate_skin(ch, poses):  # one result per frame, jiggle included
+    ...
+```
+
+Poses use the appearance commands' `{joint: [x, y, z] degrees}` form, or joint world
+matrices. `pose_skin` eases in from rest over `ramp_s` (0.5 s) and holds until the fastest
+particle is under `settle_speed` (1 mm/s). Results index `ch.sheet` when the character has a
+skin sheet, otherwise `ch.body.points`.
+
 ## Gate
 
 `splatchar run-flesh-gate` (also an MCP tool): the stub arm flexes the elbow 110

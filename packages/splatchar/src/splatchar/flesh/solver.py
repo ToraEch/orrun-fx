@@ -44,7 +44,6 @@ import warp as wp
 
 from ..package import Character
 from ..sheet import SkinSheet
-from ..skinning import lbs
 from . import field as F
 
 # the CLI and the MCP server speak JSON on stdout, so Warp must not print its banner there
@@ -75,6 +74,8 @@ class FleshSettings:
     edge_iterations: int = 0
     surface: str = "body"  # ride the body's outer (fat) surface, or "muscle" for bones and muscles only
     normal_blend: float = 0.01  # metres: the skin's normal blends field rows at least this softly
+    cull_margin: float = 0.03  # metres of motion a particle's field-row list allows for
+    cull_refresh: int = 8  # frames between rebuilding those lists (0 = only at build)
     sleep_speed: float = 5e-5  # m/s; slower motion relative to the anchor is float32 noise, so it is dropped
 
     def to_dict(self) -> dict:
@@ -141,16 +142,25 @@ def field_eval(
     k: wp.array(dtype=float),
     t: float,
     k_normal: float,
+    rows: wp.array(dtype=int),
+    row_begin: int,
+    row_end: int,
 ):
-    """Smooth union of round cones in row order, rows lerped between two frames. Returns (d, grad).
+    """Smooth union of the round cones ``rows[row_begin:row_end]`` (ascending row order),
+    rows lerped between two frames. Returns (d, grad).
 
-    ``d`` is exactly the muscle field's distance. The normal blends rows over at least
+    Each particle evaluates only its candidate rows: the ones that can come within reach
+    of the smooth minimum (see :func:`candidate_rows`); rows further away add exactly
+    nothing, because the smin weight clamps to zero.
+
+    ``d`` is exactly the field's distance. The normal blends rows over at least
     ``k_normal`` metres, so it turns smoothly where muscles, tendons and bones meet
     instead of flipping (which makes skin chatter); 0 gives the exact gradient."""
     d = float(1.0e9)  # noqa: UP018 (Warp needs a dynamic variable to mutate in the loop)
-    g = wp.vec3(0.0, 0.0, 0.0)
+    g = wp.vec3(0.0, 0.0, 1.0)
     dg = float(1.0e9)  # noqa: UP018 (the distance the normal's blend weights are taken from)
-    for m in range(a0.shape[0]):
+    for j in range(row_begin, row_end):
+        m = rows[j]
         di, gi = round_cone(
             x,
             wp.lerp(a0[m], a1[m], t),
@@ -159,7 +169,7 @@ def field_eval(
             wp.lerp(rb0[m], rb1[m], t),
         )
         km = k[m]
-        if m == 0:
+        if j == row_begin:
             d = di
             g = gi
             dg = di
@@ -174,6 +184,88 @@ def field_eval(
     if gl > 1.0e-12:
         g = g / gl
     return d, g
+
+
+@wp.kernel
+def nearest_row_distance(
+    x: wp.array(dtype=wp.vec3),
+    a: wp.array(dtype=wp.vec3),
+    b: wp.array(dtype=wp.vec3),
+    ra: wp.array(dtype=float),
+    rb: wp.array(dtype=float),
+    dmin: wp.array(dtype=float),
+):
+    i = wp.tid()
+    best = float(1.0e9)  # noqa: UP018
+    for m in range(a.shape[0]):
+        di, gi = round_cone(x[i], a[m], b[m], ra[m], rb[m])
+        best = wp.min(best, di)
+    dmin[i] = best
+
+
+@wp.kernel
+def candidate_rows_pass(
+    x: wp.array(dtype=wp.vec3),
+    a: wp.array(dtype=wp.vec3),
+    b: wp.array(dtype=wp.vec3),
+    ra: wp.array(dtype=float),
+    rb: wp.array(dtype=float),
+    k: wp.array(dtype=float),
+    dmin: wp.array(dtype=float),
+    margin: float,
+    write: int,
+    start: wp.array(dtype=int),
+    count: wp.array(dtype=int),
+    rows: wp.array(dtype=int),
+):
+    """Pass 1 (write = 0) counts each particle's candidate rows; pass 2 writes them."""
+    i = wp.tid()
+    n = int(0)  # noqa: UP018 (Warp needs a dynamic variable)
+    for m in range(a.shape[0]):
+        di, gi = round_cone(x[i], a[m], b[m], ra[m], rb[m])
+        if di <= dmin[i] + 3.0 * k[m] + margin:
+            if write == 1:
+                rows[start[i] + n] = m
+            n += 1
+    count[i] = n
+
+
+@wp.kernel
+def eval_points(
+    x: wp.array(dtype=wp.vec3),
+    a: wp.array(dtype=wp.vec3),
+    b: wp.array(dtype=wp.vec3),
+    ra: wp.array(dtype=float),
+    rb: wp.array(dtype=float),
+    k: wp.array(dtype=float),
+    k_normal: float,
+    rows: wp.array(dtype=int),
+    start: wp.array(dtype=int),
+    d: wp.array(dtype=float),
+    n: wp.array(dtype=wp.vec3),
+):
+    i = wp.tid()
+    di, gi = field_eval(x[i], a, b, ra, rb, a, b, ra, rb, k, 0.0, k_normal, rows, start[i], start[i + 1])
+    d[i] = di
+    n[i] = gi
+
+
+@wp.kernel
+def lbs_kernel(
+    rest: wp.array(dtype=wp.vec3),
+    ji: wp.array2d(dtype=int),
+    jw: wp.array2d(dtype=float),
+    skin: wp.array(dtype=wp.mat44),
+    out: wp.array(dtype=wp.vec3),
+):
+    """Linear blend skinning: sum_k w_k (skin_k p), matching skinning.lbs."""
+    i = wp.tid()
+    p = wp.vec3(0.0, 0.0, 0.0)
+    for c in range(ji.shape[1]):
+        w = jw[i, c]
+        if w != 0.0:
+            p = p + w * wp.transform_point(skin[ji[i, c]], rest[i])
+    out[i] = p
 
 
 @wp.kernel
@@ -273,6 +365,8 @@ def solve_attachment(
     sleep: float,
     k_normal: float,
     alpha_contact: float,
+    rows: wp.array(dtype=int),
+    row_start: wp.array(dtype=int),
     slide: wp.array(dtype=wp.vec3),
     normal: wp.array(dtype=wp.vec3),
 ):
@@ -291,7 +385,9 @@ def solve_attachment(
     tgt = anchor
     n = wp.vec3(0.0, 0.0, 1.0)
     for _it in range(3):
-        dd, nn = field_eval(tgt, a0, b0, ra0, rb0, a1, b1, ra1, rb1, k, t, k_normal)
+        dd, nn = field_eval(
+            tgt, a0, b0, ra0, rb0, a1, b1, ra1, rb1, k, t, k_normal, rows, row_start[i], row_start[i + 1]
+        )
         tgt = tgt - nn * (dd - depth0[i])
         n = nn
     r = p - tgt
@@ -394,18 +490,18 @@ class FleshSolver:
             self._ji, self._jw = body.joint_indices, body.joint_weights
             fat = body.fat_thickness
             edges = mesh_edges(body.face_counts, body.face_indices)
+        # weights stored to 4 decimals can sum to 1 +- 1e-4: 0.1 mm off a metre from the origin
+        jw = np.asarray(self._jw, np.float64)
+        self._jw = jw / np.maximum(jw.sum(axis=1, keepdims=True), 1e-12)
         self.rest_points = rest
         P = len(rest)
         fat = np.full(P, s.ref_thickness) if fat is None else np.asarray(fat, np.float64)
         fat = np.maximum(fat, 1e-3)
         self.muscle_field = F.make_field(ch, s.surface)
         self.rest_prims = F.posed_primitives(self.muscle_field)
-        depth0, _ = F.sdf(self.rest_prims, rest, s.normal_blend)
-        self.depth0 = depth0
         hz = s.normal_hz * np.sqrt(s.ref_thickness / fat)
         alpha_n = np.array([_alpha(h) for h in hz])
         damp = 2.0 * s.damping_ratio * 2.0 * np.pi * hz
-        min_depth = depth0 - s.max_compression * fat
         inv_mass = np.ones(P) if pinned is None else np.where(np.asarray(pinned, bool), 0.0, 1.0)
         rest_len = np.linalg.norm(rest[edges[:, 0]] - rest[edges[:, 1]], axis=1)
         self.edge_iterations = s.edge_iterations or auto_edge_iterations(float(np.median(rest_len)))
@@ -422,24 +518,39 @@ class FleshSolver:
         self.dx = v3(np.zeros((P, 3)))
         self.count = f32(np.zeros(P))
         self.slide = v3(np.zeros((P, 3)))
-        _, n0 = F.sdf(self.rest_prims, rest, s.normal_blend)
-        self.rest_normals = n0
-        self.normal = v3(n0)
         self.inv_mass = f32(inv_mass)
-        self.depth0_w = f32(depth0)
         self.alpha_n = f32(alpha_n)
         self.damp_n = f32(damp)
-        self.min_depth = f32(min_depth)
         self.edges = wp.array(edges.astype(np.int32), dtype=wp.vec2i, device=dev)
         self.rest_len = f32(rest_len)
         self.anchor0 = v3(local)
         self.anchor1 = v3(local)
+        self.rest_local = v3(local)
+        self.ji_w = wp.array(np.asarray(self._ji, np.int32), dtype=int, device=dev)
+        self.jw_w = wp.array(np.asarray(self._jw, np.float32), dtype=float, device=dev)
+        self._skin = wp.zeros(len(ch.skeleton.joints), dtype=wp.mat44, device=dev)
         M = len(self.rest_prims)
         rp = self.rest_prims
         self.prim0 = [v3(rp.a - self.origin), v3(rp.b - self.origin), f32(rp.ra), f32(rp.rb)]
         self.prim1 = [v3(rp.a - self.origin), v3(rp.b - self.origin), f32(rp.ra), f32(rp.rb)]
         self.prim_k = f32(self.rest_prims.k)
         self._P, self._E, self._M = P, len(edges), M
+        # each particle's candidate rows, then its rest depth and normal from them
+        self.refresh_candidates(self.x, self.prim1)
+        d0 = wp.zeros(P, dtype=float, device=dev)
+        n0 = wp.zeros(P, dtype=wp.vec3, device=dev)
+        wp.launch(
+            eval_points,
+            P,
+            [self.x, *self.prim1, self.prim_k, s.normal_blend, self.rows, self.row_start, d0, n0],
+            device=dev,
+        )
+        depth0 = d0.numpy().astype(np.float64)
+        self.depth0 = depth0
+        self.rest_normals = n0.numpy().astype(np.float64)
+        self.normal = v3(self.rest_normals)
+        self.depth0_w = f32(depth0)
+        self.min_depth = f32(depth0 - s.max_compression * fat)
         self._anchors_np = rest.copy()
         self._prims_np = self.rest_prims
         self.frame = 0
@@ -447,32 +558,85 @@ class FleshSolver:
         self._graph = None
         self._posed = False
 
+    def refresh_candidates(self, points: wp.array | None = None, prim: list | None = None) -> int:
+        """Rebuild each particle's list of field rows worth evaluating: rows within reach of
+        the smooth minimum at ``points`` (default: the next frame's anchors), plus
+        ``cull_margin`` for motion until the next refresh. Returns the longest list."""
+        s, dev = self.settings, self.device
+        points = self.anchor1 if points is None else points
+        prim = self.prim1 if prim is None else prim
+        P = self._P
+        dmin = wp.zeros(P, dtype=float, device=dev)
+        wp.launch(nearest_row_distance, P, [points, *prim, dmin], device=dev)
+        count = wp.zeros(P, dtype=int, device=dev)
+        start = wp.zeros(P + 1, dtype=int, device=dev)
+        dummy = wp.zeros(1, dtype=int, device=dev)
+        args = [points, *prim, self.prim_k, dmin, s.cull_margin]
+        wp.launch(candidate_rows_pass, P, [*args, 0, start, count, dummy], device=dev)
+        c = count.numpy()
+        st = np.concatenate([[0], np.cumsum(c)]).astype(np.int32)
+        start.assign(st)
+        rows = wp.zeros(max(int(st[-1]), 1), dtype=int, device=dev)
+        wp.launch(candidate_rows_pass, P, [*args, 1, start, count, rows], device=dev)
+        self.rows, self.row_start = rows, start
+        self._graph = None  # a captured frame holds the old arrays
+        self.candidates_max = int(c.max())
+        self.candidates_mean = float(c.mean())
+        return self.candidates_max
+
     # ---- driving
     def set_pose(self, world: np.ndarray, activation: dict[str, float] | None = None) -> None:
-        """Targets for the next frame from posed joint world matrices (J, 4, 4)."""
+        """Targets for the next frame from posed joint world matrices (J, 4, 4). The
+        anchors are skinned on the device (linear blend skinning, UsdSkel semantics)."""
         ch = self.character
-        anchors = lbs(self.rest_points, ch.skeleton, self._ji, self._jw, world)
+        skin = np.einsum("jab,jbc->jac", np.asarray(world, np.float64), np.linalg.inv(ch.skeleton.bind))
+        # in the device's local frame (positions relative to self.origin): p' = R p + (R o + t - o)
+        o = self.origin
+        local = skin.copy()
+        local[:, :3, 3] = np.einsum("jab,b->ja", skin[:, :3, :3], o) + skin[:, :3, 3] - o
+        self._skin.assign(local.astype(np.float32))
         prims = F.posed_primitives(self.muscle_field, world, activation)
-        self.set_targets(anchors, prims)
+        self._begin_frame(prims)
+        wp.launch(
+            lbs_kernel,
+            self._P,
+            [self.rest_local, self.ji_w, self.jw_w, self._skin, self.anchor1],
+            device=self.device,
+        )
+        self._anchors_np = None
+        self._end_frame()
 
     def set_targets(self, anchors: np.ndarray, prims: F.Primitives) -> None:
         """Lower level than :meth:`set_pose`: give anchors and field primitives directly
         (for example from phase 2's muscle field, or from Orrun FX's coupler)."""
+        self._begin_frame(prims)
+        self.anchor1.assign(np.asarray(np.asarray(anchors, np.float64) - self.origin, np.float32))
+        self._anchors_np = np.asarray(anchors, np.float64)
+        self._end_frame()
+
+    def _begin_frame(self, prims: F.Primitives) -> None:
         if len(prims) != self._M:
             raise ValueError(f"primitive count changed ({len(prims)} != {self._M}); rebuild the solver")
-        if not self._posed:  # first frame: start at rest on the targets, no jump
-            self._copy_frame(self.anchor0, self.prim0, anchors, prims)
-            wp.copy(self.x, self.anchor0)
-            self._posed = True
-        else:
-            self._copy_frame(self.anchor0, self.prim0, self._anchors_np, self._prims_np)
-        self._copy_frame(self.anchor1, self.prim1, anchors, prims)
-        self._anchors_np = np.asarray(anchors, np.float64)
+        if self._posed:  # last frame's targets become this frame's start
+            wp.copy(self.anchor0, self.anchor1)
+            for dst, src in zip(self.prim0, self.prim1, strict=True):
+                wp.copy(dst, src)
+        self._copy_prims(self.prim1, prims)
         self._prims_np = prims
 
-    def _copy_frame(self, anchor, prim, anchors, prims) -> None:
+    def _end_frame(self) -> None:
+        if not self._posed:  # first frame: start at rest on the targets, no jump
+            wp.copy(self.anchor0, self.anchor1)
+            for dst, src in zip(self.prim0, self.prim1, strict=True):
+                wp.copy(dst, src)
+            wp.copy(self.x, self.anchor1)
+            self._posed = True
+        r = self.settings.cull_refresh
+        if r and self.frame % r == 0:
+            self.refresh_candidates()
+
+    def _copy_prims(self, prim, prims) -> None:
         o = self.origin
-        anchor.assign(np.asarray(anchors - o, np.float32))
         for dst, src in zip(prim, (prims.a - o, prims.b - o, prims.ra, prims.rb), strict=True):
             dst.assign(np.asarray(src, np.float32))
 
@@ -541,6 +705,8 @@ class FleshSolver:
                 s.sleep_speed,
                 s.normal_blend,
                 _alpha(s.contact_hz),
+                self.rows,
+                self.row_start,
                 self.slide,
                 self.normal,
             ],
@@ -595,6 +761,9 @@ class FleshSolver:
         return self.slide.numpy().astype(np.float64)
 
     def anchors(self) -> np.ndarray:
+        """This frame's skinned anchors (P, 3), metres."""
+        if self._anchors_np is None:
+            self._anchors_np = self.anchor1.numpy().astype(np.float64) + self.origin
         return self._anchors_np.copy()
 
     def stats(self) -> dict:
@@ -607,6 +776,8 @@ class FleshSolver:
             "edges": self._E,
             "primitives": self._M,
             "edge_iterations": self.edge_iterations,
+            "field_rows_per_particle_max": self.candidates_max,
+            "field_rows_per_particle_mean": self.candidates_mean,
             "kinetic_energy": float(0.5 * np.sum(v * v)),
             "max_slide_m": float(sl.max()),
             "mean_slide_m": float(sl.mean()),

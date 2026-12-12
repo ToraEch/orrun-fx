@@ -30,6 +30,62 @@ def summary(r: dict) -> dict:
     }
 
 
+def full_body_timing(spacing: float, device: str | None, frames: int = 24) -> dict:
+    """Wall time per frame on the full body: set_pose (rig + field rows on the host,
+    skinning on the device) and the solver's substeps, separately."""
+    import time
+
+    import numpy as np
+    import warp as wp
+
+    from splatchar.flesh.solver import FleshSolver
+    from splatchar.full_body import zanatomy_body
+    from splatchar.sheet import seed_sheet
+    from splatchar.skinning import axis_angle, rotate_about_joint, world_transforms
+
+    ch = zanatomy_body()
+    b = ch.body
+    fc, fi = np.asarray(b.face_counts), np.asarray(b.face_indices)
+    tris, o = [], 0
+    for c in fc:
+        f = fi[o : o + c]
+        o += c
+        tris += [[f[0], f[j], f[j + 1]] for j in range(1, c - 1)]
+    sheet = seed_sheet(b.points, np.array(tris), spacing, b.joint_indices, b.joint_weights)
+    t = time.perf_counter()
+    sol = FleshSolver()
+    sol.build(ch, device, sheet=sheet)
+    build_s = time.perf_counter() - t
+    sk = ch.skeleton
+    joint = next(j for j in sk.joints if j in ("l_lowarm", "lowerarm01.L") or "forearm" in j.lower())
+    pose_s = sim_s = 0.0
+    for f in range(frames + 1):
+        ang = np.radians(90.0) * min(f / 8, 1.0)
+        world = world_transforms(sk, rotate_about_joint(sk, {joint: axis_angle([1.0, 0.0, 0.0], ang)}))
+        t = time.perf_counter()
+        sol.set_pose(world)
+        wp.synchronize_device(sol.device)
+        t2 = time.perf_counter()
+        sol.step_frame()
+        wp.synchronize_device(sol.device)
+        if f > 1:
+            pose_s += t2 - t
+            sim_s += time.perf_counter() - t2
+    n = frames - 1
+    st = sol.stats()
+    return {
+        "label": f"full body {spacing * 1000:.0f} mm",
+        "particles": len(sheet),
+        "rows": st["primitives"],
+        "rows_per_particle": round(st["field_rows_per_particle_mean"], 1),
+        "edge_iterations": st["edge_iterations"],
+        "build_s": round(build_s, 2),
+        "set_pose_ms": round(pose_s / n * 1e3, 2),
+        "sim_ms": round(sim_s / n * 1e3, 2),
+        "finite": bool(np.isfinite(sol.points()).all()),
+    }
+
+
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--device", default=None)
@@ -43,6 +99,16 @@ def main() -> None:
         row = {"label": label, "settings": r["settings"], **summary(r)}
         results.append(row)
         print(json.dumps({k: v for k, v in row.items() if k != "settings"}), flush=True)
+
+    # the full Z-Anatomy body on MHR (about 11k field rows) on skin sheets
+    for sp in (0.008, 0.004):
+        try:
+            row = full_body_timing(sp, a.device)
+        except Exception as e:  # noqa: BLE001 (report, keep tuning)
+            row = {"label": f"full body {sp * 1000:.0f} mm", "error": repr(e)[:200]}
+        results.append(row)
+        print(json.dumps(row), flush=True)
+        print("::notice title=flesh full body::" + json.dumps(row))
 
     # scale: stub (464 points) up to a dense arm (~30k points)
     for rings, segs in ((29, 16), (117, 64), (233, 128)):
@@ -63,7 +129,7 @@ def main() -> None:
     with open(a.out, "w") as f:
         json.dump(results, f, indent=1)
     cols = ("label", "passed", "particles", "sim_ms", *KEYS)
-    rows = [[r[c] for c in cols] for r in results]
+    rows = [[r[c] for c in cols] for r in results if "passed" in r]  # full-body rows have their own notice
     for i in range(0, len(rows), 8):
         print(f"::notice title=flesh tuning {i // 8 + 1}::" + json.dumps({"cols": cols, "rows": rows[i : i + 8]}))
 

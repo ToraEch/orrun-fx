@@ -8,6 +8,8 @@ name: gpu-appearance
 
 on:
   pull_request:
+    # docs and notes only: no tests (Tora, 2026-12-12)
+    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
     types: [labeled, synchronize]
   workflow_dispatch:
     inputs:

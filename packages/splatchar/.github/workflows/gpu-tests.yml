@@ -11,8 +11,12 @@ name: gpu-tests
 
 on:
   push:
+    # docs and notes only: no tests (Tora, 2026-12-12)
+    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
     branches: [main]
   pull_request:
+    # docs and notes only: no tests (Tora, 2026-12-12)
+    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
     types: [labeled, synchronize, opened, reopened]
   workflow_dispatch:
     inputs:

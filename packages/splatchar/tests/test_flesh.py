@@ -51,9 +51,10 @@ def test_shortening_muscle_bulges():
 @wp.kernel
 def _eval(x: wp.array(dtype=wp.vec3), a: wp.array(dtype=wp.vec3), b: wp.array(dtype=wp.vec3),
           ra: wp.array(dtype=float), rb: wp.array(dtype=float), k: wp.array(dtype=float),
-          d: wp.array(dtype=float), g: wp.array(dtype=wp.vec3), kn: float):  # fmt: skip
+          d: wp.array(dtype=float), g: wp.array(dtype=wp.vec3), kn: float,
+          rows: wp.array(dtype=int)):  # fmt: skip
     i = wp.tid()
-    di, gi = field_eval(x[i], a, b, ra, rb, a, b, ra, rb, k, 0.0, kn)
+    di, gi = field_eval(x[i], a, b, ra, rb, a, b, ra, rb, k, 0.0, kn, rows, 0, rows.shape[0])
     d[i] = di
     g[i] = gi
 
@@ -68,7 +69,23 @@ def test_warp_field_matches_numpy_reference(normal_blend):
     f = lambda a: wp.array(np.asarray(a, np.float32), dtype=float, device="cpu")  # noqa: E731
     d = wp.zeros(len(x), dtype=float, device="cpu")
     g = wp.zeros(len(x), dtype=wp.vec3, device="cpu")
-    wp.launch(_eval, len(x), [v3(x), v3(p.a), v3(p.b), f(p.ra), f(p.rb), f(p.k), d, g, normal_blend], device="cpu")
+    wp.launch(
+        _eval,
+        len(x),
+        [
+            v3(x),
+            v3(p.a),
+            v3(p.b),
+            f(p.ra),
+            f(p.rb),
+            f(p.k),
+            d,
+            g,
+            normal_blend,
+            wp.array(np.arange(len(p.ra), dtype=np.int32), dtype=int, device="cpu"),
+        ],
+        device="cpu",
+    )
     dn, gn = F.sdf(p, x, normal_blend)
     assert np.abs(d.numpy() - dn).max() < 1e-5
     assert np.abs(g.numpy() - gn).max() < 1e-3
@@ -140,3 +157,76 @@ def test_solver_normals_are_unit():
     n = sol.normals()
     assert n.shape == (len(ch.body.points), 3)
     assert np.allclose(np.linalg.norm(n, axis=1), 1.0, atol=1e-4)
+
+
+def test_device_skinning_matches_numpy_lbs():
+    from splatchar.skinning import lbs
+
+    ch, sol = _solver()
+    world = pose_at(ch, 1.0, 100.0, 30.0, 0.5)
+    sol.set_pose(world)
+    b = ch.body
+    ref = lbs(b.points, ch.skeleton, b.joint_indices, b.joint_weights, world)
+    assert np.abs(sol.anchors() - ref).max() < 1e-5
+
+
+def test_row_culling_matches_all_rows():
+    """Each particle evaluates only nearby field rows; the result matches evaluating every row."""
+    ch = stub_arm(splats=False)
+    out = []
+    for margin in (0.03, 10.0):  # 10 m keeps every row
+        sol = FleshSolver(FleshSettings(cull_margin=margin))
+        sol.build(ch, "cpu")
+        for f in range(12):
+            sol.set_pose(pose_at(ch, f / 24, 110.0, 35.0, 0.35))
+            if f:
+                sol.step_frame()
+        out.append((sol.points(), sol.candidates_mean))
+    assert out[0][1] < out[1][1]
+    assert np.abs(out[0][0] - out[1][0]).max() < 5e-5  # float32 differences over 12 frames
+
+
+def test_full_body_builds_with_few_rows_per_particle():
+    full_body = pytest.importorskip("splatchar.full_body")
+    ch = full_body.zanatomy_body()
+    sol = FleshSolver(FleshSettings())
+    sol.build(ch, "cpu")
+    assert sol._M > 5000
+    assert sol.candidates_mean < 0.05 * sol._M
+    sol.set_pose(ch.skeleton.bind)
+    sol.step_frame()
+    assert np.abs(sol.points() - ch.body.points).max() < 1e-4
+
+
+def _sheet_arm():
+    from splatchar.muscles import triangles
+    from splatchar.sheet import seed_sheet
+
+    ch = stub_arm(splats=False)
+    ch.sheet = seed_sheet(ch.body.points, triangles(ch.body), 0.01, ch.body.joint_indices, ch.body.joint_weights)
+    return ch
+
+
+def test_pose_skin_settles_on_the_sheet():
+    from splatchar.flesh.pose import pose_skin
+
+    ch = _sheet_arm()
+    elbow = ch.skeleton.joints[2]
+    rest = pose_skin(ch, {}, device="cpu")
+    assert rest.points.shape == ch.sheet.rest.shape
+    assert np.abs(rest.points - ch.sheet.rest).max() < 1e-4
+    bent = pose_skin(ch, {elbow: [90, 0, 0]}, device="cpu")
+    assert bent.settled and bent.points.shape == ch.sheet.rest.shape
+    assert np.isfinite(bent.points).all()
+    assert np.allclose(np.linalg.norm(bent.normals, axis=1), 1, atol=1e-4)
+    assert np.abs(bent.points - rest.points).max() > 0.05  # the forearm moved
+
+
+def test_simulate_skin_yields_each_frame():
+    from splatchar.flesh.pose import simulate_skin
+
+    ch = _sheet_arm()
+    elbow = ch.skeleton.joints[2]
+    frames = list(simulate_skin(ch, [{elbow: [10.0 * f, 0, 0]} for f in range(6)], device="cpu"))
+    assert len(frames) == 6 and frames[-1].frames == 6
+    assert np.abs(frames[-1].points - frames[0].points).max() > 0.01
