@@ -107,6 +107,10 @@ free local 4090. Nothing else waits for it.
   a 4090 (`est_minutes` input, `runpod.py pick-gpu`). If it would still run over 30 minutes on the
   faster card, ask Tora first and go ahead if there is no reply within 10 minutes (`approved` input);
   without approval the job stays on a 4090.
+- No free 4090 (RunPod answers "no longer any instances available"): `start-runner` tries a 4090 in the
+  secure cloud, then a community-cloud 4090, then an L40S ($1.09/h, about 5 cents more per 30-minute run)
+  only when no 4090 is free anywhere (Tora, 2026-12-12). A card chosen by hand or by `pick-gpu` is never
+  swapped. If nothing starts, the CI doctor re-runs the run once (docs/TESTING.md "Self-healing CI").
 - Routing code: `pick_target` and `pick_gpu` in `src/orrunfx/cloud/runpod.py`.
 
 ## Safety rails
