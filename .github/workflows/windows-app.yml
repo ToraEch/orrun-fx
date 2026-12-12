@@ -65,6 +65,8 @@ jobs:
       - name: Build orrunfx.exe
         run: pyinstaller --noconfirm --distpath dist --workpath build packaging/orrunfx.spec
       - name: Bundle the components the installer ships (docs/COMPONENTS.md)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}  # uv is a GitHub release: the API call is authenticated
         run: python -m orrunfx.components.cli bundle --out dist/orrunfx/components
       - name: Self-test the built app (started like a double-click, with no console)
         shell: pwsh
@@ -98,6 +100,7 @@ jobs:
           $r | ConvertTo-Json -Depth 5
           if (-not $r.ok) { throw "installed app failed its self-test" }
           if ($r.checks.components.result."steam-audio".where -ne "bundled") { throw "Steam Audio was not shipped" }
+          if ($r.checks.components.result."uv".where -ne "bundled") { throw "uv was not shipped" }
       - name: Download ZOZO through the installed app, then check the app loads it
         timeout-minutes: 20
         shell: pwsh

@@ -21,7 +21,8 @@ from orrunfx.components import manifest
 ROOT = Path(__file__).resolve().parents[2]
 SRC = ROOT / "src" / "orrunfx"
 NETWORK = re.compile(r"\burlopen\(|\burlretrieve\(|\brequests\.(get|post|Session)\b|\bhttpx\.|"
-                     r"\bhf_hub_download\(|\bsnapshot_download\(|\bhttp\.client\b|\bwget\b|\bcurl\b")
+                     r"\bhf_hub_download\(|\bsnapshot_download\(|\bfrom_pretrained\(|\bhttp\.client\b|\bwget\b|\bcurl\b|"
+                     r"git\+https://|\bgit clone\b")
 
 
 def exists(mod: str) -> bool:
