@@ -112,7 +112,8 @@ class Seam:
     """Sews edge ``a_edge`` of panel ``a`` to edge ``b_edge`` of panel ``b``.
 
     ``reverse`` (the usual case for two panels facing each other) joins the
-    start of edge a to the end of edge b.
+    start of edge a to the end of edge b. The edges may differ in length: points pair at the same
+    share of each edge, so the longer one gathers into the shorter (a ruffle, a gathered skirt).
     """
 
     a: str

@@ -31,7 +31,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | MD feature | What it does | Orrun FX | Phase |
 | --- | --- | --- | --- |
 | Segment and free sewing | Join two edges, or any lengths of edges | **Built**: `Seam` between outline edges, with matching vertex counts. **Add**: free sewing between any edge ranges | 2 |
-| M:N sewing | One edge to several (gathers, yokes) | **Add**: seam with uneven lengths (gather ratio) | 2 |
+| M:N sewing | One edge to several (gathers, yokes) | **Built** for gathers: a `Seam` between edges of different lengths spreads the longer edge evenly along the shorter one, so it gathers (a ruffle twice as wide gathers into its band on ZOZO, `tests/cloth/test_gathers.py`). **Add**: one edge to several edges | 2 |
 | Seam line types: turned, folded, flat-felled, welded (2025.0, 2026.0) | How the seam sits and bends | **Add**: seam fold angle and seam stiffness (bending across the seam), and welding (merge seam vertices after sewing) | 2 |
 | Auto Sewing (2025.0) | Finds which edges to sew | **Add**: auto sewing as an agent tool: suggest seams by matching edge lengths and placement | 3 |
 | Sewing check, reversed sewing warning | Catches crossed seams | **Add**: validation that flags twisted or crossed seams before simulating | 2 |
