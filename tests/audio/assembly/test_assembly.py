@@ -424,6 +424,7 @@ def test_lines_and_events_inputs_are_rendered_and_cached(tmp_path):
     assert d.start == pytest.approx(1.0, abs=1 / 24)
 
 
+@pytest.mark.slow  # renders a 3 minute mix: up to a minute
 def test_many_elements_quickly(tmp_path):
     """A busy scene: 400 foley hits and 60 lines in a 3 minute assembly."""
     import time
