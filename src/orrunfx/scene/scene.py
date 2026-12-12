@@ -67,6 +67,50 @@ class RigidBox:
 
 
 @dataclass
+class Breakable:
+    """A solid that breaks into pieces (destruction; see docs/DESTRUCTION.md).
+
+    ``shape`` "box" is a box of ``half_extents``; "mesh" is a modeled solid: ``source`` (OBJ, USD or
+    glTF/GLB; ``prim`` picks a mesh in a USD file) or inline ``points`` and ``triangles``, a closed
+    surface in its own coordinates (``scale`` turns file units into metres). ``position`` and
+    ``rotation`` (XYZ Euler, degrees) place it.
+
+    It is broken before the shot starts into about ``pieces`` pieces in the pattern of ``style`` ("auto"
+    takes the material's: concrete chunks, glass shards, wood splinters, stone slabs), crowded round
+    ``impact`` (a world point) if given. ``detail`` roughens the broken faces (share of a piece's size).
+    Neighbouring pieces are glued (``glue``) with the material's strength times ``strength``; the glue
+    breaks where the forces in the shot exceed it. ``anchored`` glues the pieces resting on the ground
+    or the tank floor to it.
+    """
+
+    name: str
+    position: Vec3 = (0.0, 0.0, 0.0)
+    half_extents: Vec3 = (0.5, 0.5, 0.5)
+    rotation: Vec3 = (0.0, 0.0, 0.0)
+    material: str = "concrete"
+    shape: str = "box"
+    source: str = ""
+    prim: str = ""
+    points: tuple[Vec3, ...] = ()
+    triangles: tuple[tuple[int, int, int], ...] = ()
+    scale: float = 1.0
+    density: float | None = None  # overrides the material's [kg/m^3]
+    velocity: Vec3 = (0.0, 0.0, 0.0)
+    pieces: int = 40
+    style: str = "auto"
+    seed: int = 0
+    impact: Vec3 | None = None
+    impact_focus: float = 1.0
+    grain: Vec3 | None = None  # wood: along the grain; stone: across the bedding
+    detail: float = 0.05
+    strength: float = 1.0
+    glue: bool = True
+    anchored: bool = True
+    solver: str = "rigid"
+    sound_material: str = "auto"
+
+
+@dataclass
 class FluidBlock:
     """Axis-aligned block of fluid filled with particles at the given spacing."""
 
@@ -445,6 +489,7 @@ class Scene:
     settings: Settings = field(default_factory=Settings)
     tank: Tank | None = None
     rigid_boxes: list[RigidBox] = field(default_factory=list)
+    breakables: list[Breakable] = field(default_factory=list)
     fluids: list[FluidBlock] = field(default_factory=list)
     garments: list[Garment] = field(default_factory=list)
     straps: list[Strap] = field(default_factory=list)
@@ -470,6 +515,7 @@ class Scene:
     def _lists(self) -> dict[type, list]:
         return {
             RigidBox: self.rigid_boxes,
+            Breakable: self.breakables,
             FluidBlock: self.fluids,
             Garment: self.garments,
             Strap: self.straps,
@@ -531,6 +577,7 @@ class Scene:
             settings=Settings(**fix(data.get("settings", {}))),
             tank=Tank(**fix(data["tank"])) if data.get("tank") else None,
             rigid_boxes=[RigidBox(**fix(b)) for b in data.get("rigid_boxes", [])],
+            breakables=[breakable_from_dict(b) for b in data.get("breakables", [])],
             fluids=[FluidBlock(**fix(f)) for f in data.get("fluids", [])],
             garments=[garment_from_dict(g) for g in data.get("garments", [])],
             straps=[
@@ -655,6 +702,13 @@ def hardware_from_dict(d: dict) -> Hardware:
         d["triangles"] = tuple(tuple(int(i) for i in t) for t in d["triangles"])
     d["keys"] = [k if isinstance(k, Keyframe) else Keyframe(**{a: _tup(b) for a, b in k.items()}) for k in d.get("keys", [])]
     return Hardware(**d)
+
+
+def breakable_from_dict(d: dict[str, Any]) -> Breakable:
+    d = {k: _tup(v) for k, v in d.items()}
+    d["points"] = tuple(tuple(float(c) for c in p) for p in d.get("points", ()))
+    d["triangles"] = tuple(tuple(int(i) for i in t) for t in d.get("triangles", ()))
+    return Breakable(**d)
 
 
 def mesh_collider_from_dict(d: dict[str, Any]) -> MeshCollider:

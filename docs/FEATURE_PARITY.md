@@ -77,15 +77,15 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Feature | What it is | Orrun FX | Phase |
 | --- | --- | --- | --- |
 | Voronoi fracture (3x faster in H22) | Break meshes into pieces | **Covered** (Voronoi pre-fracture) | 2 |
-| RBD Material Fracture (concrete, glass, wood) | Fracture styles that look like the material | **Add**: material-aware fracture presets (concrete chunks, glass shards, wood splinters, stone slabs) | 2 |
-| Interior detail on fractured faces | Noisy, displaced inside faces with their own material | **Add** | 2 |
-| Constraint networks: glue, soft, hard, cone twist, hinge, spring | Pieces held together until they break | **Add**: constraint network node with breaking thresholds, all types | 2 |
+| RBD Material Fracture (concrete, glass, wood) | Fracture styles that look like the material | **Built**: concrete chunks with crumbs, radial glass shards, wood splinters along the grain, stone slabs ([DESTRUCTION.md](DESTRUCTION.md)) | 2 |
+| Interior detail on fractured faces | Noisy, displaced inside faces with their own material | **Built**: rough broken faces that still fit their neighbours, flagged for the inside look | 2 |
+| Constraint networks: glue, soft, hard, cone twist, hinge, spring | Pieces held together until they break | **Built** for glue (exact bond forces; breaks by tension, crush, shear, bending). **Add**: the other types (D2) | 2 |
 | Bullet solver with packed primitives | Fast rigid bodies for many pieces | **Covered**: AVBD rigid bodies (Newton) | 2 |
 | Tearing and bending metal in Bullet (H22) | Rigid pieces that bend before breaking | **Add**: plastic bending constraints on rigid chunks, for the ship damage shots. **Better** later with Mixed MPM for true metal | 2, 4 |
 | Car destruction tools (H21) | Auto proxies, constraints and fracture for vehicles | **Add** as a preset: "vehicle / ship hull break" with auto proxies | 4 |
 | Active / inactive and auto freeze | Pieces wake on impact, sleep when still | **Add** | 2 |
 | Debris source (secondary dust and chunks) | Emit dust and small debris where pieces break | **Add**: debris and dust emitters driven by impacts, feeding pyro and particles | 3 |
-| Proxy collision geometry | Simple shapes for sims, high-res for render | **Add**: proxy / render geometry pairs on every piece | 2 |
+| Proxy collision geometry | Simple shapes for sims, high-res for render | **Built** for fracture pieces (padded convex proxies, detailed render meshes) | 2 |
 | RBD Bullet guided by animation | Mix keyframed and simulated pieces | **Add** (kinematic to dynamic switch) | 2 |
 | Deforming geometry transfer (post-fracture) | Drive the high-res mesh from the sim | **Covered** in the cache and render export step | 2 |
 

@@ -107,9 +107,14 @@ class AgentPanel(QWidget):
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
         self.progress = QProgressBar()  # what the agent is running right now (a long step, a contact sheet)
-        self.progress.setObjectName("cook")
-        self.progress.setTextVisible(True)
+        self.progress.setObjectName("cook")  # the thin cook bar style: the words go in a label above it
+        self.progress.setTextVisible(False)
         self.progress.hide()
+        self.progress_text = QLabel()
+        self.progress_text.setObjectName("agentProgress")
+        self.progress_text.setWordWrap(True)
+        self.progress_text.hide()
+        lay.addWidget(self.progress_text)
         lay.addWidget(self.progress)
         self.allow = QCheckBox("Let agents work on this scene")
         self.allow.setChecked(True)
@@ -166,11 +171,13 @@ class AgentPanel(QWidget):
         """The agent's running command: a bar while it runs, hidden when it ends (total 0)."""
         if total <= 0:
             self.progress.hide()
+            self.progress_text.hide()
             return
         self.progress.setRange(0, total)
         self.progress.setValue(done)
-        self.progress.setFormat(f"Agent: {message}  ({done} / {total})")
+        self.progress_text.setText(f"Agent is running {message}  ({done} / {total})")
         self.progress.show()
+        self.progress_text.show()
 
     def set_last_undo(self, label: str | None) -> None:
         """The newest undo step: the button undoes it only when an agent made it."""

@@ -120,7 +120,9 @@ def test_link_off_when_the_window_closes(app, tmp_path):
 def test_setup_snippets(app, window):
     w, _ = window
     assert w.agent_panel.copy_claude_setup() == "claude mcp add orrun-fx -- orrunfx-mcp"
-    assert "orrunfx-mcp" in w.agent_panel.copy_hermes_setup()
+    # where orrunfx-mcp isn't on PATH (a venv on the PC runner) Hermes gets python -m orrunfx.mcp instead
+    hermes = w.agent_panel.copy_hermes_setup()
+    assert "orrun-fx" in hermes and ("orrunfx-mcp" in hermes or "orrunfx.mcp" in hermes)
 
 
 def test_which_commands_count_as_edits():
@@ -154,6 +156,9 @@ def test_agent_progress_shows_in_the_panel_and_clears(app, window):
     agent(app, lambda: c.call("step", {"frames": 3}))
     wait(app, lambda: not w.busy)
     assert seen[-1] == (3, 3) and w.worker.agent_progress is None
-    assert w.agent_panel.progress.isHidden()  # gone once the call ended
+    assert w.agent_panel.progress.isHidden() and w.agent_panel.progress_text.isHidden()  # gone once the call ended
+    w.agent_panel.set_progress(2, 5, "contact sheet: frame 2")
+    assert "contact sheet: frame 2" in w.agent_panel.progress_text.text() and "2 / 5" in w.agent_panel.progress_text.text()
+    w.agent_panel.set_progress(0, 0, "")
     h = agent(app, lambda: c.call("sim_health", {}))
     assert h["verdict"] == "ok" and h["frame"] == 3

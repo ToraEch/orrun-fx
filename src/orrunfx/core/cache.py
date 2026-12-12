@@ -93,6 +93,7 @@ class CacheRecorder:
                 "        }",
                 "    }",
             ]
+        out += self._breakables_usda(scene, len(boxes), idents)
         if any("points" in f for f in self.frames):
             fluid = scene.fluids[0]
             width = fluid.spacing
@@ -114,6 +115,62 @@ class CacheRecorder:
         return {"path": str(p), "frames": len(self.frames), "start": start, "end": end}
 
 
+    def _breakables_usda(self, scene, first: int, used: list[str]) -> list[str]:
+        """Each breakable as an Xform of pieces: each piece an animated Xform holding its render mesh, with
+        the broken faces in a GeomSubset named "interior" (bind the inside look to it)."""
+        brs = [b for b in getattr(scene, "breakables", []) if b.solver == "rigid"]
+        if not brs or not all("bodies" in f for f in self.frames):
+            return []
+        from ..destruction.build import break_up, material_of
+
+        out: list[str] = []
+        names = _unique_idents(used + [b.name for b in brs])[len(used):]
+        body = first
+        for b, ident in zip(brs, names, strict=True):
+            fr = break_up(b)
+            mat = material_of(b)
+            out += [
+                f'    def Xform "{ident}" (',
+                f'        customData = {{string orrunfx = "breakable"; string material = "{mat.name}"; '
+                f'string look = "{mat.look}"; string interior = "{mat.interior}"}}',
+                "    )",
+                "    {",
+            ]
+            for p in fr.pieces:
+                k = body + p.index
+                if k >= len(self.frames[0]["bodies"]):
+                    break
+                inner = [int(i) for i in np.nonzero(p.interior)[0]]
+                out += [
+                    f'        def Xform "piece_{p.index:04d}"',
+                    "        {",
+                    "            double3 xformOp:translate.timeSamples = {",
+                    *[f"                {f['frame']}: ({_v(f['bodies'][k, :3])})," for f in self.frames],
+                    "            }",
+                    "            quatf xformOp:orient.timeSamples = {",
+                    *[f"                {f['frame']}: ({_q(f['bodies'][k, 3:])})," for f in self.frames],
+                    "            }",
+                    '            uniform token[] xformOpOrder = ["xformOp:translate", "xformOp:orient"]',
+                    '            def Mesh "geo"',
+                    "            {",
+                    f"                int[] faceVertexCounts = [{', '.join(['3'] * len(p.faces))}]",
+                    f"                int[] faceVertexIndices = [{', '.join(str(int(i)) for i in p.faces.ravel())}]",
+                    f"                point3f[] points = [{', '.join(f'({_v(x)})' for x in p.vertices)}]",
+                    '                uniform token subdivisionScheme = "none"',
+                ]
+                if inner:
+                    out += [
+                        '                def GeomSubset "interior"',
+                        "                {",
+                        '                    uniform token elementType = "face"',
+                        '                    uniform token familyName = "materialBind"',
+                        f"                    int[] indices = [{', '.join(map(str, inner))}]",
+                        "                }",
+                    ]
+                out += ["            }", "        }"]
+            out.append("    }")
+            body += len(fr.pieces)
+        return out
 def _skin_prim(name: str, ident: str, frames: list[dict], faces) -> list[str]:
     """A character's skin: an animated Mesh with the body's faces, or Points for a meshless skin sheet."""
     pts = [f"            {f['frame']}: [{', '.join(f'({_p(x)})' for x in f['skins'][name])}]," for f in frames]

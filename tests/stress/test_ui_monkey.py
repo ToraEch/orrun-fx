@@ -370,7 +370,7 @@ def a_timeline(r, w):
 def a_window(r, w):
     op = r.choice(["resize", "workspace", "workspace_key", "show", "character", "view", "display", "maximize",
                    "maximize_dock", "pin", "palette", "dock", "repeatable", "components", "shading",
-                   "create", "start"])
+                   "create", "start", "menus", "shelf"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
@@ -393,6 +393,18 @@ def a_window(r, w):
             scr.close_screen()
         else:
             scr.new_buttons[r.choice(["fluid_tank_gate", "dam_break"])].click()
+    elif op == "menus":  # Object / Select menu items that act on the scene
+        r.choice([w.toggle_selected_hidden, w.show_all, lambda: w.select_step(r.choice([-1, 1])),
+                  w.act_select_none.trigger])()
+    elif op == "shelf":  # shelf tools, tear-off and back, hide and show
+        pick = r.choice(["tool", "float", "hide"])
+        if pick == "tool":
+            key = r.choice([k for k in w.shelf.buttons if k not in ("character", "cook")])
+            w.shelf.buttons[key].click()
+        elif pick == "float":
+            w.shelf.float_btn.toggle()
+        else:
+            w.set_shelf_visible(not w.shelf_visible())
     elif op == "shading":  # Solid, Lit (film look) or Debug
         w.shading_buttons[r.choice(list(w.shading_buttons))].click()
     elif op == "show":  # mesh, surfels or compare, in any workspace
@@ -590,6 +602,7 @@ def check_consistent(w):
     fresh = G.Graph(graph).cook()
     assert [b.name for b in fresh.rigid_boxes] == [b.name for b in scene.rigid_boxes]
     assert [f.name for f in fresh.fluids] == [f.name for f in scene.fluids]
+    assert [b.name for b in fresh.breakables] == [b.name for b in scene.breakables if b.shape == "box"]
     assert [g.name for g in fresh.gas_sources] == [g.name for g in scene.gas_sources]
 
 

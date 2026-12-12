@@ -33,7 +33,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from ..scene.scene import FluidBlock, GasDomain, GasSource, RigidBox, Scene, Tank
+from ..scene.scene import Breakable, FluidBlock, GasDomain, GasSource, RigidBox, Scene, Tank
 from . import animation as A
 from . import params as P
 from .geometry import GeometryError
@@ -64,19 +64,22 @@ class Bundle:
     fluids: tuple[FluidBlock, ...] = ()
     tanks: tuple[Tank, ...] = ()
     makers: tuple[tuple[str, str], ...] = ()
+    breakables: tuple[Breakable, ...] = ()  # solids that break (destruction); rigid solver
     gas_domains: tuple[GasDomain, ...] = ()
     gas_sources: tuple[GasSource, ...] = ()
 
     def objects(self) -> tuple:
-        return (*self.rigid_boxes, *self.fluids, *self.gas_domains, *self.gas_sources)
+        return (*self.rigid_boxes, *self.breakables, *self.fluids, *self.gas_domains, *self.gas_sources)
 
     def map(self, box: Callable | None = None, fluid: Callable | None = None, tank: Callable | None = None,
-            domain: Callable | None = None, source: Callable | None = None) -> Bundle:
+            breakable: Callable | None = None, domain: Callable | None = None,
+            source: Callable | None = None) -> Bundle:
         return Bundle(
             tuple(box(b) for b in self.rigid_boxes) if box else self.rigid_boxes,
             tuple(fluid(f) for f in self.fluids) if fluid else self.fluids,
             tuple(tank(t) for t in self.tanks) if tank else self.tanks,
             self.makers,
+            tuple(breakable(b) for b in self.breakables) if breakable else self.breakables,
             tuple(domain(d) for d in self.gas_domains) if domain else self.gas_domains,
             tuple(source(g) for g in self.gas_sources) if source else self.gas_sources,
         )
@@ -86,7 +89,8 @@ class Bundle:
         out = Bundle()
         for b in bundles:
             out = Bundle(out.rigid_boxes + b.rigid_boxes, out.fluids + b.fluids, out.tanks + b.tanks,
-                         out.makers + b.makers, out.gas_domains + b.gas_domains, out.gas_sources + b.gas_sources)
+                         out.makers + b.makers, out.breakables + b.breakables, out.gas_domains + b.gas_domains,
+                         out.gas_sources + b.gas_sources)
         return out
 
 
@@ -217,6 +221,53 @@ def _fluid_block(ctx, inputs, p):
     return {"objects": Bundle(fluids=(f,), makers=((ctx.node_id, ctx.node_id),))}
 
 
+_BREAKABLE_DEFAULTS = {
+    "position": (0.0, 0.0, 0.5), "half_extents": (0.5, 0.1, 0.5), "rotation": (0.0, 0.0, 0.0),
+    "material": "concrete", "density": 0.0, "velocity": (0.0, 0.0, 0.0), "pieces": 40, "style": "auto", "seed": 0,
+    "impact": (0.0, 0.0, 0.5), "impact_focus": 0.0, "grain": (0.0, 0.0, 0.0), "detail": 0.05, "strength": 1.0,
+    "glue": "on", "anchored": "on", "sound_material": "auto",
+}  # fmt: skip
+
+
+def breakable_from_params(name: str, p: dict) -> Breakable:
+    """A box-shaped Breakable from a node's parameters (see params.SPECS["breakable"])."""
+    return Breakable(
+        name, tuple(p["position"]), tuple(p["half_extents"]), tuple(p["rotation"]), p["material"],
+        density=p["density"] or None, velocity=tuple(p["velocity"]), pieces=p["pieces"], style=p["style"],
+        seed=p["seed"], impact=tuple(p["impact"]) if p["impact_focus"] > 0 else None,
+        impact_focus=p["impact_focus"] if p["impact_focus"] > 0 else 1.0,
+        grain=tuple(p["grain"]) if any(p["grain"]) else None, detail=p["detail"], strength=p["strength"],
+        glue=p["glue"] == "on", anchored=p["anchored"] == "on", sound_material=p["sound_material"],
+    )
+
+
+def breakable_params(b: Breakable) -> dict:
+    """The node parameters that make this (box-shaped) Breakable: the inverse of breakable_from_params."""
+    return {
+        "position": b.position, "half_extents": b.half_extents, "rotation": b.rotation, "material": b.material,
+        "density": b.density or 0.0, "velocity": b.velocity, "pieces": b.pieces, "style": b.style, "seed": b.seed,
+        "impact": b.impact if b.impact is not None else b.position,
+        "impact_focus": b.impact_focus if b.impact is not None else 0.0,
+        "grain": b.grain if b.grain is not None else (0.0, 0.0, 0.0), "detail": b.detail, "strength": b.strength,
+        "glue": "on" if b.glue else "off", "anchored": "on" if b.anchored else "off",
+        "sound_material": b.sound_material,
+    }  # fmt: skip
+
+
+@node("breakable", "Breakable", "source", "geometry", outputs=[OBJ_OUT], makes="breakable",
+      params=P.SPECS["breakable"], defaults=_BREAKABLE_DEFAULTS)
+def _breakable(ctx, inputs, p):
+    """A solid that breaks: cut into pieces in its material's pattern, glued until forces break the glue."""
+    from ..destruction.build import check
+
+    b = breakable_from_params(ctx.node_id, p)
+    try:
+        check(b)
+    except ValueError as e:
+        raise GraphError(f"node {ctx.node_id!r}: {e}") from None
+    return {"objects": Bundle(breakables=(b,), makers=((ctx.node_id, ctx.node_id),))}
+
+
 @node("tank", "Tank", "source", "attribute", outputs=[OBJ_OUT],
       params={"lo": ParamSpec("Min corner", **_VEC, help="Lower corner of the tank"),
               "hi": ParamSpec("Max corner", **_VEC, help="Upper corner of the tank")},
@@ -253,6 +304,8 @@ def _transform(ctx, inputs, p):
         box=lambda b: replace(b, position=pt(b.position), half_extents=size(b.half_extents)),
         fluid=lambda f: replace(f, lo=pt(f.lo), hi=pt(f.hi), spacing=f.spacing * s),
         tank=lambda k: replace(k, lo=pt(k.lo), hi=pt(k.hi)),
+        breakable=lambda b: replace(b, position=pt(b.position), half_extents=size(b.half_extents),
+                                    scale=b.scale * s, impact=None if b.impact is None else pt(b.impact)),
         domain=lambda d: replace(d, lo=pt(d.lo), hi=pt(d.hi), voxel_size=d.voxel_size * s,
                                  turbulence_size=d.turbulence_size * s),
         source=lambda g: replace(g, center=g.center if g.attach_to else pt(g.center), size=size(g.size),
@@ -269,7 +322,7 @@ def _array(ctx, inputs, p):
     src = _need(inputs, "objects", ctx)
     if src.tanks or src.gas_domains:
         raise GraphError(f"node {ctx.node_id!r}: a tank or gas domain cannot be copied; wire it around the Array")
-    boxes, fluids, gas, makers = [], [], [], list(src.makers)
+    boxes, fluids, breakables, gas, makers = [], [], [], [], list(src.makers)
     used = {o.name for o in src.objects()}
 
     def name(n: str, i: int) -> str:
@@ -288,8 +341,11 @@ def _array(ctx, inputs, p):
         off = tuple(c * i for c in p["offset"])
         boxes += [replace(b, name=name(b.name, i), position=_add(b.position, off)) for b in src.rigid_boxes]
         fluids += [replace(f, name=name(f.name, i), lo=_add(f.lo, off), hi=_add(f.hi, off)) for f in src.fluids]
+        breakables += [replace(b, name=name(b.name, i), position=_add(b.position, off),
+                               impact=None if b.impact is None else _add(b.impact, off)) for b in src.breakables]
         gas += [replace(g, name=name(g.name, i), center=_add(g.center, off)) for g in src.gas_sources]
-    return {"objects": Bundle(tuple(boxes), tuple(fluids), (), tuple(makers), gas_sources=tuple(gas))}
+    return {"objects": Bundle(tuple(boxes), tuple(fluids), (), tuple(makers), tuple(breakables),
+                              gas_sources=tuple(gas))}
 
 
 @node("randomize", "Randomize", "modify", "attribute", inputs=[OBJ_IN], outputs=[OBJ_OUT],
@@ -317,7 +373,34 @@ def _randomize(ctx, inputs, p):
 def _set_density(ctx, inputs, p):
     """Give every object on the wire the same density."""
     return {"objects": _need(inputs, "objects", ctx).map(box=lambda b: replace(b, density=p["density"]),
-                                                         fluid=lambda f: replace(f, density=p["density"]))}
+                                                         fluid=lambda f: replace(f, density=p["density"]),
+                                                         breakable=lambda b: replace(b, density=p["density"]))}
+
+
+_FRACTURE_PARAMS = ("pieces", "style", "seed", "impact", "impact_focus", "detail")
+
+
+@node("fracture", "Fracture", "modify", "attribute", inputs=[OBJ_IN], outputs=[OBJ_OUT],
+      params={k: P.SPECS["breakable"][k] for k in _FRACTURE_PARAMS},
+      defaults={k: _BREAKABLE_DEFAULTS[k] for k in _FRACTURE_PARAMS} | {"impact_focus": 1.0})
+def _fracture(ctx, inputs, p):
+    """Set how every breakable on the wire breaks: piece count, crack pattern, impact point, rough faces."""
+
+    def f(b: Breakable) -> Breakable:
+        return replace(b, pieces=p["pieces"], style=p["style"], seed=p["seed"], detail=p["detail"],
+                       impact=tuple(p["impact"]) if p["impact_focus"] > 0 else None,
+                       impact_focus=p["impact_focus"] if p["impact_focus"] > 0 else 1.0)
+
+    return {"objects": _need(inputs, "objects", ctx).map(breakable=f)}
+
+
+@node("glue", "Glue", "modify", "attribute", inputs=[OBJ_IN], outputs=[OBJ_OUT],
+      params={k: P.SPECS["breakable"][k] for k in ("glue", "strength", "anchored")},
+      defaults={"glue": "on", "strength": 1.0, "anchored": "on"})
+def _glue(ctx, inputs, p):
+    """How strongly every breakable on the wire holds together (times its material's strength)."""
+    return {"objects": _need(inputs, "objects", ctx).map(breakable=lambda b: replace(
+        b, glue=p["glue"] == "on", strength=p["strength"], anchored=p["anchored"] == "on"))}
 
 
 @node("sound_material", "Sound Material", "modify", "attribute", inputs=[OBJ_IN], outputs=[OBJ_OUT],
@@ -325,7 +408,8 @@ def _set_density(ctx, inputs, p):
 def _sound_material(ctx, inputs, p):
     """Say what everything on the wire sounds like when it hits, slides or rolls (steel, wood, glass...).
     The sound engine reads it; the simulation does not."""
-    return {"objects": _need(inputs, "objects", ctx).map(box=lambda b: replace(b, sound_material=p["material"]))}
+    return {"objects": _need(inputs, "objects", ctx).map(box=lambda b: replace(b, sound_material=p["material"]),
+                                                         breakable=lambda b: replace(b, sound_material=p["material"]))}
 
 
 # -- smoke and fire ------------------------------------------------------------------------------
@@ -408,7 +492,7 @@ def _solver(kind):
 
 
 node("rigid_solver", "Rigid Solver", "solver", "filter", inputs=_SOLVER_IN, outputs=_SOLVER_OUT, solver="rigid",
-     help="Simulates the rigid bodies wired into it; tanks wired in are its colliders.")(_solver("rigid"))
+     help="Simulates the rigid bodies and breakable solids wired into it; tanks wired in are its colliders.")(_solver("rigid"))
 node("fluid_solver", "Fluid Solver", "solver", "filter", inputs=_SOLVER_IN, outputs=_SOLVER_OUT, solver="fluid",
      help="Simulates the fluids wired into it; tanks wired in are its colliders.")(_solver("fluid"))
 node("gas_solver", "Gas Solver", "solver", "filter", inputs=_SOLVER_IN, outputs=_SOLVER_OUT, solver="gas",
@@ -432,6 +516,7 @@ class Cooked:
     tank: Tank | None = None
     rigid_boxes: list[RigidBox] = field(default_factory=list)
     fluids: list[FluidBlock] = field(default_factory=list)
+    breakables: list[Breakable] = field(default_factory=list)
     gas_domains: list[GasDomain] = field(default_factory=list)
     gas_sources: list[GasSource] = field(default_factory=list)
     coupling: list[dict[str, str]] = field(default_factory=list)
@@ -446,6 +531,10 @@ class Cooked:
         scene.fluids = list(self.fluids)
         scene.gas_domains = list(self.gas_domains)
         scene.gas_sources = list(self.gas_sources)
+        # modeled solids from files live in the scene itself until meshes travel on the graph's wires
+        mine = {b.name for b in self.breakables}
+        scene.breakables = list(self.breakables) + [b for b in scene.breakables
+                                                    if b.shape == "mesh" and b.name not in mine]
         # rules between solvers the graph does not make yet (cloth, animated colliders) stay as they are
         kept = [r for r in scene.coupling if r["source"] not in SOLVER_KINDS or r["target"] not in SOLVER_KINDS]
         scene.coupling = [dict(r) for r in self.coupling] + [r for r in kept if r not in self.coupling]
@@ -947,7 +1036,8 @@ class Graph:
         names: dict[str, Any] = {}
         for kind, s in by_kind.items():
             b: Bundle = s["bundle"]
-            groups = {"rigid": b.rigid_boxes, "fluid": b.fluids, "gas": (*b.gas_domains, *b.gas_sources)}
+            groups = {"rigid": (*b.rigid_boxes, *b.breakables), "fluid": b.fluids,
+                      "gas": (*b.gas_domains, *b.gas_sources)}
             mine = groups[kind]
             other = [o for k, objs in groups.items() if k != kind for o in objs]
             if other:
@@ -967,6 +1057,8 @@ class Graph:
                     res.gas_domains.append(o)
                 elif isinstance(o, GasSource):
                     res.gas_sources.append(o)
+                elif isinstance(o, Breakable):
+                    res.breakables.append(o)
                 else:
                     (res.rigid_boxes if kind == "rigid" else res.fluids).append(o)
             for t in (b.tanks if kind != "gas" else ()):  # the gas has no tank (its domain is its box)
@@ -1158,6 +1250,9 @@ def graph_from_scene(scene: Scene) -> dict:
         g.add_node("rigid_box", b.name, {"position": b.position, "half_extents": b.half_extents,
                                          "density": b.density, "velocity": b.velocity,
                                          "sound_material": b.sound_material}, [0.0, 0.0])
+    graph_breakables = [b for b in scene.breakables if b.shape == "box"]
+    for b in graph_breakables:
+        g.add_node("breakable", b.name, breakable_params(b), [0.0, 0.0])
     for f in scene.fluids:
         g.add_node("fluid_block", f.name, {"lo": f.lo, "hi": f.hi, "spacing": f.spacing, "density": f.density,
                                            "viscosity": f.viscosity}, [0.0, 0.0])
@@ -1169,12 +1264,12 @@ def graph_from_scene(scene: Scene) -> dict:
         g.add_node("gas_source", src.name, {f: getattr(src, f) for f in P.SPECS["gas_source"]}, [0.0, 0.0])
     tank = g.add_node("tank", free("tank"), {"lo": scene.tank.lo, "hi": scene.tank.hi}, [0.0, 0.0]) if scene.tank else None
     gas = (*scene.gas_domains, *scene.gas_sources)
-    kinds = [k for k, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids), ("gas", gas))
+    kinds = [k for k, objs in (("rigid", [*scene.rigid_boxes, *graph_breakables]), ("fluid", scene.fluids), ("gas", gas))
              if objs or any(k in (r["source"], r["target"]) for r in scene.coupling)]
     solver = {k: g.add_node(f"{k}_solver", free(f"{k}_solver"), pos=[0.0, 0.0]) for k in kinds}
     # fresh source nodes into their solver: valid by construction, so skip connect()'s checks,
     # which scan every wire and made building a 10k-object graph quadratic
-    for objs, k in ((scene.rigid_boxes, "rigid"), (scene.fluids, "fluid"), (gas, "gas")):
+    for objs, k in (([*scene.rigid_boxes, *graph_breakables], "rigid"), (scene.fluids, "fluid"), (gas, "gas")):
         g.links.extend({"from": o.name, "out": "objects", "to": solver[k], "in": "objects"} for o in objs)
     if kinds:
         out = g.add_node("output", free("output"), pos=[0.0, 0.0])

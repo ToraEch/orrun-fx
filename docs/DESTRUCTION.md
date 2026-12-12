@@ -1,0 +1,131 @@
+# Destruction
+
+Solids that break, bend and crumple: concrete walls that crack and fall in chunks, glass that shatters
+from the point of impact, timber that splinters, stone that splits into slabs, welded and bolted parts that
+tear loose, and ship hull plating that dents and folds. Everything here is free and open (our own code on
+NVIDIA Warp and Newton, plus manifold3d, Apache-2.0), runs on the CPU and on an RTX card, and is driven
+from the node graph, the command API and MCP like every other effect.
+
+Roadmap: phase 2 "Rigid destruction" and the destruction rows of [FEATURE_PARITY.md](FEATURE_PARITY.md).
+Modeling for it: [SIM_READY_MODELING.md](SIM_READY_MODELING.md).
+
+## How it works
+
+```
+ solid (box or closed mesh) ──fracture──▶ pieces + facets ──▶ rigid bodies (convex proxies)
+                                                   │
+                                                   └──▶ glue bonds (strength = material x facet area)
+ every rigid substep:  Newton step (contacts) ──▶ glue solve (XPBD, colour by colour) ──▶ break check
+```
+
+### 1. Material fracture (`destruction/fracture.py`)
+
+A closed solid is cut into Voronoi cells with exact mesh booleans (manifold3d). Cells are cut nearest plane
+first and planes beyond the cell are skipped, so a cut is exact and close to linear in the piece count. A
+hollow or bent solid is fine: cells that fall apart into several bits become several pieces.
+
+How the seeds are laid out decides the look:
+
+| Style | Seeds | Looks like |
+| --- | --- | --- |
+| `voronoi` | spread evenly | plain chunks |
+| `concrete` | crowd round the impact; some bring a cluster of small seeds | big chunks with crumbs, rough near the hit |
+| `glass` | on rings and straight spokes round the impact, one layer through the pane | radial shards, small at the hit and long away from it |
+| `wood` | cells measured in a space squashed along the grain | long splinters along the grain |
+| `stone` | cells measured in a space stretched across the bedding | flat slabs |
+
+`auto` takes the material's own style. Squashed spaces are affine maps, so cuts stay flat and every piece
+of a convex solid stays convex.
+
+**Broken faces** are subdivided and pushed in and out by noise (`detail`, a share of the piece size). The push
+at a point is one smooth function of where the point is, along its crack's normal, fading to nothing at every
+crease, so the two sides of a crack move together whatever their triangles are: glued neighbours fit exactly
+before they break. Broken faces are flagged, so renders give them the material's inside look.
+
+**Collision proxies:** each piece collides as the convex hull of its flat-cut shape, pulled in by 2 mm
+(`padding`) so glued neighbours do not touch. Renders use the detailed pieces.
+
+### 2. Breakable glue (`destruction/glue.py`)
+
+Touching pieces are glued at their shared facet; pieces resting on the ground or the tank floor are glued
+to it (`anchored`). Each bond is an XPBD constraint (Müller et al. 2020) that locks position and rotation,
+solved right after Newton's rigid step. Bonds are split into colour groups that share no body, so a colour
+is one kernel launch with no races, and a run gives the same result every time.
+
+Because XPBD keeps each bond's Lagrange multiplier, the force a bond carries is known exactly
+(`F = lambda / dt^2`). A test hangs two cubes and reads both weights and the lever-arm torque to within 3 %.
+A bond breaks when it is pulled apart past `tensile x area`, crushed past `compressive x area`, sheared past
+`shear x area` or bent past `tensile x area^1.5 / 6`. Loads spread through the network by themselves, so
+cracks run: the bonds near a hit break, their neighbours take the load, and the break travels until the
+load drops below what the bonds hold. Every break is recorded with its substep and why it failed.
+
+Bond stiffness is the real one (`E A / L`), softened together per object only as far as the solver needs to
+converge. That keeps loads splitting between bonds in proportion to their real stiffness: a big facet
+carries more than a sliver. With rigid bonds the split would follow the order they are solved in.
+
+Strengths are the bulk material's (table below). A wall of fist-sized concrete chunks therefore takes the
+force a real wall would. `strength` scales them per object. Pre-fractured pieces make strength depend on piece
+size (bigger facets hold more), as in every pre-fracture tool; crowd pieces round the hit with `impact_focus`
+for an easier, more local break.
+
+| Material | Density | E | Tensile | Behaviour | Style | Sound |
+| --- | --- | --- | --- | --- | --- | --- |
+| concrete | 2400 | 30 GPa | 3 MPa | crumble | concrete | concrete |
+| brick | 1900 | 15 GPa | 2 MPa | brittle | concrete | stone |
+| stone | 2700 | 50 GPa | 8 MPa | brittle | stone | stone |
+| glass | 2500 | 70 GPa | 40 MPa | brittle | glass | glass |
+| cast_iron | 7200 | 100 GPa | 200 MPa | brittle | voronoi | iron |
+| timber | 600 | 11 GPa | 40 MPa | splinter | wood | wood |
+| plasterboard | 700 | 2 GPa | 1 MPa | brittle | concrete | plastic |
+| sheet_steel, aluminium, titanium | | | | ductile | (crumple, phase D4) | |
+
+A bond never pushes harder than it can hold: inside the solve its impulse is capped at its strength, and a bond
+that reaches the cap breaks. Without the cap the substep in which a bond fails would still apply the full,
+too-large force and fling its pieces.
+
+**Energy.** Newton's XPBD averages contact corrections over each body's contacts (Jacobi). With few iterations
+that hands energy and momentum to small pieces squeezed between a heavy body and their glued neighbours: a
+concrete wall of 60 pieces hit by a 210 kg block at 9 m/s gained 30 % energy at 8 iterations. Scenes with
+breakables therefore run the rigid solver at 32 iterations (`BREAKABLE_ITERATIONS`); the same hit then ends
+with no more energy than it started with (anchored wall: 8.5 kJ before, at most 8.6 kJ after, falling as pieces
+settle). Unglued boxes in the same hit gain about 7 %, a limit of Newton's contacts that D5 checks again on
+the GPU.
+
+Measured on the CPU (`tests/destruction`): a 1.2 x 0.2 x 1 m concrete wall in 25 pieces stands still under
+its own weight; a 210 kg steel block at 2, 4, 8 and 16 m/s breaks 4, 11, 18 and 48 of its 91 bonds.
+
+### In the app, the graph and the API
+
+- **Nodes:** Breakable (a box-shaped solid with all its settings), Fracture (sets piece count, style, impact and
+  rough faces for every breakable on its wire), Glue (strength, anchoring, on/off). Breakables go into the
+  Rigid Solver with the rigid boxes, so pieces and boxes hit each other.
+- **Commands / MCP:** `create_object(kind="breakable", ...)`; `shape="mesh"` with `source` (OBJ, USD, glTF) or
+  inline `points` and `triangles` breaks a modeled solid (it lives in the scene until meshes travel on graph
+  wires). `get_scene_stats()["rigid"]["breakables"]` gives pieces, bonds and broken bonds;
+  `list_materials()["structural"]` the materials.
+- **Viewport:** pieces are drawn as they move, with broken faces in a darker tone. The status bar counts broken
+  bonds.
+- **Caches:** `export_cache` writes each piece as an animated mesh with its broken faces in a GeomSubset named
+  `interior`.
+
+## Phases
+
+One pull request per finished phase.
+
+| Phase | What | Status |
+| --- | --- | --- |
+| D1 | Material fracture (styles, rough broken faces, proxies), breakable glue in the rigid solver, nodes, commands, caches, viewport | **Built** |
+| D2 | Constraint networks: hinges, ball and cone-twist joints, springs (soft glue), welds along seams and bolts that pop one by one; sim-ready USD import (UsdPhysics joints with `physics:breakForce` / `breakTorque`, `orrun:` materials) | next |
+| D3 | Impact debris and dust: secondary chunks and dust points emitted where bonds break and pieces hit, feeding pyro later; fracture and debris events drive the sound engine (crack bursts, debris ticks); pieces as colliders for fluid and cloth with their real shapes | |
+| D4 | Plastic metal crumple for hull damage: an elastoplastic thin-shell solver (stretch and bend yield, rest shape that remembers dents, tearing along welds) for sheet steel and aluminium plating, driving the sound engine's crumple synthesis (`audio/modal/crumple.py`, `shell.py`) | |
+| D5 | Destruction gate: a hull section breaks apart on impact while a strapped-in pilot is thrown about; cloth collides with debris through the coupler (ROADMAP phase 2 gate) | |
+
+## Known limits (now)
+
+- Fluid and cloth coupling still see each piece as its box (the `BoxColliders` interface); D3 gives them the
+  real shapes.
+- Pieces are convex hulls of their cells for collision; a piece of a hollow solid that is not convex collides as its
+  hull.
+- Pieces exist from frame 0 (pre-fracture). Fracture computed at the moment of impact (dynamic fracture) is a
+  later step; `impact` gives the same look when the hit point is known.
+- Bonds break; they do not yet bend for good. Ductile metal comes in D4.

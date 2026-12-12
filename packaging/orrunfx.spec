@@ -37,7 +37,7 @@ if importlib.util.find_spec("splatchar") is not None:
     hidden += h
     datas += collect_data_files("splatchar", includes=["data/*.json", "data/NOTICE.md"])
     hidden += collect_submodules("splatchar", filter=lambda n: not n.startswith("splatchar.mcp_server"))
-hidden += collect_submodules("orrunfx") + collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli")) + ["OpenGL.platform.win32", "OpenGL.arrays.numpymodule"]
+hidden += collect_submodules("orrunfx") + collect_submodules("mcp", filter=lambda n: not n.startswith("mcp.cli")) + ["OpenGL.platform.win32", "OpenGL.arrays.numpymodule", "manifold3d"]
 
 icon = os.path.join(here, "build", "orrunfx.ico")
 
