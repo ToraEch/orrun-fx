@@ -60,8 +60,10 @@ def family_create(path: str, name: str = "Family", species: str = "human", asset
 
 @command
 def family_species(path: str) -> dict:
-    """The family's species: every trait with its kind, heritability, label, crossover sharpness and range."""
-    return _load(path).species.to_json()
+    """The family's species: every trait with its kind, heritability, label, crossover sharpness and range,
+    and the age, sex and health sliders with their ranges."""
+    sp = _load(path).species
+    return {**sp.to_json(), "sliders": sp.sliders().to_json() if sp.has_sliders() else {}}
 
 
 @command
@@ -73,15 +75,20 @@ def family_add_founder(
     traits: dict | None = None,
     demo_seed: int = -1,
     height: float = 0.0,
+    modifiers: dict | None = None,
 ) -> dict:
     """Add a hand-made member. ``mesh``: an OBJ of its rest body on the species topology (default the
     species base; ``demo_seed`` >= 0 makes a random demo face instead). ``traits``: {trait: value} for
-    colours, numbers, choices and seeds, e.g. {"skin_tone": [62, 14, 20], "eye_colour": [35, 6, 22]}."""
+    colours, numbers, choices and seeds, e.g. {"skin_tone": [62, 14, 20], "eye_colour": [35, 6, 22]}.
+    ``modifiers``: how old, which sex and how healthy the body and colours given are, e.g. {"age": 70,
+    "sex": 1, "weight": 0.5}; they are taken off so children inherit the neutral adult."""
+    from ..commands import _json
+
     fam = _load(path)
     t = _traits(fam, traits)
     if height:
         t["height"] = height
-    fam.add_founder(member, _body_from(fam, mesh, demo_seed, height), name, **t)
+    fam.add_founder(member, _body_from(fam, mesh, demo_seed, height), name, _json(modifiers, {}), **t)
     fam.save(path)
     return fam.summary(member)
 
@@ -136,6 +143,27 @@ def family_set_member(
     changed = fam.changes(before)
     fam.save(path)
     return {"member": fam.summary(member), "changed": changed}
+
+
+@command
+def family_set_modifiers(
+    path: str,
+    member: str,
+    age: float = -1.0,
+    sex: float = -9.0,
+    weight: float = -9.0,
+    fitness: float = -9.0,
+    frailty: float = -1.0,
+) -> dict:
+    """Age, sex and health sliders for one member, applied on top of what it inherited (never passed on).
+    age 0..100 years, sex -1 female .. +1 male, weight and fitness -1 .. +1, frailty 0 .. 1 (ill health).
+    Omitted sliders keep their value. Returns the member's standing height and colours as they look."""
+    fam = _load(path)
+    mods = {"age": age, "sex": sex, "weight": weight, "fitness": fitness, "frailty": frailty}
+    keep = {"age": -1.0, "sex": -9.0, "weight": -9.0, "fitness": -9.0, "frailty": -1.0}
+    fam.set_modifiers(member, **{k: v for k, v in mods.items() if v != keep[k]})
+    fam.save(path)
+    return fam.summary(member)
 
 
 @command

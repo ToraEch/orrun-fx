@@ -112,6 +112,7 @@ class Species:
             raise ValueError("group weights must be (G, V) and add up to 1 on every vertex")
         self._gsum = np.maximum(self.groups.sum(1), 1e-12)
         self._population = None
+        self._sliders = None
 
     # --- layers
     @property
@@ -149,6 +150,19 @@ class Species:
         p = self.base + dev
         p[:, 2] -= p[:, 2].min()
         return p * (float(height) / height_of(p))
+
+    def sliders(self):
+        """Age, sex and health sliders for this species (``modifiers.py``), built once."""
+        if self._sliders is None:
+            from .modifiers import HumanModifiers
+
+            if self.meta.get("topology") != "mhr":
+                raise ValueError(f"the {self.name} species has no age, sex or health sliders")
+            self._sliders = HumanModifiers(self)
+        return self._sliders
+
+    def has_sliders(self) -> bool:
+        return self.meta.get("topology") == "mhr"
 
     def population(self) -> tuple[np.ndarray, np.ndarray]:
         """Variation modes as (detail fields (M, V, 3), proportions (M, G, 3)); a random combination with

@@ -54,6 +54,26 @@ trait (`family_set_trait --mode override`) or a child's controls returns the lis
 traits changed, which the UI uses to refresh. Status per trait (`own`, `inherit` + picked parent, `pin`,
 `signature`, `freeze`, `override`, `mutation`) drives the override badges.
 
+## Age, sex and health
+
+Every member is inherited as a **neutral adult** (age 30, sex 0, average weight, fitness and health). Its own
+sliders are applied on top and are never passed on (`family/modifiers.py`):
+
+| Slider | Range | What it does |
+|---|---|---|
+| age | 0..100 years | Under 18: standing height from growth charts, larger head (head-size charts), shorter legs, smaller lower face and nose. Over 40: ears and nose grow, jowls and cheeks drop, lips thin, a few cm of height lost, hair greys from 35. |
+| sex | -1 female .. +1 male | brow ridge, jaw and chin, nose size, lips, shoulders against hips, neck; height +-6.5 cm |
+| weight | -1 .. +1 | belly, hips, thighs, arms, back, neck, under the chin, cheeks |
+| fitness | -1 .. +1 | shoulders, chest, arms, thighs up; belly down |
+| frailty | 0 .. 1 | hollow cheeks and temples, sunken eyes, thinner limbs and trunk, paler skin |
+
+So a child, a grandparent, an opposite-sex sibling, a soldier brother and a sick sister all keep the family
+face. A founder made from an aged or heavy body is given its sliders and **neutralised** first: the sliders run
+backwards (a reverse pass, then refined until running forwards lands on the given body, under 0.2 mm), so
+children inherit the person, not the age or the lifestyle. The numbers are anthropometric approximations, not
+a fitted model; they all live in `modifiers.py`. The exported skeleton is refitted to the final body, so a
+five-year-old gets a five-year-old's skeleton.
+
 ## Files and output
 
 A family is a folder: `family.json` (members, parents, controls, signature) and `values.npz` (founder bodies,
@@ -66,17 +86,17 @@ relative size, in each member's skin tone).
 ```
 splatchar family-create --path fam
 splatchar family-add-founder --path fam --member mum --mesh mum.obj --traits '{"skin_tone": [70, 12, 18]}'
-splatchar family-add-founder --path fam --member dad --mesh dad.obj --height 1.86
+splatchar family-add-founder --path fam --member dad --mesh dad.obj --height 1.86 --modifiers '{"age": 62, "sex": 1}'
 splatchar family-add-child --path fam --member kid --parents mum,dad --seed 3
 splatchar family-set-trait --path fam --member kid --trait nose_tip --mode pin --parent mum
+splatchar family-set-modifiers --path fam --member kid --age 7 --sex -1
 splatchar family-render --path fam --out-png family.png
 ```
 
 ## Phases
 
 1. Inheritance core (this): species, regions, heritability, controls, live links, export, commands.
-2. Age, sex and health on top: each member is inherited as a neutral adult, then its own sliders are applied,
-   so a child, a grandparent or an opposite-sex sibling still match.
+2. Age, sex and health on top (above).
 3. Other species from a species file: any mesh, its regions, choice and seed traits (plate layouts, crown
    shapes, eye-mask patterns).
 

@@ -74,7 +74,7 @@ def render_sheet(
     rows = []
     for mid in ids:
         pts = family.body(mid)
-        vals = family.resolve()[mid]["values"]
+        vals = family.appearance(mid)
         col = lab_to_srgb(vals["skin_tone"]) if "skin_tone" in vals else np.array([0.8, 0.7, 0.6])
         if region == "head" and "head" in sp.group_names:
             w = sp.groups[sp.group_names.index("head")]
