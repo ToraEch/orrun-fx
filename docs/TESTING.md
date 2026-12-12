@@ -21,3 +21,16 @@ ORRUNFX_STRESS_SEEDS=37 ORRUNFX_STRESS_STEPS=250 python -m pytest -q tests/stres
 Every PR runs three short sessions plus targeted bursts (rapid undo/redo, 60 nodes, keys hammered while cooking). `ui-stress.yml` runs 30 fresh seeds of 300 actions on Windows and Linux nightly and on every merge to main.
 
 Bugs it found when it was added: a property field for an object that a queued undo had removed, a stale selection after a node edit, fast repeated adds picking the same name, the viewport drawing a scene the worker was changing, and `create_object` changing the graph and then reporting failure when the solver was cut off from the Output.
+
+## What runs where (CI)
+
+To keep pull requests to about 10 minutes:
+
+| | Pull request | Merge to main and nightly |
+| --- | --- | --- |
+| Linux tests (Python 3.12, 3.13) | full | full |
+| Windows tests | Python 3.13, `-m "not slow"` | full, Python 3.12 and 3.13 |
+| Installer build, install, self-test | only if `packaging/`, `pyproject.toml`, `src/orrunfx/app/`, `src/orrunfx/components/` or the workflow changed | always |
+
+Windows tests run on the PC's spare runner when it is free (see docs/CLOUD_GPU.md). Main's branch
+protection requires only the checks every pull request reports; a skipped installer job counts as passed.

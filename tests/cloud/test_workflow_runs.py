@@ -65,3 +65,25 @@ def test_apt_update_skips_the_microsoft_repo(path):
     for line in path.read_text(encoding="utf-8").splitlines():
         if "apt-get update" in line:
             assert "rm -f /etc/apt/sources.list.d/microsoft-prod.*" in line, (path.name, line)
+
+
+def test_pull_requests_get_a_quick_windows_check():
+    path = next(p for p in WORKFLOWS if p.name == "tests.yml")
+    data, on = _load(path)
+    assert "schedule" in on  # nightly full run
+    win = data["jobs"]["test-windows"]
+    assert win["strategy"]["matrix"]["python"] == (
+        "${{ fromJSON(github.event_name == 'pull_request' && '[\"3.13\"]' || '[\"3.12\", \"3.13\"]') }}")
+    run = win["steps"][-1]["run"]
+    assert '-m "not slow"' in run and "pull_request" in run
+
+
+def test_installer_on_prs_only_when_its_inputs_change():
+    data, _ = _load(next(p for p in WORKFLOWS if p.name == "windows-app.yml"))
+    job = data["jobs"]["installer"]
+    assert job["name"] == "build, install and self-test"  # required check name on main
+    assert job["needs"] == "changes" and job["if"] == "needs.changes.outputs.installer == 'true'"
+    script = data["jobs"]["changes"]["steps"][0]["run"]
+    for path in ("packaging/", "pyproject", "src/orrunfx/app/", "windows-app"):
+        assert path in script
+    assert 'installer=true" >> "$GITHUB_OUTPUT"; exit 0' in script  # pushes to main always build

@@ -1,14 +1,18 @@
 name: tests
 
+# Pull requests get a quick Windows check (one Python, no slow simulations); merges to main and the
+# nightly run the full Windows suite on both Pythons. Linux always runs everything.
 on:
   push:
     branches: [main]
   pull_request:
+  schedule:
+    - cron: "37 10 * * *"  # nightly full run
 
 # One run per PR and one for main: a newer commit cancels the older run still going (on main the
 # newest merge covers the older ones, and every PR already passed these checks before merging).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
+  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || 'run' }}-${{ github.ref }}
   cancel-in-progress: true
 
 permissions:
@@ -72,7 +76,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        python: ["3.12", "3.13"]
+        python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.13"]' || '["3.12", "3.13"]') }}
     env:
       QT_QPA_PLATFORM: offscreen
     defaults:
@@ -97,7 +101,12 @@ jobs:
       - name: Install
         run: python -m pip install -e ".[dev]"
       - name: Tests, UI tests and phase-1 gate (CPU)
-        run: python -m pytest -q
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            python -m pytest -q -m "not slow" --durations=15   # quick check; main and nightly run it all
+          else
+            python -m pytest -q --durations=15
+          fi
 
   zozo:
     # The ZOZO contact solver is a core cloth backend: build its CPU backend from a pinned commit and run
