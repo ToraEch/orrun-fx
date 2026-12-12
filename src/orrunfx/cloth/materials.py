@@ -39,6 +39,10 @@ class SheetMaterial:
     friction: float = 0.5
     thickness: float = 0.002
     look: str = ""
+    # bending stiffness along the weft (folding lines that run along the pattern's v) and along the
+    # warp, as multiples of ``bend``: a twill, a canvas or a quilted shell folds more easily one way
+    bend_weft_scale: float = 1.0
+    bend_warp_scale: float = 1.0
 
 
 @dataclass(frozen=True)

@@ -613,7 +613,15 @@ class ZozoClothSolver:
         o.param.set("model", "stvk")
         o.param.set("young-mod", m.stretch / m.areal_density)
         o.param.set("poiss-rat", min(m.poisson, 0.49))
-        o.param.set("bend", BEND_SCALE * m.bend / m.areal_density)
+        bend = BEND_SCALE * m.bend / m.areal_density
+        su, sv = float(m.bend_weft_scale), float(m.bend_warp_scale)
+        if su <= 0 or sv <= 0:
+            raise ValueError(f"material {m.name!r}: bending scales must be positive")
+        # ZOZO adds directional stiffness on top of an isotropic part, along UV x (our u, weft) and y (v)
+        base = min(su, sv)
+        o.param.set("bend", bend * base)
+        if su != sv:
+            o.param.set("bend-warp", bend * (su - base)).set("bend-weft", bend * (sv - base))
         o.param.set("friction", m.friction)
         o.param.set("contact-gap", min(1.0e-3, 0.25 * h))
 
@@ -628,6 +636,8 @@ class ZozoClothSolver:
         if not np.all((shrink >= 0.3) & (shrink <= 1.5)):
             raise ValueError(f"garment {g.name!r}: shrink {shrink.tolist()} is outside 0.3 to 1.5")
         shrinks = bool(np.any(shrink != 1.0))
+        m0 = mats.sheet(g.panels[0].material)
+        needs_uv = shrinks or m0.bend_weft_scale != m0.bend_warp_scale
         if g.pressure:
             if g.pressure < 0:
                 raise ValueError(f"garment {g.name!r}: pressure must not be negative")
@@ -640,8 +650,8 @@ class ZozoClothSolver:
                 nrm = np.cross(x[t[:, 1]] - x[t[:, 0]], x[t[:, 2]] - x[t[:, 0]]).sum(axis=0)
                 if np.dot(nrm, x[np.unique(t)].mean(axis=0) - mid) < 0:
                     gm.triangles[sel] = t[:, [0, 2, 1]]
-        if shrinks:
-            # ZOZO reads shrink in the UV frame, so the panel's pattern coordinates go along as UVs
+        if needs_uv:
+            # ZOZO reads shrink and directional bending in the UV frame, so the pattern coordinates go along as UVs
             app.asset.add.tri(g.name, np.hstack([gm.positions, gm.rest]), gm.triangles)
         else:
             app.asset.add.tri(g.name, gm.positions, gm.triangles)
@@ -685,9 +695,12 @@ class ZozoClothSolver:
     def _add_strap(self, app, zs, s: Strap, start: int) -> int:
         m = strip_mesh(s.width, strap_length(s), s.resolution, s.holes)
         pos = lay_strap(s, m.uv)
-        app.asset.add.tri(s.name, pos, m.triangles)
-        o = zs.add(s.name)
         mat = mats.sheet(s.material)
+        if mat.bend_weft_scale != mat.bend_warp_scale:  # directional bending is read in the UV frame
+            app.asset.add.tri(s.name, np.hstack([pos, m.uv]), m.triangles)
+        else:
+            app.asset.add.tri(s.name, pos, m.triangles)
+        o = zs.add(s.name)
         self._sheet_params(o, mat, s.resolution)
         if s.path:
             # laid along a path it is bent but not stretched: it rests straight and flat

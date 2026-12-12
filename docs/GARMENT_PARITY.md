@@ -54,7 +54,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | --- | --- | --- | --- |
 | Fabric presets (cotton, denim, silk, leather and more) | Starting points for common fabrics | **Built**: material library with SI units per area, `list_materials` | 2 |
 | Stretch weft / warp, shear | Anisotropic in-plane stiffness | **Add**: anisotropic membrane (separate weft, warp and shear), with grain direction per panel. Newton's Style3D solver supports this; VBD needs an anisotropic energy | 2 |
-| Bending weft / warp / bias | Anisotropic bending | **Add** with grain direction | 2 |
+| Bending weft / warp / bias | Anisotropic bending | **Built** for weft and warp on ZOZO: `SheetMaterial.bend_weft_scale / bend_warp_scale` (the pattern's u is the weft); a flap droops less along its stiff grain, and the same both ways when even (`tests/cloth/test_grain.py`). **Add**: bias, and a grain angle per panel | 2 |
 | Buckling ratio and buckling stiffness | Softer bending once fabric starts to fold, for fine wrinkles | **Add**: buckling model (reduced compression and bending past a threshold). Key for realistic small wrinkles | 2 |
 | Internal damping, density, friction, thickness | Motion and contact feel | **Built**: damping, areal density, friction, thickness per material | 2 |
 | Shrinkage weft / warp, keyframable (2025.2) | Shrink or grow fabric, often animated | **Built** per garment: `shrink_weft` / `shrink_warp`, applied while sewing on ZOZO (a belt cinches a tunic). **Add**: per panel and keyframed over the shot | 2 |
