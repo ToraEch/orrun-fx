@@ -43,3 +43,16 @@ def test_only_main_publishes_the_pod_image():
 def test_other_labels_do_not_start_a_run(name, label):
     text = next(p for p in WORKFLOWS if p.name == name).read_text(encoding="utf-8")
     assert f"github.event.label.name == '{label}'" in text
+
+
+def test_windows_tests_keep_required_names_and_fall_back_to_github():
+    data, _ = _load(next(p for p in WORKFLOWS if p.name == "tests.yml"))
+    win = data["jobs"]["test-windows"]
+    assert win["name"] == "windows-latest / Python ${{ matrix.python }}"  # main requires these check names
+    assert win["runs-on"] == "${{ fromJSON(needs.where.outputs.windows) }}"
+    pick = data["jobs"]["where"]["steps"][-1]
+    assert "pick-ci" in pick["run"] and pick["env"]["GH_RUNNER_PAT"].startswith("${{ secrets.")
+    # setup-python's MSI installer needs admin on the PC: there Python comes from uv instead
+    steps = {s.get("uses", s.get("name")): s.get("if") for s in win["steps"]}
+    assert steps["actions/setup-python@v5"] == "runner.environment == 'github-hosted'"
+    assert steps["astral-sh/setup-uv@v6"] == "runner.environment == 'self-hosted'"
