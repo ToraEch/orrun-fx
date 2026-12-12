@@ -24,7 +24,7 @@ from .color import write_png
 from .fit import shading_leak
 from .lighting import Lighting
 from .raster import rasterize_mesh, triangulate
-from .render import pose_points, render, splat_view
+from .render import pose_points, render
 
 MAX_HOLES = 0.005
 MAX_LEAK = 0.3
@@ -73,7 +73,12 @@ def relight_check(
 ) -> dict:
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    poses = poses or default_poses(ch)
+    from ..sheet import SheetSplats
+    from .bindings import make_view_fn, rest_points_of
+
+    sheet_bound = isinstance(ch.splats, SheetSplats)
+    poses = {"rest": {}} if sheet_bound else (poses or default_poses(ch))
+    view_fn = make_view_fn(rest_points_of(ch), ch.sheet, fitting=False)
     lts = [Lighting.from_spec(lt, base_dir) for lt in lightings]
     names = [lt if isinstance(lt, str) else Lighting.from_spec(lt, base_dir).name for lt in lightings]
     s = ch.splats
@@ -86,7 +91,7 @@ def relight_check(
     for pname, spec in poses.items():
         posed = pose_points(ch, spec)
         pts = rest if posed is None else posed
-        sv = splat_view(rest, posed, s)
+        sv = view_fn(posed, None, s)
         smin, smax = min(smin, float(sv.stretch.min())), max(smax, float(sv.stretch.max()))
         row = []
         for az in views:
@@ -105,7 +110,7 @@ def relight_check(
     sheet = np.concatenate(rows, 0)
     sheet_path = out / "relight_check.png"
     write_png(sheet_path, sheet)
-    leak = shading_leak(rest, s, lts)
+    leak = shading_leak(rest_points_of(ch), s, lts, view=view_fn(None, None, s))
     ok = worst_holes <= MAX_HOLES and leak <= MAX_LEAK
     return {
         "ok": ok,
@@ -117,4 +122,5 @@ def relight_check(
         "max_shading_leak": MAX_LEAK,
         "stretch_range": [round(smin, 3), round(smax, 3)],
         "renders": results,
+        "note": "sheet-bound skin: rest pose only until posed sheets come from the flesh solver" if sheet_bound else "",
     }

@@ -12,7 +12,12 @@ Because a splat's colour is `albedo * D + S` (D and S from lighting and geometry
 
 ## Independent of binding
 
-Fitting and rendering only need each splat's posed placement, shape and local frame (`render.SplatView`). The default comes from the v0.1 triangle binding; a binding that rides a simulated skin sheet on the muscle field (format v0.2) passes its own `view_fn` to `fit_appearance` and the fitted normals are stored in that binding's local frame. Stretch density and wrinkles take their stretch from whatever deformation gradient the binding provides.
+Fitting and rendering only need each splat's posed placement, shape and local frame (`render.SplatView`), and a neighbourhood for smoothing. `appearance.bindings` provides both for the two bindings of format v0.2:
+
+- **Triangle binding** (`SplatSet`): splats ride body-mesh triangles; neighbours share body points; shading normals live in the triangle frame.
+- **Sheet binding** (`SheetSplats`, field-riding skin, the main path): splats ride skin-sheet particles; neighbours share particles; shading normals live in the surfel's own frame (`splatchar:normal` is written for both).
+
+Fitting, rendering, captures and the gate work on sheet-bound skin at rest. Posed sheet captures and gate poses need posed particles and normals from the flesh solver (`Capture.posed_points`, `posed_normals`); until that is wired in, the commands refuse to pose sheet skin rather than guess. `densify_for_stretch` and compression wrinkles are triangle-binding only for now.
 
 ## Getting texture onto the splats
 
@@ -79,6 +84,24 @@ The gate on the fitted stub: no lighting leak (0.06), but holes of 0.55% at the 
 ## GPU path
 
 `gsplat_backend.fit_appearance_gsplat` optimises the same model end to end through `gsplat.rasterization_2dgs` (exact ray-surfel intersection) with Adam, for real captures with thousands of images and a million splats. `tests/gpu` checks gsplat and the numpy reference render the same image and that the GPU fit recovers albedo. It needs `pip install -e .[splat]` or the prebuilt RunPod image.
+
+## First L40S run (12 December 2026)
+
+`gpu-appearance` on an NVIDIA L40S: 30,720 surfels on the stub arm, 144 synthetic captures (36 views at 384 px, each flat plus three light-stage frames), ground truth with patterned albedo, graded roughness and normal detail.
+
+| | gsplat on L40S (4,000 Adam steps) | CPU reference (3 outer iterations) |
+| --- | --- | --- |
+| Time | 27 s | 551 s |
+| Albedo error | 0.019 | 0.013 |
+| Roughness error | 0.069 | 0.026 |
+| Normal error (median) | 7.1 degrees | 4.5 degrees |
+| Relit error under new light | 6.7% | 4.7% |
+
+- gsplat's exact 2D Gaussian render and the numpy reference agree to 0.005 mean absolute difference away from silhouettes.
+- 1080p render: 82 ms a frame including the copy back to the CPU; peak GPU memory 654 MB.
+- Unknown overcast light on the CPU: albedo error 0.046.
+
+The GPU fit is 20 times faster and a little less accurate, because it fits every parameter at once from a cold start. The next step is to start it from a short CPU solve, or to add the CPU's closed-form albedo step on the GPU.
 
 ## Limits and next steps
 

@@ -27,8 +27,8 @@ over splats that share body points) and a weak pull to ``albedo_prior``.
 
 from __future__ import annotations
 
+import dataclasses
 import json
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -54,8 +54,9 @@ class Capture:
     lighting: Lighting | None = None  # None = unknown, estimated as SH
     mask: np.ndarray | None = None  # (H, W) weight 0..1; None = every pixel
     background: np.ndarray = field(default_factory=lambda: np.zeros(3))
-    posed_points: np.ndarray | None = None  # body points in this capture's pose; None = rest
+    posed_points: np.ndarray | None = None  # body points or sheet particles in this capture's pose; None = rest
     name: str = ""
+    posed_normals: np.ndarray | None = None  # sheet particles' field normals in that pose (sheet binding)
 
 
 @dataclass
@@ -84,18 +85,21 @@ class _View:
 
 
 # ---------------------------------------------------------------- linear algebra helpers
-def _point_laplacian(tris: np.ndarray, n_points: int):
-    """L x = sum over the splat's 3 body points of (x_i - mean of x over splats on that point)."""
+def _point_laplacian(groups: np.ndarray, n_points: int):
+    """L x = sum over the splat's K nodes (body points or sheet particles) of
+    (x_i - mean of x over splats on that node)."""
+    tris = np.asarray(groups, np.int64)
+    K = tris.shape[1]
     flat = tris.ravel()
     count = np.maximum(np.bincount(flat, minlength=n_points), 1)
 
     def L(x):
         x2 = x if x.ndim == 2 else x[:, None]
         means = np.stack(
-            [np.bincount(flat, np.repeat(x2[:, c], 3), minlength=n_points) for c in range(x2.shape[1])], -1
+            [np.bincount(flat, np.repeat(x2[:, c], K), minlength=n_points) for c in range(x2.shape[1])], -1
         )
         means /= count[:, None]
-        out = 3 * x2 - means[tris].sum(1)
+        out = K * x2 - means[tris].sum(1)
         return out if x.ndim == 2 else out[:, 0]
 
     return L
@@ -332,36 +336,39 @@ def _fit_normals(views, s, albedo, rough, spec, max_tilt_deg):
 
 # ---------------------------------------------------------------- main entry
 def binding_view(rest_points: np.ndarray, posed_points: np.ndarray | None, s: SplatSet) -> SplatView:
-    """Default geometry: splats placed by their triangle binding (format v0.1)."""
+    """Triangle-binding geometry for fitting (no wrinkles)."""
     return splat_view(rest_points, posed_points, s, wrinkles=False, fade_compression=posed_points is not None)
 
 
 def fit_appearance(
     rest_points: np.ndarray,
-    s: SplatSet,
+    s,
     captures: list[Capture],
     opts: FitOptions | None = None,
-    view_fn: Callable[[np.ndarray, np.ndarray | None, SplatSet], SplatView] | None = None,
-) -> tuple[SplatSet, dict]:
+    view_fn=None,
+    sheet=None,
+) -> tuple[object, dict]:
     """Fit albedo (and roughness, specular, normals where the captures allow) onto
-    splats. Returns (new SplatSet, report).
+    splats. Returns (new splats of the same kind, report).
 
-    The fit only needs each splat's world placement, shape and local frame per
-    capture (a ``SplatView``), not how splats are bound. ``view_fn(rest_points,
-    posed_points, splats)`` supplies it; the default follows the triangle binding.
-    A splat binding that rides a simulated skin sheet passes its own, and the
-    fitted normals are then stored in that binding's local frame."""
+    The fit only needs each splat's posed placement, shape and local frame per capture
+    (a ``SplatView``), not how splats are bound. ``rest_points`` are the nodes the splats
+    hang from (body points, or sheet particles for sheet-bound splats, which also need
+    ``sheet``). ``view_fn(posed_points, posed_normals, splats)`` can replace the default
+    geometry; fitted normals are stored in the binding's local frame."""
+    from .bindings import make_view_fn, neighbour_groups
+
     opts = opts or FitOptions()
-    view_fn = view_fn or binding_view
+    view_fn = view_fn or make_view_fn(rest_points, sheet)
     N = len(s)
     rough = np.full(N, 0.45) if s.roughness is None else np.asarray(s.roughness, np.float64).copy()
     spec = np.full(N, 0.5) if s.specular is None else np.asarray(s.specular, np.float64).copy()
-    work = SplatSet(**{**s.__dict__, "normal": None if s.normal is None else np.asarray(s.normal).copy()})
-    L = _point_laplacian(s.triangle, len(rest_points))
+    work = dataclasses.replace(s, normal=None if s.normal is None else np.asarray(s.normal).copy())
+    L = _point_laplacian(neighbour_groups(s), len(rest_points))
     known = [c.lighting is not None for c in captures]
     views: list[_View] = []
     for c in captures:
-        sv = view_fn(rest_points, c.posed_points, work)
+        sv = view_fn(c.posed_points, c.posed_normals, work)
         r = rasterize_view(c.camera, sv)
         img = c.image.reshape(-1, 3)
         target = img - (1 - r.apply(np.ones(N)))[:, None] * np.asarray(c.background, np.float64)
@@ -398,7 +405,7 @@ def fit_appearance(
                 if nrm is not None:
                     work.normal = nrm
                     for v in views:  # shading normals changed: recompute view data
-                        v.sv = view_fn(rest_points, v.cap.posed_points, work)
+                        v.sv = view_fn(v.cap.posed_points, v.cap.posed_normals, work)
     albedo, diag = _solve_albedo(views, work, rough, spec, opts, L, albedo)
     if not any(known):
         albedo, views = _fix_gauge(albedo, views, diag, opts)
@@ -420,7 +427,7 @@ def fit_appearance(
             "normals_fitted": int(n_nrm),
             "estimated_lighting": [v.lighting.to_json() for v, k in zip(views, known, strict=True) if not k],
             "shading_leak": shading_leak(
-                rest_points, work, [v.lighting for v in views], seen, view_fn(rest_points, None, work)
+                rest_points, work, [v.lighting for v in views], seen, view_fn(None, None, work)
             ),
         }
     )

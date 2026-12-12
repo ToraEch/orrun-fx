@@ -128,6 +128,7 @@ class SheetSplats:
     specular: np.ndarray | None = None
     extra: dict[str, np.ndarray] = field(default_factory=dict)
     kernel: str = "surfel"
+    normal: np.ndarray | None = None  # (N, 3) unit shading normal in the surfel's own frame; None = (0, 0, 1)
 
     def __len__(self) -> int:
         return len(self.particles)

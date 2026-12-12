@@ -417,6 +417,8 @@ def _write_splat_prim(st: Usd.Stage, ch: Character, s: SplatSet | SheetSplats, n
     for k, v in s.extra.items():
         _pv(prim, f"primvars:{C.NS}:{k}", V.FloatArray, Vt.FloatArray.FromNumpy(np.asarray(v, np.float32)))
     _pv(prim, C.BIND_SCALE, V.Float3Array, Vt.Vec3fArray.FromNumpy(s.local_scale.astype(np.float32)))
+    if s.normal is not None:  # shading normal in the binding's local frame (triangle or surfel frame)
+        _pv(prim, C.NORMAL, V.Float3Array, Vt.Vec3fArray.FromNumpy(np.asarray(s.normal, np.float32)))
     if sheet_mode:
         _custom(prim, C.BIND_MODE, V.Token, C.BIND_MODE_SHEET)
         K = s.particles.shape[1]
@@ -435,8 +437,6 @@ def _write_splat_prim(st: Usd.Stage, ch: Character, s: SplatSet | SheetSplats, n
     _pv(prim, C.BIND_BARY, V.Float3Array, Vt.Vec3fArray.FromNumpy(s.barycentric.astype(np.float32)))
     _pv(prim, C.BIND_OFFSET, V.FloatArray, Vt.FloatArray.FromNumpy(s.offset.astype(np.float32)))
     _pv(prim, C.BIND_ORIENT, V.QuatfArray, _wxyz_to_vt(s.local_orientation))
-    if s.normal is not None:
-        _pv(prim, C.NORMAL, V.Float3Array, Vt.Vec3fArray.FromNumpy(np.asarray(s.normal, np.float32)))
     prim.CreateRelationship(f"{C.NS}:bind:body").SetTargets([Sdf.Path(f"/{ch.root}/{C.GEO}/{C.BODY}")])
 
 
@@ -649,6 +649,7 @@ def read_splats(stage: Usd.Stage, name: str = C.SKIN_SPLATS) -> tuple[SplatSet |
             weights=get(C.BIND_WEIGHTS).astype(np.float64).reshape(-1, k),
             rest_delta=get(C.BIND_REST_DELTA).astype(np.float64),
             rest_orientation=_vt_to_wxyz(prim.GetAttribute(C.BIND_REST_ORIENT).Get()),
+            normal=None if nrm is None else nrm.astype(np.float64),
             **common,
         )
         return s, sheet.rest

@@ -65,9 +65,9 @@ def test_fit_takes_any_binding_through_view_fn(scene, flat_caps):
     ch, s, gt, _ = scene
     calls = []
 
-    def view_fn(rest, posed, splats):
+    def view_fn(posed, posed_normals, splats):
         calls.append(posed is None)
-        return binding_view(rest, posed, splats)
+        return binding_view(ch.body.points, posed, splats)
 
     fs, _ = fit_appearance(ch.body.points, s, flat_caps, FitOptions(fit_material=False, iterations=1), view_fn=view_fn)
     assert calls and all(calls)

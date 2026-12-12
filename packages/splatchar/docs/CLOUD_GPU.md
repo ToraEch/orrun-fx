@@ -65,3 +65,7 @@ A job then only checks out the code and installs splatchar itself, which takes s
   Make it public once: GitHub, your profile, Packages, `splatchar-gpu-runner`, Package settings,
   Change visibility, Public. It only holds open-source third-party software and MHR's Apache-2.0
   assets, no splatchar code.
+
+## Appearance benchmark
+
+`gpu-appearance` (PRs labelled `gpu-appearance`, or by hand) starts an L40S pod (the prebuilt image once it is public, else the CUDA devel image), runs `tests/gpu/test_gsplat_appearance.py` and `scripts/appearance_gpu_bench.py` (gsplat against the numpy reference, gsplat material fitting speed and accuracy, 1080p render time), posts the numbers as notices and uploads `appearance-results`.

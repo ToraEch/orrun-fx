@@ -1,0 +1,83 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Where splats sit: the two bindings of format v0.2, seen the same way by appearance code.
+
+- Triangle binding (``SplatSet``): splats ride the body mesh's triangles.
+- Sheet binding (``SheetSplats``): splats ride particles of the simulated skin sheet on the
+  muscle-and-fat field (field-riding skin).
+
+Appearance only needs, per pose, a ``SplatView`` (placement, shape, local frame, shading
+normal, stretch) and a neighbourhood for smoothing. ``make_view_fn`` and
+``neighbour_groups`` give both for either binding. A shading normal is stored in the
+binding's local frame: the triangle frame for triangle binding, the surfel's own frame for
+sheet binding.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+
+import numpy as np
+
+from ..sheet import SheetSplats, SkinSheet, pose_sheet_splats
+from ..splats import SplatSet, quat_to_matrix
+from .render import SplatView, splat_view
+from .stretch import stretch_opacity
+
+# view_fn(posed_points, posed_normals, splats) -> SplatView; None, None means the rest pose
+ViewFn = Callable[[np.ndarray | None, np.ndarray | None, object], SplatView]
+
+
+def sheet_view(
+    sheet: SkinSheet,
+    s: SheetSplats,
+    posed: np.ndarray | None = None,
+    posed_normals: np.ndarray | None = None,
+    fade_compression: bool = True,
+) -> SplatView:
+    """World-space render data of sheet-bound surfels. posed / posed_normals are the sheet
+    particles' posed positions and field normals (from the flesh solver); None is the rest pose."""
+    at_rest = posed is None
+    x = sheet.rest if at_rest else np.asarray(posed, np.float64)
+    n = sheet.rest_normals if posed_normals is None else np.asarray(posed_normals, np.float64)
+    pos, q, scl, stretch = pose_sheet_splats(sheet, x, n, s)
+    rot = quat_to_matrix(q)
+    local_n = np.tile([0.0, 0.0, 1.0], (len(s), 1)) if s.normal is None else np.asarray(s.normal, np.float64)
+    normals = np.einsum("nij,nj->ni", rot, local_n)
+    normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    opacity = np.asarray(s.opacity, np.float64)
+    if fade_compression and not at_rest:
+        opacity = stretch_opacity(opacity, stretch)
+    return SplatView(pos, rot, scl, opacity, normals, rot, stretch)
+
+
+def make_view_fn(rest_points: np.ndarray | None = None, sheet: SkinSheet | None = None, fitting: bool = True) -> ViewFn:
+    """A view function for whichever binding the splats use. ``fitting`` turns off
+    wrinkles (they are a render-time effect, not part of the fitted material)."""
+
+    def view(posed_points, posed_normals, s):
+        if isinstance(s, SheetSplats):
+            if sheet is None:
+                raise ValueError("sheet-bound splats need the character's skin sheet")
+            return sheet_view(sheet, s, posed_points, posed_normals)
+        if rest_points is None:
+            raise ValueError("triangle-bound splats need the rest body points")
+        return splat_view(rest_points, posed_points, s, wrinkles=not fitting, fade_compression=posed_points is not None)
+
+    return view
+
+
+def neighbour_groups(s) -> np.ndarray:
+    """(N, K) ids of the nodes each splat hangs from (body points or sheet particles); splats
+    sharing a node are neighbours for smoothing."""
+    if isinstance(s, SheetSplats):
+        return np.asarray(s.particles, np.int64)
+    if isinstance(s, SplatSet):
+        return np.asarray(s.triangle, np.int64)
+    raise TypeError(f"unknown splat binding {type(s).__name__}")
+
+
+def rest_points_of(ch) -> np.ndarray:
+    """The nodes the skin splats hang from at rest: sheet particles or body points."""
+    if isinstance(ch.splats, SheetSplats):
+        return ch.sheet.rest
+    return ch.body.points

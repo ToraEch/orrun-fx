@@ -21,39 +21,27 @@ built from the shared image have both.
 
 from __future__ import annotations
 
+import dataclasses
 import math
 import time
 
 import numpy as np
 
 from ..splats import SplatSet, matrix_to_quat
-from .fit import Capture, binding_view
+from .fit import Capture
 from .lighting import COSINE_LOBE, SH_BAND, Lighting
 from .shading import F0_SCALE, MIN_ROUGHNESS
 
 
 def available() -> bool:
-    """True when torch sees a CUDA device and gsplat's 2DGS kernels actually run."""
+    """True when torch sees a CUDA device and gsplat imports. Kernel errors are not hidden:
+    the GPU tests and the benchmark exercise them and fail loudly."""
     try:
+        import gsplat  # noqa: F401
         import torch
-        from gsplat import rasterization_2dgs
 
-        if not torch.cuda.is_available():
-            return False
-        d = dict(device="cuda", dtype=torch.float32)
-        rasterization_2dgs(
-            torch.tensor([[0.0, 0, 2]], **d),
-            torch.tensor([[1.0, 0, 0, 0]], **d),
-            torch.tensor([[0.1, 0.1, 0]], **d),
-            torch.tensor([0.9], **d),
-            torch.ones(1, 3, **d),
-            torch.eye(4, **d)[None],
-            torch.tensor([[[16.0, 0, 8], [0, 16, 8], [0, 0, 1]]], **d),
-            16,
-            16,
-        )
-        return True
-    except Exception:
+        return bool(torch.cuda.is_available())
+    except ImportError:
         return False
 
 
@@ -138,7 +126,7 @@ def render_gsplat(cam, sv, colors, background=(0.0, 0.0, 0.0), device="cuda"):
         t(matrix_to_quat(sv.rotations)),
         t(sv.scales),
         t(sv.opacity),
-        t(colors),
+        t(colors)[None],
         vm,
         K,
         cam.width,
@@ -162,12 +150,16 @@ def fit_appearance_gsplat(
     device: str = "cuda",
     log_every: int = 250,
     view_fn=None,
+    sheet=None,
 ) -> tuple[SplatSet, dict]:
     """Optimise per-splat material against the captures with gsplat. Captures with
     lighting None share one learnable environment (SH plus one sun)."""
     import torch
     from gsplat import rasterization_2dgs
 
+    from .bindings import make_view_fn, neighbour_groups
+
+    view_fn = view_fn or make_view_fn(rest_points, sheet)
     torch.manual_seed(0)
     N = len(s)
     f32 = dict(dtype=torch.float32, device=device)
@@ -194,7 +186,7 @@ def fit_appearance_gsplat(
     # fixed per-capture geometry
     views = []
     for c in captures:
-        sv = (view_fn or binding_view)(rest_points, c.posed_points, s)
+        sv = view_fn(c.posed_points, c.posed_normals, s)
         vm, K = _cam_tensors(c.camera, device)
         views.append(
             dict(
@@ -217,16 +209,17 @@ def fit_appearance_gsplat(
                 ),
             )
         )
-    tris = torch.as_tensor(s.triangle, device=device)
+    tris = torch.as_tensor(neighbour_groups(s), device=device)
+    K = tris.shape[1]
     flat = tris.reshape(-1)
     count = torch.bincount(flat, minlength=len(rest_points)).clamp_min(1).float()
 
     def lap(x):
         m = (
-            torch.zeros(len(rest_points), x.shape[1], **f32).index_add_(0, flat, x.repeat_interleave(3, 0))
+            torch.zeros(len(rest_points), x.shape[1], **f32).index_add_(0, flat, x.repeat_interleave(K, 0))
             / count[:, None]
         )
-        return 3 * x - m[tris].sum(1)
+        return K * x - m[tris].sum(1)
 
     max_tan = math.tan(math.radians(max_normal_tilt_deg))
     t0 = time.time()
@@ -255,7 +248,7 @@ def fit_appearance_gsplat(
             v["quats"],
             v["scales"],
             v["opac"],
-            colors,
+            colors[None],  # (cameras, N, 3): colours are per camera
             v["vm"],
             v["K"],
             v["cam"].width,
@@ -273,12 +266,12 @@ def fit_appearance_gsplat(
         loss.backward()
         opt.step()
         if log_every and step % log_every == 0:
-            log.append({"step": step, "loss": float(loss), "seconds": round(time.time() - t0, 1)})
+            log.append({"step": step, "loss": float(loss.detach()), "seconds": round(time.time() - t0, 1)})
     with torch.no_grad():
         tilt = (max_tan * torch.tanh(tilt_p / max_tan)).cpu().numpy()
         nl = np.c_[tilt, np.ones(N)]
         nl /= np.linalg.norm(nl, axis=1, keepdims=True)
-        out = SplatSet(**{**s.__dict__})
+        out = dataclasses.replace(s)
         out.albedo = torch.sigmoid(a_p).cpu().numpy().astype(np.float64)
         out.roughness = torch.sigmoid(r_p).cpu().numpy().astype(np.float64)
         out.specular = torch.sigmoid(s_p).cpu().numpy().astype(np.float64)

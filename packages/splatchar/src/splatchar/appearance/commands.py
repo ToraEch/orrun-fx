@@ -21,6 +21,13 @@ def _json(value, default):
     return json.loads(value) if isinstance(value, str) else value
 
 
+def _no_sheet_pose(ch, pose) -> None:
+    from ..sheet import SheetSplats
+
+    if pose and isinstance(ch.splats, SheetSplats):
+        raise ValueError("posing sheet-bound skin needs the flesh solver (phase 3); render the rest pose")
+
+
 def _char_root(path: str) -> Path:
     """The folder that holds the character folder: <root>/<Name>/<version>/<name>.usda."""
     return Path(path).resolve().parent.parent.parent
@@ -41,20 +48,23 @@ def render_character(
     lighting: a preset (flat, studio, sunset, overcast), an .hdr file, or JSON like
     {"preset": "sunset", "rotate_deg": 90}. pose: JSON {joint: [x, y, z] degrees}."""
     from ..package import read_character
+    from .bindings import make_view_fn, rest_points_of
     from .camera import frame_points
     from .color import write_png
     from .lighting import Lighting
-    from .render import pose_points, render, splat_view
+    from .render import pose_points, render
 
     ch = read_character(path)
     if ch.splats is None:
         raise ValueError("this package has no skin splats")
     lt_spec = lighting if not lighting.strip().startswith("{") else json.loads(lighting)
     lt = Lighting.from_spec(lt_spec)
+    _no_sheet_pose(ch, pose)
     posed = pose_points(ch, _json(pose, {}))
     pts = ch.body.points if posed is None else posed
     cam = frame_points(pts, float(azimuth), float(elevation), int(size), int(size))
-    img, alpha = render(cam, splat_view(ch.body.points, posed, ch.splats), ch.splats, lt)
+    view = make_view_fn(rest_points_of(ch), ch.sheet, fitting=False)(posed, None, ch.splats)
+    img, alpha = render(cam, view, ch.splats, lt)
     write_png(out_png, img, alpha=alpha)
     return {"image": str(out_png), "lighting": lt.name, "size": int(size), "coverage": float((alpha > 0.5).mean())}
 
@@ -73,17 +83,18 @@ def render_captures(
     in a captures.json folder that fit_appearance reads. light_stage > 0 adds that many
     single-light frames per camera, for fitting roughness, specular and normals."""
     from ..package import read_character
+    from .bindings import make_view_fn, rest_points_of
     from .camera import orbit
     from .color import write_png
     from .lighting import Lighting
     from .lighting import light_stage as stage_light
-    from .render import render, splat_view
+    from .render import render
 
     ch = read_character(path)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     pts = ch.body.points
-    sv = splat_view(pts, None, ch.splats)
+    sv = make_view_fn(rest_points_of(ch), ch.sheet, fitting=False)(None, None, ch.splats)
     rng = np.random.default_rng(0)
     entries = []
     for i, cam in enumerate(orbit(pts, int(views), int(size), int(size), elevations=tuple(_json(elevations, [10])))):
@@ -125,6 +136,8 @@ def fit_appearance(
     views, casual photos). albedo_reference: JSON [r, g, b], the expected mean
     albedo in linear ACEScg, which fixes brightness and tint when lighting is unknown."""
     from ..package import publish, read_character
+    from ..splats import SplatSet
+    from .bindings import rest_points_of
     from .fit import FitOptions, load_captures
     from .fit import fit_appearance as fit
 
@@ -141,7 +154,12 @@ def fit_appearance(
         fit_normals=bool(fit_normals),
         albedo_reference=None if ref is None else np.asarray(ref, np.float64),
     )
-    ch.splats, report = fit(ch.body.points, ch.splats, caps, opts)
+    for c in caps:
+        if c.posed_points is not None and ch.sheet is not None and not isinstance(ch.splats, SplatSet):
+            raise ValueError(
+                "posed captures of sheet-bound skin need the flesh solver's particle poses; use rest-pose captures"
+            )
+    ch.splats, report = fit(rest_points_of(ch), ch.splats, caps, opts, sheet=ch.sheet)
     ch.source = f"{ch.source}; appearance fitted from {Path(captures).name}".strip("; ")
     pub = publish(ch, out_dir or _char_root(path), note=note or f"appearance from {Path(captures).name}")
     report.pop("estimated_lighting", None)
@@ -175,11 +193,16 @@ def densify_for_stretch(path: str, poses: str = "", max_factor: int = 9, out_dir
     {joint: [x, y, z] degrees}; default: the character's extreme poses), so splats are
     no bigger at full stretch than at rest. Publishes a new version."""
     from ..package import publish, read_character
+    from ..splats import SplatSet
     from .gate import default_poses
     from .render import pose_points
     from .stretch import densify, plan_density
 
     ch = read_character(path)
+    if not isinstance(ch.splats, SplatSet):
+        raise ValueError(
+            "densify_for_stretch supports triangle-bound splats only so far; sheet skin is seeded by the sheet"
+        )
     pose_list = _json(poses, None) or list(default_poses(ch).values())
     posed = [p for p in (pose_points(ch, ps) for ps in pose_list) if p is not None]
     factor = plan_density(ch.body.points, ch.splats, posed, int(max_factor))
