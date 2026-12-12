@@ -37,8 +37,7 @@ class PosedSkin:
 
 def world_from_spec(ch, pose_spec: dict | None, amount: float = 1.0) -> np.ndarray:
     """Joint world matrices for ``{joint: [x, y, z] degrees}``, scaled by ``amount`` (0 = rest)."""
-    from ..appearance.render import euler_xyz
-    from ..skinning import rotate_about_joint, world_transforms
+    from ..skinning import euler_xyz, rotate_about_joint, world_transforms
 
     sk = ch.skeleton
     spec = pose_spec or {}

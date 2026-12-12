@@ -43,3 +43,9 @@ def axis_angle(axis, angle: float) -> np.ndarray:
     a = a / np.linalg.norm(a)
     K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
     return np.eye(3) + np.sin(angle) * K + (1 - np.cos(angle)) * (K @ K)
+
+
+def euler_xyz(deg) -> np.ndarray:
+    """3x3 rotation from joint-local XYZ Euler angles in degrees (applied x, then y, then z)."""
+    ax, ay, az = np.radians(np.asarray(deg, np.float64))
+    return axis_angle([0, 0, 1], az) @ axis_angle([0, 1, 0], ay) @ axis_angle([1, 0, 0], ax)

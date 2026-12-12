@@ -63,8 +63,10 @@ def test_sync_steps_default_is_the_smallest_substep_count_and_must_divide_the_ot
     assert [x.name for x in s.stepped] == ["a", "b"] and [x.name for x in s.timed] == ["k"]
     with pytest.raises(ValueError, match=r"solver 'a': substeps \(6\) must be a multiple of sync_steps \(4\)"):
         sched([Stepped("a", 6, log), Stepped("b", 4, log)], log)
+    # time-driven solvers alone (a character standing in an empty scene) run once per frame
+    assert sched([Timed("k", log)], log).sync_steps == 1
     with pytest.raises(ValueError, match="no solver to step"):
-        sched([Timed("k", log)], log)
+        sched([], log)
     assert sched([Stepped("a", 8, log)], log, sync_steps=2).sync_steps == 2
 
 

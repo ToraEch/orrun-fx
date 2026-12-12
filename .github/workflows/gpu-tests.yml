@@ -160,7 +160,7 @@ jobs:
             # prebuilt pod image: dependencies are already in /opt/venv; this only fetches ones added since
             # the image was built (pip skips everything already satisfied)
             VPY=/opt/venv/bin/python
-            "$VPY" -m pip install -q -e ".[dev]"
+            "$VPY" -m pip install -q -e ./packages/splatchar -e ".[dev]"
           else
             if [ "$RUNNER_OS" = "Windows" ]; then
               uv venv --seed --python 3.13 .venv
@@ -170,7 +170,7 @@ jobs:
             fi
             if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
             "$VPY" -m pip install -q -U pip
-            "$VPY" -m pip install -q -e ".[dev]"
+            "$VPY" -m pip install -q -e ./packages/splatchar -e ".[dev]"
           fi
           echo "VPY=$VPY" >> "$GITHUB_ENV"
       - name: Warp sees the GPU
