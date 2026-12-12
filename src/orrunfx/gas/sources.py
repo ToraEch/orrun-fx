@@ -63,7 +63,7 @@ def k_emit_velocity(g: GridView, u: wp.array(dtype=float), v: wp.array(dtype=flo
         p = face_centre(g, axis, i, j, k)
         c = wp.clamp(0.5 - shape_sdf(shape, xf, size, p) * g.inv_dx, 0.0, 1.0)
         if c > 0.0:
-            target = vel + wp.cross(spin, p - centre)
+            target = vel + wp.cross(spin, p - centre) - g.wind  # stored relative to the wind
             if axis == 0:
                 u[n] = wp.lerp(u[n], target[0], c)
             elif axis == 1:

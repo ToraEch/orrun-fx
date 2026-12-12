@@ -12,8 +12,11 @@ import math
 from pathlib import Path
 
 import numpy as np
+import warp as wp
 
 from ..gas.combustion import Combustion, Turbulence, flame_decay
+from ..coupling.interfaces import BoxColliders, ForceBatch
+from ..gas.coupling import GasField, k_box_drag, k_rasterize_boxes
 from ..gas.solver import SIDES, Channel, GasSettings, GasSolver, Source
 from ..gas.sources import BOX, SPHERE
 from ..scene.scene import GasDomain, GasSource, Scene
@@ -34,6 +37,9 @@ class GasDomainSolver:
         self.substeps = 1  # handovers it is called on; Simulation matches the other solvers' count
         self.max_dt = None
         self.gas: GasSolver | None = None
+        self._colliders: dict[str, BoxColliders] = {}
+        self._out: dict[str, ForceBatch] = {}
+        self._dt = 1.0 / 24.0
 
     # -- build ---------------------------------------------------------------
     def build(self, scene: Scene, device: str) -> None:
@@ -63,6 +69,16 @@ class GasDomainSolver:
             self.gas.reactions.append(Combustion(ignition=dom.ignition, burn_rate=dom.burn_rate, heat=dom.heat,
                                                  max_temperature=dom.max_temperature, soot=dom.soot,
                                                  expansion=dom.expansion))
+        # who each source can ride on: collider index by solver, in the order those solvers build them
+        self._bodies = {}
+        for i, b in enumerate([b for b in scene.rigid_boxes if b.solver == "rigid"]):
+            self._bodies[b.name] = ("rigid", i)
+        for i, b in enumerate([b for b in scene.animated_boxes if b.solver == "anim"]):
+            self._bodies[b.name] = ("anim", i)
+        for s in self.scene_sources:
+            if s.attach_to and s.attach_to not in self._bodies:
+                raise ValueError(f"gas source {s.name!r} rides on {s.attach_to!r}, which is not a rigid or animated box")
+        self.gas.colliders.append(self._rasterize)
         if dom.turbulence > 0.0:
             self.gas.forces.append(Turbulence(strength=dom.turbulence, size=dom.turbulence_size,
                                               seed=scene.settings.seed))
@@ -76,7 +92,7 @@ class GasDomainSolver:
             active = frame >= s.start and (s.end < 0 or frame < s.end)
             size = (s.size[0],) * 3 if s.shape == "sphere" else tuple(s.size)
             out.append(Source(shape=SPHERE if s.shape == "sphere" else BOX,
-                              transform=(*s.center, 0.0, 0.0, 0.0, 1.0), size=size,
+                              transform=(*s.center, 0.0, 0.0, 0.0, 1.0), size=size, attach=s.attach_to,
                               values={"density": s.density, "temperature": s.temperature, "fuel": s.fuel},
                               velocity=tuple(s.velocity), mode=0 if s.mode == "max" else 1, noise=s.noise,
                               noise_size=s.noise_size, active=active, seed=self.gas.s.seed * 7919 + i))
@@ -120,7 +136,9 @@ class GasDomainSolver:
     def step(self, dt: float) -> None:
         self._calls += 1
         self._acc += dt
+        self._dt = dt
         if self._calls % self._every == 0:
+            self._ride()
             self.gas.step(self._acc)
             self._acc = 0.0
             self._steps_this_frame += 1
@@ -132,6 +150,61 @@ class GasDomainSolver:
             self._steps_this_frame = 0
             self.gas.sources = self._sources(self.frame)
             self._plan_frame()
+
+    # -- coupling ----------------------------------------------------------------
+    def set_colliders(self, source: str, colliders: BoxColliders) -> None:
+        self._colliders[source] = colliders
+
+    def _rasterize(self, gas: GasSolver) -> None:
+        g = gas.grid
+        for cols in self._colliders.values():
+            if cols.count:
+                wp.launch(k_rasterize_boxes, g.threads, [g.view, cols.count, cols.transform, cols.half_extents,
+                                                         cols.velocity, g["solid"], g["su"], g["sv"], g["sw"]],
+                          device=self.device)
+
+    def _ride(self) -> None:
+        """Move sources that ride on bodies to where their body is now, with its velocity and spin."""
+        cache = {}
+        for s, src in zip(self.scene_sources, self.gas.sources, strict=True):
+            if not s.attach_to:
+                continue
+            solver, i = self._bodies[s.attach_to]
+            cols = self._colliders.get(solver)
+            if cols is None:
+                continue  # no coupling rule brings that solver's bodies here yet
+            if solver not in cache:
+                cache[solver] = (cols.transform.numpy(), cols.velocity.numpy())
+            q, qd = cache[solver]
+            p, r = np.array(q[i, :3], float), np.array(q[i, 3:], float)
+            off = _rotate(r, np.array(s.center, float))
+            src.transform = (*(p + off), *r)
+            src.velocity = tuple(np.array(s.velocity, float) + qd[i, :3])
+            src.spin = tuple(float(x) for x in qd[i, 3:])
+
+    def reaction_forces(self, source: str) -> ForceBatch | None:
+        """Air drag of the gas on the bodies of ``source`` (lagged two-way coupling)."""
+        cols = self._colliders.get(source)
+        if cols is None or not cols.count:
+            return None
+        out = self._out.get(source)
+        if out is None or out.force.shape[0] != cols.count:
+            out = self._out[source] = ForceBatch(wp.zeros(cols.count, dtype=wp.vec3, device=self.device),
+                                                 wp.zeros(cols.count, dtype=wp.vec3, device=self.device))
+        g = self.gas.grid
+        if (g.n_active == 0 and not any(self.domain.wind)) or self.domain.drag <= 0.0:
+            out.force.zero_()
+            return out
+        mass = cols.mass if cols.mass is not None else wp.zeros(cols.count, dtype=float, device=self.device)
+        wp.launch(k_box_drag, cols.count, [g.view, g["u"], g["v"], g["w"], g["temperature"], float(self.domain.ambient),
+                                           cols.transform, cols.half_extents, cols.velocity, mass,
+                                           int(cols.mass is not None), float(self._dt), float(self.domain.drag),
+                                           out.force, out.torque], device=self.device)
+        return out
+
+    def velocity_field(self) -> GasField | None:
+        g = self.gas.grid
+        return GasField(g.view, g["u"], g["v"], g["w"])
 
     def graph_safe(self) -> bool:
         return False  # tiles wake and sleep between steps (host bookkeeping)
@@ -169,3 +242,9 @@ class GasDomainSolver:
         for gr in grids:
             gr.metadata["orrunfx_ambient"] = float(self.domain.ambient)
         return write_vdb(path, grids)
+
+
+def _rotate(q, v):
+    """Rotate vector v by quaternion q (x, y, z, w)."""
+    u, w = q[:3], q[3]
+    return v + 2.0 * np.cross(u, np.cross(u, v) + w * v)

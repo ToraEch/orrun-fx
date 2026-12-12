@@ -70,9 +70,16 @@ class ForceReceiver(Protocol):
 
 @runtime_checkable
 class FieldEmitter(Protocol):
-    """Velocity fields such as wind or water flow. Defined now, used from phase 3."""
+    """Velocity fields such as wind, smoke or water flow (the gas solver gives a ``gas.coupling.GasField``)."""
 
     def velocity_field(self): ...
+
+
+@runtime_checkable
+class FieldConsumer(Protocol):
+    """Takes a velocity field to feel (cloth in wind and smoke); wired by a coupling rule in "field" mode."""
+
+    def set_velocity_field(self, source: str, field) -> None: ...
 
 
 @runtime_checkable

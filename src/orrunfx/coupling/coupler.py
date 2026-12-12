@@ -38,6 +38,7 @@ class CouplingMode(str, Enum):
     ONE_WAY = "one_way"  # source pushes target; target does not push back
     LAGGED = "lagged"  # two-way; source feels target's reaction one sync step late
     STRONG = "strong"  # two-way, iterated to balance; interface only in phase 1
+    FIELD = "field"  # source's velocity field (gas, wind) blows on the target (cloth, particles)
 
 
 @dataclass(frozen=True)
@@ -60,6 +61,10 @@ class Coupler:
             if r.mode is CouplingMode.STRONG:
                 raise NotImplementedError("strong two-way coupling is planned for a later phase")
             src, dst = self._get(r.source), self._get(r.target)
+            if r.mode is CouplingMode.FIELD:
+                if not hasattr(src, "velocity_field") or not hasattr(dst, "set_velocity_field"):
+                    raise TypeError(f"{r.source} -> {r.target}: no velocity field to share")
+                continue
             if not isinstance(src, ColliderProvider) or not isinstance(dst, ColliderConsumer):
                 raise TypeError(f"{r.source} -> {r.target}: solvers do not support collider exchange")
             if r.mode is CouplingMode.LAGGED and not (
@@ -76,6 +81,11 @@ class Coupler:
     def push_colliders(self) -> None:
         """Before the substeps: each target gets the latest colliders of its sources."""
         for r in self.rules:
+            if r.mode is CouplingMode.FIELD:
+                field = self.solvers[r.source].velocity_field()
+                if field is not None:
+                    self.solvers[r.target].set_velocity_field(r.source, field)
+                continue
             cols = self.solvers[r.source].colliders()
             if cols is not None:
                 self.solvers[r.target].set_colliders(r.source, cols)

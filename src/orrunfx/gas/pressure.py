@@ -200,7 +200,7 @@ class PressureSolver:
                 shape = (shape + 1) // 2
                 dx *= 2.0
                 hi = g.origin + shape * dx
-                cg = TileGrid(g.origin, hi, dx, device=g.device, capacity=len(tiles), closed=g.closed)
+                cg = TileGrid(g.origin, hi, dx, device=g.device, capacity=len(tiles), closed=g.closed, wind=g.wind)
                 if cg.shape != tuple(int(s) for s in shape):  # float rounding of the box: force the size
                     raise RuntimeError("coarse grid size mismatch")
                 mask = np.zeros(cg.tiles_shape, dtype=bool)

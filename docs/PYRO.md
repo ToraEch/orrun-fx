@@ -22,6 +22,19 @@ Code: `src/orrunfx/gas/` (engine) and `src/orrunfx/solvers/gas.py` (the adapter 
 Everything runs on the RTX GPU or the CPU from the same kernels. Kernels only gather (no float atomics), so
 a re-run gives the same voxels bit for bit, in fast mode too.
 
+### Coupling
+
+| Rule (`scene.coupling`) | Effect |
+| --- | --- |
+| `{"source": "rigid", "target": "gas", "mode": "one_way"}` (or `"anim"`) | Boxes are solid to the gas; the faces around them move with the box (moving and spinning), so a falling crate pushes smoke aside and leaves a wake. |
+| `{"source": "rigid", "target": "gas", "mode": "lagged"}` | Also the gas pushes back: quadratic air drag, 1/2 rho Cd A v^2, from the gas velocity around each box and the air density at its temperature (hot air is thinner). Capped so a light body never overshoots the gas speed in one handover. A jet lifts a 2 g chip; a 6 kg block falls through it. |
+| `{"source": "gas", "target": "cloth", "mode": "field"}` | Cloth (VBD backend) feels the moving air: per-triangle drag against the sampled gas velocity, wind included. `cloth_backend: auto` picks VBD for such scenes. |
+
+`GasSource.attach_to` names a rigid or animated box: the source rides on it (centre is an offset in the box's
+frame) and pushes gas with the box's velocity and spin, so burning wreckage trails smoke. `GasDomain.wind`
+is a uniform background air velocity: stored velocities are relative to it, so still air far from any smoke
+blows with it, solids hold it back, and VDB velocity includes it.
+
 ### On the shared clock
 
 The gas takes as many steps per frame as its fastest gas needs (CFL, up to `max_steps`), not one per
@@ -69,8 +82,8 @@ upres trained on our own sims, NanoVDB quantized caches, and art direction with 
 
 1. **Gas core (PR 77):** sparse grid, advection, buoyancy, vorticity, MGPCG pressure, sources, VDB export.
 2. **Combustion (built):** fuel, burn, flame, heat release, expansion, soot, turbulence.
-3. **Coupling:** rigid bodies and colliders push the gas; gas pushes light debris; sources ride on bodies;
-   debris and cloth sample the gas velocity.
+3. **Coupling (built):** rigid and animated boxes push the gas; gas drags debris; sources ride on bodies;
+   domain wind; cloth samples the gas velocity. Mesh colliders (characters) and ZOZO cloth in gas come later.
 4. **Preset nodes:** campfire, torch, explosion, smoke trail, thruster, spell bursts, as node-graph presets
    with MCP commands.
 5. **Look:** Blender/Cycles pyro shading (blackbody flame, soot scattering), look test on the RTX 4090.

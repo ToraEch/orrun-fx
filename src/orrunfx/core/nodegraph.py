@@ -37,7 +37,7 @@ from . import params as P
 from .geometry import GeometryError
 from .params import ParamSpec
 
-COUPLING_MODES = ("one_way", "lagged", "strong")
+COUPLING_MODES = ("one_way", "lagged", "strong", "field")
 # parameters added after graphs were first saved: a file without them gets the default
 ADDED_PARAMS = {"rigid_box": ("sound_material",)}
 SOLVER_KINDS = ("rigid", "fluid")
