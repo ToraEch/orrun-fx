@@ -36,6 +36,8 @@ def _check_args(fn, a, kw) -> None:
     for k, v in list(bound.arguments.items())[1:]:
         if v is None and sig.parameters[k].default is None:  # an optional argument left out
             continue
+        if sig.parameters[k].annotation in ("str", str) and not isinstance(v, str):
+            raise ValueError(f"{k} must be text")  # e.g. a missing file or folder path
         if k in _VECTORS:
             V.check_vec(v, k, 3)
         elif k in _PATHS:
@@ -348,6 +350,16 @@ class AudioCommands:
 
     # -- film sound assembly ------------------------------------------------------------------------------------------
     @_guard
+    def assembly_new(self, folder: str, generator: str = "sa3", library: str | None = None, fps: float = 24.0,
+                     overwrite: bool = False) -> dict:
+        """Start a shot's assembly from what is in its folder: sim events (foley), sound engine reports (stems), a
+        line sheet + voices/ (dialogue), timelines, music, and a baked room IR. Writes <folder>/<name>.json and
+        lists what it found; then assembly_render."""
+        from .assembly.autospot import new
+
+        return new(folder, generator=generator, library=library, fps=fps, overwrite=overwrite)
+
+    @_guard
     def assembly_elements(self, assembly: str) -> dict:
         """Gather an assembly's elements (dialogue lines, foley cues, sim sounds, music cues) with their bus, start,
         gain and what a change can match; renders lines/events inputs that are out of date."""
@@ -448,4 +460,4 @@ ACOUSTICS_COMMANDS = (
 )  # fmt: skip
 FOLEY_COMMANDS = ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan")
 VOICE_COMMANDS = ("voice_fx", "voice_profiles", "voice_lines", "voice_design_reference", "voice_a2f_importer")
-ASSEMBLY_COMMANDS = ("assembly_elements", "assembly_render", "assembly_change", "assembly_edit", "assembly_undo")
+ASSEMBLY_COMMANDS = ("assembly_new", "assembly_elements", "assembly_render", "assembly_change", "assembly_edit", "assembly_undo")

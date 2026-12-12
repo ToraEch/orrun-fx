@@ -137,7 +137,8 @@ jobs:
     needs: start
     if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
     runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
-    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly == true) && 330 || 90 }}
+    # a full run on the 4090 takes ~43 min; 45 left no room when Blender shares the GPU
+    timeout-minutes: ${{ (github.event_name == 'schedule' || inputs.nightly == true) && 330 || 75 }}
     defaults:
       run:
         shell: bash
@@ -146,6 +147,10 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: nvidia-smi
+      # Obelisk's own Python is 3.14, where some dependencies (OpenTimelineIO) have no wheels yet and their
+      # source builds break on Windows' 260-character path limit; the PC uses uv's Python 3.13 instead
+      - uses: astral-sh/setup-uv@v6
+        if: runner.os == 'Windows'
       - name: Install
         run: |
           if [ -x /opt/venv/bin/python ]; then
@@ -154,15 +159,14 @@ jobs:
             VPY=/opt/venv/bin/python
             "$VPY" -m pip install -q -e ".[dev]"
           else
-            PY=$(command -v python || command -v python3)
-            "$PY" -m venv .venv
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              uv venv --seed --python 3.13 .venv
+            else
+              PY=$(command -v python || command -v python3)
+              "$PY" -m venv .venv
+            fi
             if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
             "$VPY" -m pip install -q -U pip
-            if [ "$RUNNER_OS" = "Windows" ]; then
-              # packages without a wheel for this Python (OpenTimelineIO on 3.14) build from source, and MSBuild's
-              # paths under the user's long TEMP pass Windows' 260-character limit: build under a short TEMP
-              mkdir -p /c/t && export TMP='C:\t' TEMP='C:\t'
-            fi
             "$VPY" -m pip install -q -e ".[dev]"
           fi
           echo "VPY=$VPY" >> "$GITHUB_ENV"
@@ -171,7 +175,11 @@ jobs:
           "$VPY" -c "import warp as wp; wp.init(); assert wp.is_cuda_available(), 'no CUDA device'; print(wp.get_cuda_device())"
       - name: Full test suite (CPU + CUDA)
         run: |
-          "$VPY" -m pytest -q --gpu --durations=25
+          # parallel like the CPU jobs (one process took ~44 of the 45 minutes); at most 8 workers,
+          # since each one opens its own CUDA context (~0.3 GB) on a GPU other jobs may share
+          W=$("$VPY" -c "import os; print(max(1, min(8, (os.cpu_count() or 2) - 1)))")
+          "$VPY" -m pytest -q --gpu -p no:cacheprovider -n "$W" --dist loadgroup -m "not serial" --durations=30
+          "$VPY" -m pytest -q --gpu -p no:cacheprovider -m serial --durations=10
       - name: Phase-1 gate on CUDA
         run: |
           "$VPY" -m orrunfx.gate --device cuda:0

@@ -16,6 +16,7 @@
     orrunfx-audio voice-lines lines.csv voices/ out/ [--fps 24]
     orrunfx-audio voice-design "a line of text" "a description of the voice" ref.wav
     orrunfx-audio voice-a2f
+    orrunfx-audio assembly-new sh010/ [--library foley_lib/]
     orrunfx-audio assembly-render sc12.json [--out sc12_mix/]
     orrunfx-audio assembly-change sc12.json "make the crash louder"
     orrunfx-audio assembly-elements sc12.json
@@ -103,6 +104,12 @@ def main(argv: list[str] | None = None) -> int:
     vd.add_argument("out")
     vd.add_argument("--language", default="English")
     sub.add_parser("voice-a2f", help="where the Blender Audio2Face importer is")
+    an = sub.add_parser("assembly-new", help="start a shot's assembly from what is in its folder")
+    an.add_argument("folder")
+    an.add_argument("--generator", default="sa3", choices=["sa3", "library"])
+    an.add_argument("--library")
+    an.add_argument("--fps", type=float, default=24.0)
+    an.add_argument("--overwrite", action="store_true")
     ar = sub.add_parser("assembly-render", help="first mix: D/M/E stems, mix and a Resolve timeline")
     ar.add_argument("assembly")
     ar.add_argument("--out")
@@ -162,6 +169,8 @@ def _run(a):
                 return e.voice_design_reference(a.text, a.instruct, a.out, a.language)
             if a.cmd == "voice-a2f":
                 return e.voice_a2f_importer()
+            if a.cmd == "assembly-new":
+                return e.assembly_new(a.folder, a.generator, a.library, a.fps, a.overwrite)
             if a.cmd == "assembly-render":
                 return e.assembly_render(a.assembly, a.out)
             if a.cmd == "assembly-change":

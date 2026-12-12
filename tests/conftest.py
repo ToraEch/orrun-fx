@@ -49,6 +49,9 @@ def _on(config, opt: str, env: str) -> bool:
     return config.getoption(opt) or os.environ.get(env, "") not in ("", "0")
 
 
+_ONE_WORKER_MODULES = {"test_cloth_gate.py", "test_fluid_tank_gate.py"}
+
+
 def pytest_collection_modifyitems(config, items):
     nightly = _on(config, "--nightly", "ORRUNFX_NIGHTLY")
     gpu = _on(config, "--gpu", "ORRUNFX_GPU")
@@ -61,3 +64,7 @@ def pytest_collection_modifyitems(config, items):
             # ZOZO runs one simulation per machine at a time: under pytest-xdist (-n auto --dist loadgroup)
             # all ZOZO tests go to the same worker, so they never run side by side
             item.add_marker(pytest.mark.xdist_group("zozo"))
+        elif item.path.name in _ONE_WORKER_MODULES:
+            # these modules share one expensive module fixture (a whole gate run, 25-100 s); spread over
+            # workers, every worker ran it again, so keep each module on one worker
+            item.add_marker(pytest.mark.xdist_group(item.path.stem))
