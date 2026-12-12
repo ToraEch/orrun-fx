@@ -2,15 +2,16 @@
 # The recordings are downloaded onto the runner for the job and never stored in the repository or as artifacts:
 # only numbers (per-recording partial pitches and decays, fitted damping) leave the jobs, as notices and small JSON artifacts.
 #
-# Runs weekly at night (it holds three runners for over an hour, so never alongside daytime PR checks), on PRs
-# labelled "sound-reference" and by hand (Actions tab -> sound-reference -> Run workflow).
+# Runs on Tora's PC (runner obelisk-2, label pc-ci) so it never holds GitHub's shared runners: monthly at night,
+# on PRs labelled "sound-reference" and by hand (Actions tab -> sound-reference -> Run workflow). Each run
+# streams about 36 GB per batch (about 110 GB for the default three) through the PC's internet connection.
 name: sound-reference
 
 on:
   pull_request:
     types: [labeled, synchronize]
   schedule:
-    - cron: "0 11 * * 0"  # Sundays 11:00 UTC (3-4 AM in California)
+    - cron: "0 11 1 * *"  # the 1st of each month, 11:00 UTC (3-4 AM in California)
   workflow_dispatch:
     inputs:
       batches:
@@ -42,23 +43,31 @@ jobs:
 
   extract:
     needs: batches
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, pc-ci]
     timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
     strategy:
       fail-fast: false
+      max-parallel: 1  # one PC runner: batches go one after another
       matrix:
         batch: ${{ fromJSON(needs.batches.outputs.list) }}
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-          cache: pip
+      # The extractor needs only NumPy and SciPy (no GPU, Qt or OpenTimelineIO), in a throwaway venv.
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        run: |
+          PY=$(command -v python || command -v python3)
+          "$PY" -m venv "$RUNNER_TEMP/sref"
+          if [ -x "$RUNNER_TEMP/sref/Scripts/python.exe" ]; then VPY="$RUNNER_TEMP/sref/Scripts/python.exe"; else VPY="$RUNNER_TEMP/sref/bin/python"; fi
+          "$VPY" -m pip install -q numpy scipy
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
       # Streams the archive (tens of GB, mostly camera frames) and keeps only pitch/decay numbers.
       - name: Measure partials of the microphone recordings
-        run: python -m orrunfx.audio.modal.objectfolder extract --batch ${{ matrix.batch }} --out rows_${{ matrix.batch }}.json --max-seconds 4200
+        env:
+          PYTHONPATH: src
+        run: '"$VPY" -m orrunfx.audio.modal.objectfolder extract --batch ${{ matrix.batch }} --out rows_${{ matrix.batch }}.json --max-seconds 4200'
       - uses: actions/upload-artifact@v4
         with:
           name: rows-${{ matrix.batch }}
@@ -68,21 +77,27 @@ jobs:
   fit:
     needs: extract
     if: always() && needs.extract.result != 'skipped'
-    runs-on: ubuntu-latest
+    runs-on: [self-hosted, pc-ci]
+    defaults:
+      run:
+        shell: bash
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: "3.13"
-          cache: pip
       - name: Install
-        run: python -m pip install -e ".[dev]"
+        run: |
+          PY=$(command -v python || command -v python3)
+          "$PY" -m venv "$RUNNER_TEMP/sref"
+          if [ -x "$RUNNER_TEMP/sref/Scripts/python.exe" ]; then VPY="$RUNNER_TEMP/sref/Scripts/python.exe"; else VPY="$RUNNER_TEMP/sref/bin/python"; fi
+          "$VPY" -m pip install -q numpy scipy
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
       - uses: actions/download-artifact@v4
         with:
           pattern: rows-*
           merge-multiple: true
       - name: Fit damping per material
-        run: python -m orrunfx.audio.modal.objectfolder fit rows_*.json --notices | tee fit.txt
+        env:
+          PYTHONPATH: src
+        run: '"$VPY" -m orrunfx.audio.modal.objectfolder fit rows_*.json --notices | tee fit.txt'
       - uses: actions/upload-artifact@v4
         with:
           name: damping-fit
