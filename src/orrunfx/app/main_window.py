@@ -3119,13 +3119,13 @@ class MainWindow(QMainWindow):
             self.notice(f"{node or name} no longer exists")
             return
         if axis:
-            new = list(current)
+            new = list(current) if current is not None else [0.0, 0.0, 0.0]  # an unset point (an impact) starts at 0
             if "xyz".index(axis) >= len(new):  # a 2-vector (a sheet's size) has no Z
                 return
             new["xyz".index(axis)] = value
         else:
             new = value
-        if (list(new) if axis else new) == (list(current) if axis else current):
+        if (list(new) if axis else new) == (list(current) if axis and current is not None else current):
             return
         anim_node = node or (name if not settings and self._anim_node_of(name) else None)
         if anim_node and not isinstance(value, (str, bool)):

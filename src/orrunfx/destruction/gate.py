@@ -82,8 +82,11 @@ def check(engine, stats, track) -> list[tuple[str, bool, str]]:
     push = float(track[:, 1].max()) - rest
     out.append(("the curtain is hit and pushed back", push > 0.02, f"pushed {push * 100:.1f} cm"))
     cloth = sim.solvers["cloth"].positions("curtain")
-    out.append(("the curtain stays whole and pinned", bool(np.isfinite(cloth).all()) and cloth[:, 2].max() < 0.9,
-                f"top at {cloth[:, 2].max():.2f} m"))
+    # the curtain may swing up past its pins after the hit, but no point may get further from the pinned top edge
+    # (y 0.45, z 0.85) than the 0.6 m cloth hangs below it, plus 10 % stretch
+    reach = float(np.hypot(cloth[:, 1] - rest, cloth[:, 2] - 0.85).max())
+    out.append(("the curtain stays whole and pinned", bool(np.isfinite(cloth).all()) and reach < 0.66,
+                f"furthest point {reach:.2f} m from the pinned edge (cloth 0.60 m long)"))
     dent = stats["metal"]["sheets"]["hull_plate"]
     out.append(("the hull plate dents for good", dent["out_of_plane"] > 0.02 and dent["max_fold"] > 0.05,
                 f"{dent['out_of_plane'] * 100:.1f} cm out of plane, sharpest fold {dent['max_fold']:.2f} rad"))

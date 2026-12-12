@@ -184,7 +184,7 @@ def a_edit_param(r, w):
         value = spec.max * 10 if spec.max != float("inf") else 1e9  # past the limit: must be refused, not crash
     if spec.text:
         value = r.choice(["all", "none", "left,top", "middle"]) if obj["kind"] == "metal_sheet" else str(value)
-    w._edit(name, key, r.choice("xyz"[: len(obj[key])]) if spec.vector else None, value)
+    w._edit(name, key, r.choice("xyz"[: len(obj[key] or "xyz")]) if spec.vector else None, value)
 
 
 def a_add_node(r, w):
