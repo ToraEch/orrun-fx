@@ -86,8 +86,10 @@ def _guard(fn):
         try:
             return fn(self, *a, **kw)
         except (SceneError, SteamAudioError, SpottingError, RenderError, DatasetError, ConvertError, FxError,
-                LineError, TTSError, AssemblyError, ValueError, KeyError, FileNotFoundError) as e:
+                LineError, TTSError, AssemblyError, ValueError, KeyError) as e:
             raise CommandError(str(e).strip("'\"")) from None
+        except OSError as e:  # a path that is missing, a folder, unreadable or not a valid name on this system
+            raise CommandError(f"{e.strerror or e}: {e.filename}" if e.filename else str(e)) from None
 
     return wrapper
 

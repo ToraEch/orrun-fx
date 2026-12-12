@@ -127,7 +127,8 @@ jobs:
       PPF_WIN_BACKENDS: cuda cpu
     defaults:
       run:
-        shell: pwsh
+        # Windows PowerShell 5.1: the PC has no PowerShell 7 (pwsh)
+        shell: powershell
     steps:
       - uses: actions/checkout@v4
         with:
