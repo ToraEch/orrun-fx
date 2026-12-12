@@ -26,6 +26,7 @@ Two ways to build, and you can mix them:
 
 1. **Object tools** (quick): `new_scene`, `set_tank`, `create_object`, `set_param`, `translate_object`, `set_coupling`. These edit the matching nodes and wire new objects to their solver for you.
 2. **Node tools** (procedural): `describe_node_types`, `create_node`, `connect`, `disconnect`, `set_node_param`, `delete_node`, `describe_graph`.
+3. **Geometry tools** (attributes and groups): geometry nodes (Grid, Box, Sphere, Line, Scatter, Attribute Create/Randomize/Promote/Delete, Group Create, Blast, Transform Geometry, Merge Geometry, Objects to Points, Copy to Points), read back with `describe_geometry` and `get_geometry`.
 
 ## Rules that save time
 
@@ -87,6 +88,32 @@ disconnect(source="crate", output="objects", target="rigid_solver", input="objec
 ```
 
 Add variety with a Randomize node after the Array (`seed`, `position` jitter, `density` spread as a fraction). The same seed always gives the same result, and adding more copies never moves the ones already there.
+
+### Geometry with attributes: scattered boxes of random size
+
+Geometry wires carry points, primitives (faces and lines) and their attributes, as in Houdini. Attribute and
+group nodes change them; Copy to Points turns points into rigid boxes for a solver.
+
+```
+create_node(type="grid", name="ground", params={"size": [2, 2, 0], "center": [0, 0, 1]})
+create_node(type="scatter", name="pts", params={"count": 50, "seed": 1})
+connect(source="ground", output="geometry", target="pts", input="geometry")
+create_node(type="attribute_randomize", name="sizes", params={"name": "pscale", "min": [0.5, 0, 0], "max": [1.5, 0, 0]})
+connect(source="pts", output="geometry", target="sizes", input="geometry")
+create_node(type="group_create", name="left", params={"name": "left", "mode": "bounding box", "lo": [-9, -9, -9], "hi": [0, 9, 9]})
+connect(source="sizes", output="geometry", target="left", input="geometry")
+create_node(type="attribute_create", name="steel", params={"name": "density", "value": [7800, 0, 0], "group": "left"})
+connect(source="left", output="geometry", target="steel", input="geometry")
+create_node(type="copy_to_points", name="boxes")
+connect(source="steel", output="geometry", target="boxes", input="geometry")
+connect(source="boxes", output="objects", target="rigid_solver", input="objects")
+```
+
+Read any node's attributes, like the app's Spreadsheet, with `describe_geometry(node)` (counts, attributes, groups,
+bounds) and `get_geometry(node, element="point", group="left", start=0, count=100)`. Works on nodes that are not
+wired to the Output yet, and on object nodes (one point per object). Copy to Points reads `pscale`, `scale`,
+`density`, `v`, `name` and `sound_material` from the points. Group fields take a name, numbers like `0-9 20 40-60:2`,
+or `!name` for everything else.
 
 ### Change how two solvers interact
 

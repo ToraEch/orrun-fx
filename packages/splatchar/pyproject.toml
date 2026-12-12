@@ -9,18 +9,22 @@ description = "Anatomical Gaussian-splat characters: bones, muscles, fat and ski
 readme = "README.md"
 license = "GPL-3.0-or-later"
 requires-python = ">=3.11"
+# The light core: what Orrun FX imports (anatomy field, skeleton and MHR loader, skin sheet, flesh
+# solver, implants, validator, package reader and writer, mesh export, GPU posing). Nothing here may
+# import torch, gsplat, scipy, mcp or Pillow at module level: tests/test_core_split.py checks it.
 dependencies = [
     "numpy>=1.26",
+    "warp-lang>=1.20",  # same floor as Orrun FX; one lock in the workspace resolves one Warp for both
     "usd-core>=26.3",  # 26.03 added the ParticleField3DGaussianSplat schema
-    "pillow>=10",  # image files for captures, renders and condition maps
 ]
 
 [project.optional-dependencies]
-mcp = ["mcp>=2.0,<3"]
-gpu = ["warp-lang>=1.10"]
+look = ["pillow>=10"]  # image files for captures, renders, condition maps and the painter
+mcp = ["mcp>=2.3,<3"]  # standalone splatchar-mcp server (inside Orrun FX the commands go on its own server)
 spike = ["scipy>=1.11"]  # surface coverage metrics; renders also need torch (CUDA) and gsplat
-splat = ["torch>=2.4", "gsplat>=1.5"]  # appearance fitting on the GPU; the RunPod image has both
-dev = ["pytest>=8", "ruff>=0.6", "mcp>=2.0,<3", "scipy>=1.11", "warp-lang>=1.10"]  # Warp runs the sim tests on CPU in CI
+splat = ["pillow>=10", "torch>=2.4", "gsplat>=1.5"]  # appearance fitting on the GPU; the RunPod image has both
+gpu = []  # Warp is part of the core now; kept so older install lines (".[dev,gpu]") still work
+dev = ["pytest>=8", "pytest-xdist>=3.6", "ruff>=0.6", "pillow>=10", "mcp>=2.3,<3", "scipy>=1.11"]
 
 [project.scripts]
 splatchar = "splatchar.cli:main"
@@ -30,7 +34,7 @@ splatchar-mcp = "splatchar.mcp_server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-splatchar = ["data/*.json", "data/create/*.json"]
+splatchar = ["data/*.json", "data/create/*.json", "data/NOTICE.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

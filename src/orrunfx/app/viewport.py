@@ -118,6 +118,19 @@ class ViewportControls:
         self.cloth_highlight: tuple[str, str] | None = None  # (garment, panel) picked in the pattern window
         self.character_show = "mesh"  # mesh, surfels or compare (two views side by side, one camera)
         self._compare_labels: list[QLabel] = []
+        # how the scene is shaded (Z pie, header buttons): lit (film look), solid (fast studio light) or debug
+        self.shading = "lit"
+        self.film = None
+
+    SHADINGS = ("solid", "lit", "debug")
+
+    def set_shading(self, mode: str) -> None:
+        if mode not in self.SHADINGS:
+            raise ValueError(f"unknown shading {mode!r}")
+        if mode == "lit" and getattr(self, "ready", False) and self.film is None:
+            mode = "solid"  # no float render targets on this GPU
+        self.shading = mode
+        self.update()
 
     # -- views: one, or two side by side in Compare ------------------------------------------
     def views(self) -> list[tuple[int, int, tuple[str, ...]]]:

@@ -37,18 +37,36 @@ free). Without `RUNPOD_API_KEY` there is no cloud fallback.
 ## Prebuilt pod image (fast boot)
 
 A plain CUDA pod spends ~14 paid minutes before a job starts (about 8 to boot, install system
-packages and register the runner, about 6 to pip-install Warp, Newton and Qt). The prebuilt image
-`ghcr.io/toraech/orrun-fx-gpu-runner:latest` (`docker/gpu-runner/Dockerfile`) has the GitHub runner,
-all Python dependencies (in `/opt/venv`) and Blender already inside, so a job only checks out the
-code and installs Orrun FX itself (`pip install --no-deps -e .`, seconds).
+packages and register the runner, about 6 to pip-install Warp, Newton and Qt). The prebuilt images
+have the GitHub runner, all Python dependencies (in `/opt/venv`) and Blender already inside, so a
+job only checks out the code and installs Orrun FX itself (`pip install --no-deps -e .`, seconds).
 
-- Built by the `gpu-image` workflow whenever `pyproject.toml` or `docker/gpu-runner/` changes, and
-  weekly (keeps the runner version current; GitHub rejects runners that fall too far behind).
-- Pods use it automatically when it can be pulled without a login (`python -m orrunfx.cloud.runpod
+One recipe, `docker/gpu-runner/Dockerfile`, builds two images on a shared base (CUDA runtime,
+system packages, runner, Blender):
+
+| Image | Target | Adds | Used by |
+| --- | --- | --- | --- |
+| `ghcr.io/toraech/orrun-fx-gpu-runner` | `orrunfx` | Orrun FX's runtime and dev dependencies, plus the character core's (numpy, Warp, USD) | `gpu-tests`, renders |
+| `ghcr.io/toraech/splatchar-gpu-runner` | `splatchar` | everything above, plus PyTorch (CUDA 12.8), gsplat with kernels compiled ahead of time, Meta's MHR assets, every `splatchar` extra | `char-gpu-*` |
+
+The character image is built `FROM` the Orrun FX one, so their layers match up to that point and a
+pod host that already has one image pulls only the difference. They stay two images (Tora, 12
+December 2026) so Orrun FX jobs never pull the character extras. gsplat compiles in a separate
+CUDA devel stage; only its wheel reaches the image, so neither image carries nvcc.
+
+- Built by the `gpu-image` workflow (both images, one job) whenever `pyproject.toml`,
+  `packages/splatchar/pyproject.toml` or `docker/gpu-runner/` changes on main, and weekly (keeps
+  the runner version current; GitHub rejects runners that fall too far behind). Only main pushes
+  `:latest`.
+- A pull request that touches the recipe pushes both images as `:pr-<number>`. To try the character
+  image on a pod before merging, run `char-gpu-tests` by hand on the PR branch with
+  `image: ghcr.io/toraech/splatchar-gpu-runner:pr-<number>`.
+- Pods use an image automatically when it can be pulled without a login (`python -m orrunfx.cloud.runpod
   pick-image`); otherwise they fall back to the plain CUDA image, so nothing breaks.
-- **One-time step:** the package starts private (the repo is private) and RunPod can't pull it.
-  Make it public once: GitHub, your profile, Packages, `orrun-fx-gpu-runner`, Package settings,
-  Change visibility, Public. It only holds open-source third-party software, no Orrun FX code.
+- **One-time step (done for both):** a package starts private and RunPod can't pull it.
+  Make it public once: GitHub, your profile, Packages, the package, Package settings,
+  Change visibility, Public. They only hold open-source third-party software (and MHR's Apache-2.0
+  assets), no Orrun FX code.
 
 ## Local runners (Tora's PC, Windows)
 

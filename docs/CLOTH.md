@@ -315,6 +315,11 @@ Edge numbers matter: inserting or deleting a corner renumbers the edges after it
 pins ("panel:edge"), tacks and snaps all follow. A point reference "panel:edge:k" keeps its k (the k-th meshed point
 along the edge), so after a split it may move along the cloth; the command warns when that happens.
 
+## Instant preview: Orrun Drape
+
+Our own small drape network, trained on our ZOZO sims, previews a garment in well under a second;
+ZOZO still makes the final cloth. See [NEURAL_CLOTH.md](NEURAL_CLOTH.md).
+
 ## Known limits (next milestones)
 
 1. **Stiff leather in VBD.** At 48 substeps and 10 iterations VBD does not fully converge on stiff, light strips: a
