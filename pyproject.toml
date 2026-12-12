@@ -30,7 +30,7 @@ cloud = ["boto3"]
 # what the ZOZO contact solver's Python frontend imports (the solver itself: see docs/CLOTH.md)
 # (its mesh helpers want tetgen / triangle too; Orrun FX builds its own meshes, so they are left out)
 usd = ["usd-core"]
-zozo = ["cbor2", "tqdm", "psutil", "pillow", "pyyaml", "tomli", "ipywidgets", "pythreejs"]
+zozo = ["cbor2", "tqdm", "psutil", "pillow", "pyyaml", "tomli", "ipywidgets", "pythreejs", "pytetwild"]
 
 [project.scripts]
 orrunfx-mcp = "orrunfx.mcp.server:main"
@@ -54,6 +54,7 @@ markers = [
   "slow: runs a simulation for several seconds (deselect with -m 'not slow')",
   "nightly: heavy test (soak, huge scene, long fuzz, AI agent); runs with --nightly",
   "gpu: needs CUDA; runs with --gpu",
+  "cpu_heavy: slow test that runs only on the CPU; the GPU CI job skips it (the CPU jobs run it)",
   "serial: measures time or speed; CI runs these alone, after the parallel run",
   "steam: needs Steam Audio (orrunfx-audio fetch-steam-audio); skipped when it is not installed",
   "zozo: needs the ZOZO contact solver (ORRUNFX_ZOZO_ROOT); skipped when it is not installed",

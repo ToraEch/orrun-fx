@@ -51,6 +51,21 @@ def _on(config, opt: str, env: str) -> bool:
 
 _ONE_WORKER_MODULES = {"test_cloth_gate.py", "test_fluid_tank_gate.py"}
 
+# Slow tests that run only on the CPU (device="cpu"). The CPU CI jobs run them on every PR; the GPU job
+# deselects them (-m "not cpu_heavy") so its time goes to tests that touch CUDA.
+_CPU_HEAVY = (
+    "tests/coupling/test_cloth_gate.py::",
+    "tests/coupling/test_fluid_tank_gate.py::test_gate_check",
+    "tests/coupling/test_fluid_tank_gate.py::test_repeatable[cpu]",
+    "tests/solvers/test_cloth_vbd.py::test_heavy_buckle_loads_its_strap",
+    "tests/solvers/test_cloth_vbd.py::test_heavy_buckle_hangs_and_stays_pinned",
+    "tests/solvers/test_cloth_vbd.py::test_reaction_forces_carry_the_cloth_weight",
+    "tests/solvers/test_cloth_vbd.py::test_bending_stiffness_holds_a_cantilever",
+    "tests/fuzz/test_fuzz_cloth.py::",
+    "tests/audio/modal/test_phase2.py::test_dragging_makes_sound_only_while_it_slides",
+    "tests/audio/foley/test_foley.py::test_ten_thousand_events_render_quickly",
+)
+
 
 def pytest_collection_modifyitems(config, items):
     nightly = _on(config, "--nightly", "ORRUNFX_NIGHTLY")
@@ -60,6 +75,8 @@ def pytest_collection_modifyitems(config, items):
             item.add_marker(pytest.mark.skip(reason="heavy test: run with --nightly"))
         if "gpu" in item.keywords and not gpu:
             item.add_marker(pytest.mark.skip(reason="CUDA test: run with --gpu"))
+        if item.nodeid.startswith(_CPU_HEAVY):
+            item.add_marker(pytest.mark.cpu_heavy)
         if "zozo" in item.keywords:
             # ZOZO runs one simulation per machine at a time: under pytest-xdist (-n auto --dist loadgroup)
             # all ZOZO tests go to the same worker, so they never run side by side

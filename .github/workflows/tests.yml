@@ -194,7 +194,7 @@ jobs:
     if: needs.where.outputs.code == 'true'
     runs-on: ubuntu-latest
     env:
-      ZOZO_COMMIT: 950c2ff28af056ed07ce277ff2f9f6e071d9de15
+      ZOZO_COMMIT: 950c2ff28af056ed07ce277ff2f9f6e071d9de15  # keep in step with zozo-release.yml
       ORRUNFX_ZOZO_ROOT: ${{ github.workspace }}/zozo
       CARGO_TARGET_DIR: ${{ github.workspace }}/zozo/target/cpu
       QT_QPA_PLATFORM: offscreen
@@ -209,6 +209,8 @@ jobs:
           git init -q zozo
           git -C zozo fetch -q --depth 1 https://github.com/st-tech/ppf-contact-solver.git "$ZOZO_COMMIT"
           git -C zozo checkout -q FETCH_HEAD
+          # Orrun FX's own ZOZO build: upstream plus our patches (zozo-release.yml ships the same)
+          for p in packaging/zozo/*.patch; do git -C zozo apply --whitespace=nowarn "$GITHUB_WORKSPACE/$p"; done
       - name: Cache ZOZO build
         uses: actions/cache@v4
         with:
@@ -216,7 +218,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             zozo/target
-          key: zozo-cpu-${{ env.ZOZO_COMMIT }}
+          key: zozo-cpu-${{ env.ZOZO_COMMIT }}-${{ hashFiles('packaging/zozo/*.patch') }}
       - name: Build ZOZO (CPU backend)
         run: cd zozo && cargo build --release --features cpu
       - name: Install

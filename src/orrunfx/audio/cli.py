@@ -12,6 +12,7 @@
     orrunfx-audio foley-dataset ours/ licensed/ --out ds/
     orrunfx-audio foley-train-plan ds/ lora_out/ [--steps 2000]
     orrunfx-audio voice-fx take.wav out.wav [--chain large_creature|chain.json]
+    orrunfx-audio voice-clean take.wav clean.wav [--denoise-db 12] [--deess 0.4] [--highpass 70] [--room-tone rt.wav]
     orrunfx-audio voice-profiles voices/
     orrunfx-audio voice-lines lines.csv voices/ out/ [--fps 24]
     orrunfx-audio voice-design "a line of text" "a description of the voice" ref.wav
@@ -91,6 +92,13 @@ def main(argv: list[str] | None = None) -> int:
     vf.add_argument("take")
     vf.add_argument("out")
     vf.add_argument("--chain", default="large_creature")
+    vc = sub.add_parser("voice-clean", help="clean a home-recorded take: rumble, steady noise, harsh esses")
+    vc.add_argument("take")
+    vc.add_argument("out")
+    vc.add_argument("--highpass", type=float, default=70.0)
+    vc.add_argument("--denoise-db", type=float, default=12.0)
+    vc.add_argument("--deess", type=float, default=0.4)
+    vc.add_argument("--room-tone")
     vp = sub.add_parser("voice-profiles", help="check and list voice profiles")
     vp.add_argument("folder")
     vl = sub.add_parser("voice-lines", help="process a dialogue line sheet into stems and a Resolve timeline")
@@ -161,6 +169,8 @@ def _run(a):
                 return e.foley_build_dataset(a.sources, a.out, a.max_len)
             if a.cmd == "voice-fx":
                 return e.voice_fx(a.take, a.out, a.chain)
+            if a.cmd == "voice-clean":
+                return e.voice_clean(a.take, a.out, a.highpass, a.denoise_db, a.deess, a.room_tone)
             if a.cmd == "voice-profiles":
                 return e.voice_profiles(a.folder)
             if a.cmd == "voice-lines":

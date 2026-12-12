@@ -15,10 +15,10 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | MD feature | What it does | Orrun FX | Phase |
 | --- | --- | --- | --- |
 | Polygon, rectangle and circle pattern tools | Draw panels as outlines | **Built**: any polygon outline (`Panel.outline`). **Add**: drawing tools in a 2D pattern window | 2 (UI) |
-| Curves (Bézier / smooth curve points) on pattern edges | Curved necklines, armholes | **Add**: curved outline segments (cubic Béziers, sampled at mesh resolution) | 2 |
+| Curves (Bézier / smooth curve points) on pattern edges | Curved necklines, armholes | **Built**: `Panel.curves` makes any outline edge a cubic Bézier; its points are spaced evenly along the curve, so it sews to straight or curved edges like any other. **Add**: curve editing in the 2D pattern window | 2 |
 | Edit points, edit curvature, edit segment length | Precise pattern edits, numeric input | **Add**: point and segment editing with numeric fields, measurements and snapping | 2 (UI) |
-| Internal lines, internal shapes, holes | Fold lines, pockets, cut-outs inside a panel | **Add**: internal lines as mesh-conforming edges (for folds, pleats, topstitch), holes in outlines | 2 |
-| Darts | Shaping by taking in a wedge | **Add**: dart tool (cut wedge plus auto seam) | 2 |
+| Internal lines, internal shapes, holes | Fold lines, pockets, cut-outs inside a panel | **Built** in part: square holes punched through any panel (`Panel.holes`, graded mesh round each; belts use them for the buckle's prong). **Add**: internal lines as mesh-conforming edges (for folds, pleats, topstitch), holes of any outline | 2 |
+| Darts | Shaping by taking in a wedge | **Built**: `Panel.darts` (edge, at, width, depth) cut a wedge into a straight edge and sew its legs shut while sewing, so a flat panel takes a curve; the edge keeps its number and its point count, so seams to it are unchanged (both backends). **Add**: diamond (inner) darts, darts on curved edges | 2 |
 | Symmetric patterns and unfold | Edit one side, mirror the other | **Add**: linked symmetric panels | 2 |
 | Pattern trace and flatten | Draw on the 3D garment or avatar, get a flat pattern | **Covered** ("scan and photo to garment" is phase 4). **Add**: flatten a selected 3D area into a pattern (LSCM / ARAP flattening) | 3 |
 | Pattern Drafter, Pattern Archive (2025.1, 2026.0) | Parametric pattern blocks from measurements; library of patterns | **Built** in part: measurement-driven blocks for tops (shirt to robe, sleeves and sleeve fit, necklines, stand collar, two-piece hood), skirts and trousers (rise, length, crotch extension), capes and belts (`cloth/outfit.py`). **Add**: jackets with open fronts, cuffs, pockets, pleats, shirt collars, as nodes | 2 |
@@ -31,7 +31,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | MD feature | What it does | Orrun FX | Phase |
 | --- | --- | --- | --- |
 | Segment and free sewing | Join two edges, or any lengths of edges | **Built**: `Seam` between outline edges, with matching vertex counts. **Add**: free sewing between any edge ranges | 2 |
-| M:N sewing | One edge to several (gathers, yokes) | **Add**: seam with uneven lengths (gather ratio) | 2 |
+| M:N sewing | One edge to several (gathers, yokes) | **Built** for gathers: a `Seam` between edges of different lengths spreads the longer edge evenly along the shorter one, so it gathers (a ruffle twice as wide gathers into its band on ZOZO, `tests/cloth/test_gathers.py`). **Add**: one edge to several edges | 2 |
 | Seam line types: turned, folded, flat-felled, welded (2025.0, 2026.0) | How the seam sits and bends | **Add**: seam fold angle and seam stiffness (bending across the seam), and welding (merge seam vertices after sewing) | 2 |
 | Auto Sewing (2025.0) | Finds which edges to sew | **Add**: auto sewing as an agent tool: suggest seams by matching edge lengths and placement | 3 |
 | Sewing check, reversed sewing warning | Catches crossed seams | **Add**: validation that flags twisted or crossed seams before simulating | 2 |
@@ -45,8 +45,8 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Sewing simulation | Seams pull panels together | **Built**: sewing phase with gravity and friction off, damping and steady seam closing. **Better**: deterministic, frame-accurate, scriptable | 2 |
 | Layers (inner / outer garment) | Layered clothing without fighting | **Add**: layer order per garment, with contact offset between layers | 2 |
 | Freeze, deactivate, solidify, strengthen | Lock parts in place, or stiffen them while setting up | **Add**: per-part simulation state (frozen, inactive, stiffened), keyframable | 2 |
-| Pin, tack | Hold points in place, or stitch two points together | **Built**: attachments to world, hardware or colliders. **Add**: tacks (point to point between cloth parts) | 2 |
-| Fold arrangement, fold tool | Pre-fold cuffs and collars | **Add**: internal line fold angles (rest angle per internal line) | 2 |
+| Pin, tack | Hold points in place, or stitch two points together | **Built**: attachments to world, hardware or colliders, and `Garment.tacks` (one point of a garment stitched to another, closed while sewing: a corner caught up, a cuff turned back). tacks between two garments are snaps engaged from the start (`Snap(engage_time=0)`, ZOZO) | 2 |
+| Fold arrangement, fold tool | Pre-fold cuffs and collars | **Built**: `Panel.folds` (straight internal lines the mesh follows, each with a fold angle): a flat-placed panel starts folded and rests folded on ZOZO (a panel folded up 90 degrees stays up). **Add**: curved fold lines | 2 |
 
 ## 4. Fabric and physical properties
 
@@ -54,11 +54,11 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | --- | --- | --- | --- |
 | Fabric presets (cotton, denim, silk, leather and more) | Starting points for common fabrics | **Built**: material library with SI units per area, `list_materials` | 2 |
 | Stretch weft / warp, shear | Anisotropic in-plane stiffness | **Add**: anisotropic membrane (separate weft, warp and shear), with grain direction per panel. Newton's Style3D solver supports this; VBD needs an anisotropic energy | 2 |
-| Bending weft / warp / bias | Anisotropic bending | **Add** with grain direction | 2 |
-| Buckling ratio and buckling stiffness | Softer bending once fabric starts to fold, for fine wrinkles | **Add**: buckling model (reduced compression and bending past a threshold). Key for realistic small wrinkles | 2 |
+| Bending weft / warp / bias | Anisotropic bending | **Built** for weft and warp on ZOZO: `SheetMaterial.bend_weft_scale / bend_warp_scale` (the pattern's u is the weft); a flap droops less along its stiff grain, and the same both ways when even (`tests/cloth/test_grain.py`). **Add**: bias, and a grain angle per panel | 2 |
+| Buckling ratio and buckling stiffness | Softer bending once fabric starts to fold, for fine wrinkles | **Built** (ZOZO, Orrun FX's own build): `SheetMaterial.buckle_ratio` and `buckle_curvature`; past that curvature a fold bends on at that share of the stiffness (a strip buckled from the start sags exactly like one that much softer). **Add**: calibrated defaults per fabric | 2 |
 | Internal damping, density, friction, thickness | Motion and contact feel | **Built**: damping, areal density, friction, thickness per material | 2 |
 | Shrinkage weft / warp, keyframable (2025.2) | Shrink or grow fabric, often animated | **Built** per garment: `shrink_weft` / `shrink_warp`, applied while sewing on ZOZO (a belt cinches a tunic). **Add**: per panel and keyframed over the shot | 2 |
-| Pressure (inflation) | Puffer jackets, pillows | **Add**: pressure on closed garments (volume constraint) | 2 |
+| Pressure (inflation) | Puffer jackets, pillows | **Built** on ZOZO: `Garment.pressure` in pascals pushes every face away from the garment's middle; a 30 cm pillow at 30 Pa plumps up with its fabric unstretched and seams shut (`tests/cloth/test_pressure.py`). **Add**: per-baffle pressure for quilted jackets | 2 |
 | Physical Property Creator / measured fabrics | Fit parameters to fabric test data | **Better**: fit material parameters from standard drape and stretch tests with Warp autodiff (the `optimize_params` plan) | 3 |
 | Fabric-aware strain maps (2026.0) | Show stretch against the fabric's limits | **Add**: strain, stress and fit maps in the viewport | 2 (UI) |
 | Wet / wash effects (Denim Wet Wash, 2025.1) | Wet-look fabric | **Better**: wetness as a real coupled property (heavier, stickier, darker) from the fluid solver | 4 |
@@ -68,14 +68,14 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 
 | MD feature | What it does | Orrun FX | Phase |
 | --- | --- | --- | --- |
-| Buttons, buttonholes | Rigid trims on cloth | **Built**: rigid hardware attached to cloth with real mass. **Add**: buttons that pass through buttonholes (hole edge as a loop constraint) | 2 |
+| Buttons, buttonholes | Rigid trims on cloth | **Built**: rigid hardware attached to cloth with real mass, and snaps (`Snap`: two points that join at a set time or when they meet, hold, and let go on cue, which MD's buttons cannot do mid-shot). **Add**: buttons that pass through buttonholes (hole edge as a loop constraint) | 2 |
 | Zippers, two-way zippers, custom zipper teeth (2025.0, 2026.0) | Closing garments | **Add**: zipper as a row of tacks that close in order (animatable), with optional teeth geometry | 2 to 3 |
 | Topstitch, piping, elastic, shirring / smocking | Decorative and functional stitches | **Add**: topstitch (stiffens internal lines, plus render geometry), elastic (shrinkage on a line), piping (a rod along an edge) | 3 |
 | Pleats tool (2025.2) | Knife, box and accordion pleats | **Add**: pleat node (internal lines with fold angles and tacks) | 3 |
 | Lacing tool (2026.0) | Laces through eyelets | **Covered**: rods through eyelets use the sliding attachments in the roadmap (straps through buckles, stage 2) | 2 |
-| Pattern to trim, register accessories (2025.2, 2026.0) | Turn a piece into a rigid accessory | **Built** in part: `Hardware`. **Add**: mesh import (FBX, OBJ, USD, glTF) with convex decomposition | 2 |
+| Pattern to trim, register accessories (2025.2, 2026.0) | Turn a piece into a rigid accessory | **Built**: `Hardware`, and modeled pieces from OBJ, USD and glTF/GLB (`shape="mesh"`, checked closed, filled with tetrahedra on ZOZO so a strap can pass through a ring's hole). **Add**: FBX import (export FBX to glTF or USD from Blender meanwhile) | 2 |
 | GPU trim simulation (2026.0) | Fast rigid trims | **Better**: hardware is solved together with the cloth on GPU and couples to every other solver | 2 |
-| Straps through buckles, latches | (MD has no equivalent) | **Better**: staged plan in the roadmap: pin (built), slide (built: buckle frames, straps threaded through a path, a pulled tail cinches a loop), latches (built: prong through a punched hole, keyframed release), on-camera adjustment | 2+ |
+| Straps through buckles, latches | (MD has no equivalent) | **Better**: staged plan in the roadmap: pin (built), slide (built: buckle frames, straps threaded through a path, a pulled tail cinches a loop), latches (built: prong through a punched hole, keyframed release; outfit belts hold by their prong), on-camera adjustment | 2+ |
 
 ## 6. Avatars and characters
 

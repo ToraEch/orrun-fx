@@ -17,10 +17,12 @@ half-finished install never counts. :func:`activate` sets the environment variab
 
 from __future__ import annotations
 
+import dataclasses
 import fnmatch
 import importlib
 import json
 import os
+import re
 import shutil
 import sys
 import tarfile
@@ -90,6 +92,34 @@ def comfyui_dir(home: Path | None = None) -> Path:
     return installed or Path.home() / "ComfyUI"
 
 
+def comfyui_command(d: Path | None = None) -> tuple[list[str], Path] | None:
+    """How to start the ComfyUI in folder ``d`` (the folder with main.py): the command and the folder to
+    run it in, or None when there is no Python for it. Portable builds carry python_embeded beside it."""
+    d = Path(d or comfyui_dir())
+    if not (d / "main.py").is_file():
+        return None
+    portable = d.parent / "python_embeded" / "python.exe"
+    if portable.is_file():
+        return [str(portable), "-s", str(d / "main.py"), "--windows-standalone-build"], d.parent
+    for py in (d / ".venv" / "Scripts" / "python.exe", d / "venv" / "Scripts" / "python.exe",
+               d / ".venv" / "bin" / "python", d / "venv" / "bin" / "python"):
+        if py.is_file():
+            return [str(py), str(d / "main.py")], d
+    return None
+
+
+def start_comfyui(d: Path | None = None, popen=None) -> bool:
+    """Start ComfyUI in its own window (its log stays visible). Returns whether it was started."""
+    import subprocess
+
+    cmd = comfyui_command(d)
+    if cmd is None:
+        return False
+    flags = getattr(subprocess, "CREATE_NEW_CONSOLE", 0)
+    (popen or subprocess.Popen)(cmd[0], cwd=str(cmd[1]), creationflags=flags)
+    return True
+
+
 def _installed_comfyui(home: Path | None) -> Path | None:
     """The ComfyUI folder inside a ComfyUI that setup installed, if there is one."""
     m = None
@@ -117,7 +147,7 @@ def dest_of(c: Component, home: Path | None = None) -> Path:
 class Status:
     id: str
     installed: bool
-    where: str | None = None  # "bundled" or "user"
+    where: str | None = None  # "bundled", "user" or "system" (the user's own copy, found by locate)
     version: str = ""
     dest: str = ""
     needs: tuple[str, ...] = ()  # manual files still to add (installed stays False until they are there)
@@ -150,7 +180,21 @@ def status(c: Component, home: Path | None = None) -> Status:
         if m is not None:
             needs = tuple(x["name"] for x in c.manual if not (Path(m["dest"]) / x["into"] / x["name"]).is_file())
             return Status(c.id, not needs, where, m.get("version", ""), m.get("dest", ""), needs)
+    found = located(c)
+    if found is not None:
+        return Status(c.id, True, "system", "", str(found.parent))
     return Status(c.id, False)
+
+
+def located(c: Component) -> Path | None:
+    """The user's own copy (say Blender from blender.org), when the component names a finder for it."""
+    if not c.locate:
+        return None
+    try:
+        hit = _picker(c.locate)()
+    except Exception:  # noqa: BLE001 - a finder that trips must not break the setup window
+        return None
+    return Path(hit) if hit and Path(hit).is_file() else None
 
 
 def missing_required(manifest: Manifest | None = None, product: str = "orrun-fx") -> list[Component]:
@@ -187,7 +231,15 @@ def env_for(c: Component, st: Status) -> dict[str, str]:
             break
     out = {}
     for k, v in c.env.items():
-        if v.startswith("{found:") and v.endswith("}"):
+        for tk, tv in platform_tokens().items():
+            v = v.replace("{" + tk + "}", tv)
+        if v.startswith("{file:") and v.endswith("}"):  # a file somewhere under dest, such as blender.exe
+            rel = v[len("{file:"):-1]
+            hit = _found(dest, rel)
+            if hit is None:
+                continue
+            out[k] = str(hit / rel)
+        elif v.startswith("{found:") and v.endswith("}"):
             hit = _found(dest, v[len("{found:"):-1])
             if hit is None:
                 continue
@@ -252,7 +304,10 @@ def _github_json(url: str) -> object:
 def resolve(c: Component) -> tuple[list[FileSpec], str]:
     """The files to fetch and the version they are. GitHub releases are looked up now."""
     if c.source == "url":
-        return list(c.files), c.version
+        files = [f for f in c.files if f.supported()]
+        if not files:
+            raise fetch.DownloadError(f"{c.id}: nothing to download for this platform")
+        return [_checked(f) for f in files], c.version
     if c.source == "python-tool":
         if not c.tree:
             return [], c.version
@@ -266,25 +321,49 @@ def resolve(c: Component) -> tuple[list[FileSpec], str]:
         name = f"{c.repo.split('/')[-1]}-{c.commit}.zip"
         url = f"https://codeload.github.com/{c.repo}/zip/{c.commit}"
         return [FileSpec(url=url, sha256="", size=0, path=name, extract=c.extract or {"keep": ["*"]})], c.commit[:12]
-    api = f"https://api.github.com/repos/{c.repo}/releases"
-    if c.tag == "latest":
-        releases = [r for r in _github_json(f"{api}?per_page=50") if not r.get("draft")
-                    and not any(r["tag_name"].startswith(s) for s in c.skip_tags)]
-    else:
-        releases = [_github_json(f"{api}/tags/{c.tag}")]
     pick = _picker(c.asset)
-    for rel in releases:
-        assets = {a["name"]: a for a in rel.get("assets", [])}
-        try:
-            name = pick(list(assets))
-        except (RuntimeError, ValueError):
+    for repo, only in ((c.repo, c.only_tags), (c.fallback_repo, ())):
+        if not repo:
             continue
-        a = assets[name]
-        digest = (a.get("digest") or "").removeprefix("sha256:") or None
-        spec = FileSpec(url=a["browser_download_url"], sha256=digest or "", size=int(a["size"]), path=name,
-                        extract=c.extract or {"strip": "", "keep": ["*"]})
-        return [spec], rel["tag_name"]
+        api = f"https://api.github.com/repos/{repo}/releases"
+        if c.tag == "latest":
+            releases = [r for r in _github_json(f"{api}?per_page=50") if not r.get("draft")
+                        and not any(r["tag_name"].startswith(s) for s in c.skip_tags)
+                        and (not only or any(r["tag_name"].startswith(s) for s in only))]
+        elif repo == c.repo:
+            releases = [_github_json(f"{api}/tags/{c.tag}")]
+        else:
+            continue  # a pinned tag names a release of the main repo only
+        for rel in releases:
+            assets = {a["name"]: a for a in rel.get("assets", [])}
+            try:
+                name = pick(list(assets))
+            except (RuntimeError, ValueError):
+                continue
+            a = assets[name]
+            digest = (a.get("digest") or "").removeprefix("sha256:") or None
+            spec = FileSpec(url=a["browser_download_url"], sha256=digest or "", size=int(a["size"]), path=name,
+                            extract=c.extract or {"strip": "", "keep": ["*"]})
+            return [spec], rel["tag_name"]
     raise fetch.DownloadError(f"{c.id}: no release of {c.repo} has a file for this machine")
+
+
+def _checked(f: FileSpec) -> FileSpec:
+    """Fill in a file's sha256 from the publisher's checksum list (``hash  name`` lines)."""
+    if f.sha256 or not f.checksums:
+        return f
+    name = Path(f.url).name
+    req = urllib.request.Request(f.checksums, headers={"User-Agent": fetch.USER_AGENT})
+    try:
+        with urllib.request.urlopen(req, timeout=fetch.TIMEOUT) as r:  # noqa: S310 (https from the manifest)
+            text = r.read(1 << 20).decode("utf-8", "replace")
+    except OSError as e:
+        raise fetch.DownloadError(f"{f.checksums}: could not read the checksum list ({e})") from e
+    for line in text.splitlines():
+        parts = line.split()
+        if len(parts) == 2 and parts[1].lstrip("*") == name and re.fullmatch(r"[0-9a-fA-F]{64}", parts[0]):
+            return dataclasses.replace(f, sha256=parts[0].lower())
+    raise fetch.DownloadError(f"{f.checksums} has no sha256 for {name}")
 
 
 def _safe_join(root: Path, rel: str) -> Path | None:
@@ -367,11 +446,15 @@ class _Meter:
 
     def __init__(self, c: Component, files: list[FileSpec], emit: Listener):
         self.c, self.emit = c, emit
-        self.total = sum(f.size for f in files)
+        self.total = sum(f.size for f in files) or c.approx_size
         self.base = 0
+        self.exact = all(f.size for f in files)  # else learn the size from the server as it answers
         self.t0, self.b0, self.speed = time.monotonic(), 0, 0.0
 
     def __call__(self, done: int, total: int) -> None:
+        if not self.exact and total:
+            self.total = self.base + total
+        self.last = done
         now = time.monotonic()
         absolute = self.base + done
         dt = now - self.t0
@@ -382,7 +465,8 @@ class _Meter:
         self.emit(Event(self.c.id, "downloading", absolute, self.total, speed=self.speed))
 
     def next_file(self, size: int) -> None:
-        self.base += size
+        self.base += size or getattr(self, "last", 0)
+        self.last = 0
 
 
 def install(c: Component, emit: Listener | None = None, cancel: threading.Event | None = None,
@@ -519,6 +603,6 @@ def install_many(components: Iterable[Component], emit: Listener | None = None,
     return {c.id: done[c.id] for c in comps}
 
 
-__all__ = ["Event", "Status", "activate", "bundled_home", "comfyui_dir", "components_home", "dest_of", "env_for",
-           "install", "install_many", "missing_required", "read_settings", "resolve", "status", "uninstall",
-           "write_settings"]
+__all__ = ["Event", "Status", "activate", "bundled_home", "comfyui_command", "comfyui_dir", "components_home",
+           "dest_of", "env_for", "install", "install_many", "located", "missing_required", "read_settings",
+           "resolve", "start_comfyui", "status", "uninstall", "write_settings"]

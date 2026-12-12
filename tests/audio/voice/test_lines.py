@@ -220,3 +220,65 @@ def test_many_lines_overlapping(tmp_path, film, stubs):
     tl = otio.adapters.read_from_file(str(tmp_path / "out" / "dialogue.otio"))
     clip_ids = {c.name for t in tl.tracks if t.enabled for c in t.find_clips()}
     assert len(r["lines"]) == 60 and len(clip_ids) == 60
+
+
+# -- creatures spoken straight in their voice (TTS clone), no converter ----------------------------------------------
+def test_creature_spoken_by_tts_in_its_own_voice(film, stubs):
+    root, sheet, voices = film
+    calls, conv, tts = stubs
+    (voices / "beast.json").write_text(json.dumps({
+        "name": "Beast", "kind": "creature", "fx": {"pitch_semitones": -1, "sub_octave": 0.1},
+        "tts": {"ref_audio": "beast_ref.wav", "ref_text": "I am the beast."}}))
+    sheet.write_text("id,character,start,take,text\n"
+                     "b1,Beast,0.5,takes/b1.wav,You should not be here.\n"
+                     "b2,Beast,2.0,,Leave.\n")
+    r = L.run(sheet, voices, root / "out", converter=conv, tts=tts)
+    assert calls.convert == []  # no converter at all
+    assert [c[0] for c in calls.clone] == ["You should not be here.", "Leave."]
+    assert all(c[1].name == "beast_ref.wav" for c in calls.clone)
+    assert [ln["id"] for ln in r["lines"]] == ["b1", "b2"]
+
+
+def test_spoken_creature_line_needs_text(film, stubs):
+    root, sheet, voices = film
+    calls, conv, tts = stubs
+    (voices / "beast.json").write_text(json.dumps({"name": "Beast", "kind": "creature",
+                                                   "tts": {"ref_audio": "beast_ref.wav", "ref_text": "hi"}}))
+    sheet.write_text("id,character,start,take,text\nb1,Beast,0.5,takes/b1.wav,\n")
+    with pytest.raises(LineError, match="needs text"):
+        L.run(sheet, voices, root / "out", converter=conv, tts=tts)
+
+
+@pytest.mark.parametrize("d, msg", [
+    ({"name": "B", "kind": "creature"}, "reference clip to convert to, or tts.ref_audio"),
+    ({"name": "B", "kind": "creature", "reference": "r.wav", "tts": {"ref_audio": "r.wav"}}, "not both"),
+    ({"name": "B", "kind": "creature", "tts": {"instruct": "a big beast"}}, "tts.ref_audio"),
+])
+def test_creature_profile_needs_one_way_to_its_voice(tmp_path, d, msg):
+    p = tmp_path / "b.json"
+    p.write_text(json.dumps(d))
+    with pytest.raises(LineError, match=msg):
+        VoiceProfile.load(p)
+
+
+def test_profile_converter_is_checked_and_passed_on(tmp_path, monkeypatch):
+    p = tmp_path / "b.json"
+    p.write_text(json.dumps({"name": "B", "kind": "creature", "reference": "r.wav", "converter": "rvc"}))
+    with pytest.raises(LineError, match="unknown voice converter"):
+        VoiceProfile.load(p)
+    v = VoiceProfile("B", "creature", reference="r.wav", converter="meanvc", folder=tmp_path)
+    v.check()
+    write_take(tmp_path / "r.wav")
+    write_take(tmp_path / "t.wav")
+    got = {}
+
+    def fake_convert(src, ref, out, engine_name=None, **kw):
+        got["engine"] = engine_name
+        import shutil as sh
+
+        sh.copy(src, out)
+        return out
+
+    monkeypatch.setattr("orrunfx.audio.voice.convert.convert", fake_convert)
+    L.process_line(L.Line("x1", "B", 0.0, str(tmp_path / "t.wav")), v, tmp_path)
+    assert got["engine"] == "meanvc"

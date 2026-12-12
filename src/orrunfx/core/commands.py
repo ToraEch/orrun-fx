@@ -41,6 +41,7 @@ from ..scene.scene import (
     Strap,
     Tank,
     MeshCollider,
+    Snap,
     animated_box_from_dict,
     garment_from_dict,
     hardware_from_dict,
@@ -61,10 +62,11 @@ KINDS = {
     "hardware": Hardware,
     "animated_box": AnimatedBox,
     "mesh_collider": MeshCollider,
+    "snap": Snap,
 }
 # kinds whose parameters hold nested objects (panels, seams, keyframes)
 SCENE_SOLVERS = ("cloth", "anim")  # solvers whose coupling rules live in the scene, not the graph
-CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider")  # scene objects outside the node graph (for now)
+CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider", "snap")  # scene objects outside the node graph (for now)
 _BUILDERS = {
     "garment": garment_from_dict, "animated_box": animated_box_from_dict, "hardware": hardware_from_dict,
     "mesh_collider": mesh_collider_from_dict,
@@ -455,14 +457,22 @@ class Engine(SoundCommands, AudioCommands):
         """Add an object. kind:
         rigid_box (position, half_extents, density, velocity);
         fluid_block (lo, hi, spacing, density, viscosity);
-        garment (panels: [{name, outline: [[u, v], ...], position, rotation, wrap_radius, material}],
-        seams: [{a, a_edge, b, b_edge, reverse, stiffness}], resolution, sew_time);
+        garment (panels: [{name, outline: [[u, v], ...], position, rotation, wrap_radius, material, curves:
+        [[edge, c1u, c1v, c2u, c2v], ...] for Bézier edges, holes: [[u, v, size], ...], folds:
+        [[u0, v0, u1, v1, degrees], ...] fold lines, darts: [[edge, at, width, depth], ...] wedges sewn shut}],
+        seams: [{a, a_edge, b, b_edge, reverse, stiffness}] (edges of different lengths gather),
+        tacks: [{a: "panel:edge:k", b: "panel:edge:k"}], resolution, sew_time, pressure in Pa to inflate a
+        closed garment (zozo));
         strap (start, end, width, material, across, resolution);
-        hardware (position, half_extents, rotation, material, density, velocity; shape box|frame, bar, slots,
-        prong, fixed, keys: [{time, position, rotation}] to move a fixed piece);
+        hardware (position, half_extents, rotation, material, density, velocity; shape box|frame|mesh, bar, slots,
+        prong, fixed, keys: [{time, position, rotation}] to move a fixed piece; a mesh piece: source (OBJ, USD or glTF
+        file), prim, scale, or points and triangles, a closed surface);
         animated_box (half_extents, keys: [{time, position, rotation}]);
         mesh_collider (source: a USD file, prim, start, position, friction; or points and triangles) - see
-        import_character for InsideOut characters.
+        import_character for InsideOut characters;
+        snap (a, a_where, b, b_where: two points that join, e.g. a garment's "panel:edge:k" or a strap's
+        "end", b may be a hardware piece; engage_time in s, or omit it and the snap shuts when its halves
+        come within distance; release_time opens it again; zozo).
         Materials: see list_materials. Pin parts with attach."""
         _check(V.check_choice, kind, KINDS, "kind")
         _check(V.check_name, name)
@@ -475,6 +485,8 @@ class Engine(SoundCommands, AudioCommands):
                 else:
                     obj = KINDS[kind](name=name, **{k: _coerce(v) for k, v in params.items()})
                 _check_materials(obj)
+                if isinstance(obj, Snap):
+                    self._check_snap(obj)
             except (TypeError, KeyError, ValueError) as e:
                 raise CommandError(str(e)) from None
             self._checkpoint(f"create {name}")
@@ -496,6 +508,20 @@ class Engine(SoundCommands, AudioCommands):
 
         self._edit(f"create {name}", change, verify)
         return self.get_object(name)
+
+    def _check_snap(self, sn: Snap) -> None:
+        for half, kinds, what in ((sn.a, (Garment, Strap), "a garment or strap"),
+                                  (sn.b, (Garment, Strap, Hardware), "a garment, strap or hardware piece")):  # fmt: skip
+            try:
+                obj = self.scene.find(half)
+            except KeyError:
+                raise ValueError(f"snap {sn.name!r}: no object named {half!r}") from None
+            if not isinstance(obj, kinds):
+                raise ValueError(f"snap {sn.name!r}: {half!r} is not {what}")
+        if sn.distance <= 0 or sn.stiffness <= 0:
+            raise ValueError(f"snap {sn.name!r}: distance and stiffness must be positive")
+        if sn.release_time is not None and sn.engage_time is not None and sn.release_time <= sn.engage_time:
+            raise ValueError(f"snap {sn.name!r}: it can only release after it engages")
 
     @_guarded(mutates=True)
     def delete_object(self, name: str) -> dict:
@@ -1027,7 +1053,7 @@ class Engine(SoundCommands, AudioCommands):
 def _sim_part(d: dict) -> dict:
     """The part of a scene that the simulation depends on (not markers, layout or the graph's shape)."""
     keys = ("settings", "tank", "rigid_boxes", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
-            "attachments")  # fmt: skip
+            "mesh_colliders", "snaps", "attachments")  # fmt: skip
     return {k: d.get(k) for k in keys}
 
 

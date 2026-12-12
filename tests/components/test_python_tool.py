@@ -225,3 +225,39 @@ packages = ["x"]
 """
     with pytest.raises(manifest.ManifestError, match="manual"):
         manifest.parse(text)
+
+
+def test_model_repo_requirements_then_no_deps_parts(hub_env, home, fake_uv):
+    hub(hub_env, "laion/Humaneness-Voice-Converter",
+        {"infer.py": b"", "model.safetensors": b"w" * 500, "requirements.txt": b"numpy", "research/big.bin": b"x"})
+    real = manifest.load().get("humaneness-vc")
+    c = __import__("dataclasses").replace(real)
+    st = store.install(c)
+    model = home / "humaneness-vc" / "model"
+    assert (model / "infer.py").exists() and (model / "model.safetensors").exists()
+    assert not (model / "research").exists()  # only what inference needs
+    calls = fake_uv.read_text().splitlines()
+    assert calls[0].startswith("venv ") and "--python 3.13" in calls[0]
+    assert "-r " + str(model / "requirements.txt") in calls[1] and "torch==2.9.1" in calls[1]
+    assert calls[2].endswith("--no-deps chatterbox-tts==0.1.7")
+    env = store.env_for(c, st)
+    assert env == {"ORRUNFX_HUMANENESS_DIR": str(model),
+                   "ORRUNFX_HUMANENESS_PYTHON": str(python_tool.venv_python(home / "humaneness-vc"))}
+
+
+def test_hf_requirements_need_a_folder():
+    body = """schema = 1
+[[component]]
+id = "v"
+name = "V"
+purpose = "p"
+group = "G"
+product = "orrun-fx"
+licence = "MIT"
+licence_url = "https://e.org"
+source = "python-tool"
+dest = "{components}/v"
+hf = [{ repo = "o/m", requirements = "requirements.txt" }]
+"""
+    with pytest.raises(manifest.ManifestError, match="into"):
+        manifest.parse(body)

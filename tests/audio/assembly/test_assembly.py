@@ -424,9 +424,10 @@ def test_lines_and_events_inputs_are_rendered_and_cached(tmp_path):
     assert d.start == pytest.approx(1.0, abs=1 / 24)
 
 
-@pytest.mark.slow  # renders a 3 minute mix: up to a minute
+@pytest.mark.slow  # renders a 3 minute mix: about 20 s alone, much longer on a shared runner
 def test_many_elements_quickly(tmp_path):
-    """A busy scene: 400 foley hits and 60 lines in a 3 minute assembly."""
+    """A busy scene: 400 foley hits and 60 lines in a 3 minute assembly. The bound only catches a runaway (say
+    quadratic) render: shared CI runners running other jobs in parallel took 108 s, so it is 5 minutes."""
     import time
 
     burst(tmp_path / "h.wav", 0.3)
@@ -436,7 +437,7 @@ def test_many_elements_quickly(tmp_path):
     (tmp_path / "a.json").write_text(json.dumps({"length": 180, "inputs": ins}))
     t = time.time()
     res = mix.render(load(tmp_path / "a.json"))
-    assert time.time() - t < 60
+    assert time.time() - t < 300
     assert np.isfinite(res.mix).all() and mix.true_peak(res.mix, SR) <= -1.95
 
 
@@ -488,7 +489,13 @@ def test_url_to_path(url, want):
 def test_media_urls_round_trip_with_spaces_and_unicode(tmp_path):
     from orrunfx.audio.foley.timeline import media_url
 
-    f = tmp_path / "scène 12" / "line #1.wav"
-    f.parent.mkdir()
-    f.write_bytes(b"")
-    assert url_to_path(media_url(f), "/elsewhere") == f.resolve()
+    names = ["line #1.wav", "take 100%41.wav", "why?.wav", "a&b;c=d.wav"]
+    import os
+
+    if os.name == "nt":
+        names.remove("why?.wav")  # '?' isn't allowed in Windows file names
+    (tmp_path / "scène 12").mkdir()
+    for name in names:
+        f = tmp_path / "scène 12" / name
+        f.write_bytes(b"")
+        assert url_to_path(media_url(f), "/elsewhere") == f.resolve(), name

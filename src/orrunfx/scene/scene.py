@@ -93,6 +93,17 @@ class Panel:
     row around the body's parts instead, as for trousers (see ``pattern.arrange``).
     ``spine`` (each: v, x, y, z) rolls the panel around a bent tube of ``wrap_radius`` whose centre line
     goes through those points, as for a sleeve on an arm bent at the elbow (``pattern.spine_points``).
+    ``path`` (world x, y points) lays every row along that line by arc length from the outline's
+    leftmost u instead, keeping the height ``place`` gives: a belt that winds round and overlaps itself.
+    ``holes`` (each: u, v, size) punches square holes through the panel, as a belt's for a buckle's prong.
+    ``curves`` (each: edge, c1 u, c1 v, c2 u, c2 v) bends outline edges into cubic Béziers between their
+    corners, with those two control points: a scooped neckline, an armhole, a curved hem.
+    ``darts`` (each: edge, at, width, depth) cut a wedge into a straight edge, ``width`` across where it
+    meets the edge (its middle at share ``at`` along it) and ``depth`` in to its tip; sewing closes it, so the
+    flat panel takes a curve (a waist or bust dart). The edge keeps its number, as one edge across the dart.
+    ``folds`` (each: u0, v0, u1, v1, angle) are straight internal lines the mesh follows, with the panel
+    resting folded along them by ``angle`` degrees (the part left of the line, looking from (u0, v0) to
+    (u1, v1), turns towards the panel's local +z): a turned-back cuff, a lapel, a pressed crease (ZOZO).
     """
 
     name: str
@@ -104,6 +115,11 @@ class Panel:
     cone_apex: float | None = None
     rings: list[tuple[float, ...]] | None = None
     spine: list[tuple[float, float, float, float]] | None = None
+    path: list[tuple[float, float]] | None = None
+    holes: list[tuple[float, float, float]] | None = None  # (u, v, size): square holes, e.g. for a prong
+    curves: list[tuple[float, float, float, float, float]] | None = None  # (edge, c1u, c1v, c2u, c2v): Bézier edges
+    folds: list[tuple[float, float, float, float, float]] | None = None  # (u0, v0, u1, v1, degrees): fold lines
+    darts: list[tuple[float, float, float, float]] | None = None  # (edge, at, width, depth): sewn-shut wedges
 
 
 @dataclass
@@ -111,7 +127,8 @@ class Seam:
     """Sews edge ``a_edge`` of panel ``a`` to edge ``b_edge`` of panel ``b``.
 
     ``reverse`` (the usual case for two panels facing each other) joins the
-    start of edge a to the end of edge b.
+    start of edge a to the end of edge b. The edges may differ in length: points pair at the same
+    share of each edge, so the longer one gathers into the shorter (a ruffle, a gathered skirt).
     """
 
     a: str
@@ -120,6 +137,18 @@ class Seam:
     b_edge: int
     reverse: bool = True
     stiffness: float = 2.0e3  # N/m per seam point while sewing
+
+
+@dataclass
+class Tack:
+    """Stitches one point of a garment to another, as Marvelous Designer's tack: a cuff turned back, a
+    cape's corner caught up, a drape held in a fold. ``a`` and ``b`` are "panel:edge:k" (point k along
+    an outline edge from its start corner; negative k counts back from its end corner). Sewing pulls
+    the two together and they stay joined."""
+
+    a: str
+    b: str
+    stiffness: float = 2.0e3  # N/m while sewing (VBD); ZOZO closes it like a seam
 
 
 @dataclass
@@ -135,6 +164,10 @@ class Garment:
     # under it shrinks across to cinch them.
     shrink_weft: float = 1.0
     shrink_warp: float = 1.0
+    tacks: list[Tack] = field(default_factory=list)
+    # inflation pressure [Pa] pushing every face outward (away from the garment's middle): a closed
+    # garment puffs up like a pillow or a puffer jacket's baffles (ZOZO only)
+    pressure: float = 0.0
 
 
 @dataclass
@@ -167,12 +200,17 @@ class Hardware:
     bar along x, as on a slide; ``prong`` adds a buckle's tongue across a one-slot frame, through a hole
     in the strap). ``fixed`` holds the piece where it is (riveted to something solid); with ``keys`` a
     fixed piece is moved through them instead (a prong lifted out of the hole releases a latch).
-    Mesh import comes later.
+
+    ``shape`` "mesh" is a modeled piece (a ring, a D-ring, a clasp, a plate): ``source`` is an OBJ, USD or glTF/GLB
+    file (``prim`` picks a mesh in a USD file; empty takes the first), or ``points`` and ``triangles`` give
+    it inline. Its coordinates are the piece's own, placed by ``position`` and ``rotation``; ``scale``
+    turns file units into metres (USD files are read in metres already). The surface must be closed, so
+    the piece has a volume and a mass; ``half_extents`` is not used.
     """
 
     name: str
     position: Vec3
-    half_extents: Vec3
+    half_extents: Vec3 = (0.0, 0.0, 0.0)
     rotation: Vec3 = (0.0, 0.0, 0.0)  # XYZ Euler, degrees
     material: str = "steel"
     density: float | None = None  # overrides the material's density [kg/m^3]
@@ -184,6 +222,11 @@ class Hardware:
     fixed: bool = False
     prong: float = 0.0  # frame only: width of a tongue across the slot, through a hole in the strap
     keys: list[Keyframe] = field(default_factory=list)  # fixed only: where it is moved to, and when
+    source: str = ""  # mesh: an OBJ, USD or glTF/GLB file
+    prim: str = ""  # mesh: the mesh prim in a USD file (default: the first)
+    points: tuple[Vec3, ...] = ()  # mesh: inline vertices, in the piece's own coordinates
+    triangles: tuple[tuple[int, int, int], ...] = ()  # mesh: inline triangles
+    scale: float = 1.0  # mesh: file units to metres
 
 
 @dataclass
@@ -191,7 +234,8 @@ class Attachment:
     """Pins part of a garment or strap to something.
 
     ``where``: for a strap "start" or "end"; for a garment "panel:edge"
-    (an outline edge, e.g. "front:2") or "panel:edge:k" for one point.
+    (an outline edge, e.g. "front:2") or "panel:edge:k" for one point, or "panel:@s" for the line
+    across the panel at share s (0 to 1) of the way along its u (a belt held where it passes a buckle).
     ``target``: "world" (fixed in space), a Hardware name, or a collider
     object such as an AnimatedBox or RigidBox (the body drives the cloth).
     ``stiffness`` in N/m; ``None`` is a hard pin.
@@ -238,7 +282,9 @@ class MeshCollider:
     picks the mesh; empty takes the one marked ``insideout:collider``. A skinned mesh is posed with
     UsdSkel at each time code, so the body deforms through the shot; ``start`` is the time code at
     t = 0 (default: the stage's start). Without a source, ``points`` and ``triangles`` give a still mesh.
-    ``position`` moves the whole body. Solved by the cloth solver itself (no coupling rule needed).
+    ``position`` moves the whole body. ``hold`` keeps the body at its first pose for that many seconds
+    before the shot plays (dressing sews the outfit on in that time). Solved by the cloth solver itself
+    (no coupling rule needed).
     """
 
     name: str
@@ -250,9 +296,34 @@ class MeshCollider:
     triangles: tuple[tuple[int, int, int], ...] = ()
     friction: float = 0.5
     solver: str = "cloth"
+    hold: float = 0.0
 
 
-CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes", "mesh_colliders")
+@dataclass
+class Snap:
+    """A snap, clasp or press stud: two points that join and hold, and can let go again.
+
+    One half sits at ``a_where`` on cloth object ``a`` (a garment point "panel:edge:k", or a strap's
+    "start" / "end"), the other at ``b_where`` on ``b``: another point of cloth, or a hardware piece
+    (``b_where`` empty: the point of it nearest the first half). With ``engage_time`` the snap shuts at
+    that time [s]; without, it shuts by itself the first time its halves come within ``distance`` of
+    each other. The halves are then drawn together at a steady pace and held with ``stiffness`` [N/m].
+    ``release_time`` opens it again. Solved on the ZOZO backend.
+    """
+
+    name: str
+    a: str
+    a_where: str
+    b: str
+    b_where: str = ""
+    engage_time: float | None = None
+    distance: float = 0.01
+    release_time: float | None = None
+    stiffness: float = 2000.0
+    solver: str = "cloth"
+
+
+CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes", "mesh_colliders", "snaps")
 
 
 @dataclass
@@ -266,6 +337,7 @@ class Scene:
     hardware: list[Hardware] = field(default_factory=list)
     animated_boxes: list[AnimatedBox] = field(default_factory=list)
     mesh_colliders: list[MeshCollider] = field(default_factory=list)
+    snaps: list[Snap] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     # Coupling rules: {"source": solver, "target": solver, "mode": "one_way" | "lagged" | "strong"}
     coupling: list[dict[str, str]] = field(default_factory=list)
@@ -287,6 +359,7 @@ class Scene:
             Hardware: self.hardware,
             AnimatedBox: self.animated_boxes,
             MeshCollider: self.mesh_colliders,
+            Snap: self.snaps,
         }
 
     def objects(self) -> list:
@@ -313,6 +386,7 @@ class Scene:
         obj = self.find(name)
         self._lists()[type(obj)].remove(obj)
         self.attachments = [a for a in self.attachments if name not in (a.object, a.target)]
+        self.snaps = [sn for sn in self.snaps if name not in (sn.a, sn.b)]  # a snap goes with either half
 
     def colliders(self) -> list:
         """Objects other solvers see as colliders, in a fixed order: rigid boxes, then animated boxes."""
@@ -346,6 +420,7 @@ class Scene:
             hardware=[hardware_from_dict(x) for x in data.get("hardware", [])],
             animated_boxes=[animated_box_from_dict(x) for x in data.get("animated_boxes", [])],
             mesh_colliders=[mesh_collider_from_dict(x) for x in data.get("mesh_colliders", [])],
+            snaps=[Snap(**x) for x in data.get("snaps", [])],
             attachments=[Attachment(**{k: _tup(v) for k, v in x.items()}) for x in data.get("attachments", [])],
             coupling=list(data.get("coupling", [])),
             markers=[dict(m) for m in data.get("markers", [])],
@@ -428,16 +503,18 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    for k in ("rings", "spine"):
+    lists = ("outline", "rings", "spine", "path", "holes", "curves", "folds", "darts")
+    for k in lists[1:]:
         if d.get(k) is not None:
             d[k] = [tuple(r) for r in d[k]]
-    return Panel(**{k: (v if k in ("outline", "rings", "spine") else _tup(v)) for k, v in d.items()})
+    return Panel(**{k: (v if k in lists else _tup(v)) for k, v in d.items()})
 
 
 def garment_from_dict(d: dict) -> Garment:
     d = dict(d)
     d["panels"] = [p if isinstance(p, Panel) else panel_from_dict(p) for p in d.get("panels", [])]
     d["seams"] = [s if isinstance(s, Seam) else Seam(**s) for s in d.get("seams", [])]
+    d["tacks"] = [t if isinstance(t, Tack) else Tack(**t) for t in d.get("tacks", [])]
     return Garment(**d)
 
 
@@ -449,6 +526,10 @@ def animated_box_from_dict(d: dict) -> AnimatedBox:
 
 def hardware_from_dict(d: dict) -> Hardware:
     d = {k: _tup(v) for k, v in d.items()}
+    if "points" in d:
+        d["points"] = tuple(tuple(float(c) for c in p) for p in d["points"])
+    if "triangles" in d:
+        d["triangles"] = tuple(tuple(int(i) for i in t) for t in d["triangles"])
     d["keys"] = [k if isinstance(k, Keyframe) else Keyframe(**{a: _tup(b) for a, b in k.items()}) for k in d.get("keys", [])]
     return Hardware(**d)
 
