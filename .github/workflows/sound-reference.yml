@@ -14,12 +14,21 @@ on:
     types: [labeled, synchronize]
   workflow_dispatch:
     inputs:
+      source:
+        description: "realimpact (per-object downloads, a few GB each) or objectfolder (36 GB blocks)"
+        default: realimpact
+      per_material:
+        description: RealImpact objects per material
+        default: "2"
+      max_gb:
+        description: RealImpact download budget, GB
+        default: "60"
       batches:
         description: Object batches, e.g. "1_10 11_20" (each is 10 objects, about 36 GB)
         default: "1_10 11_20 31_40"
       datasets:
-        description: Folder on the PC that keeps the downloaded archives (local disk, not OneDrive)
-        default: 'C:\Datasets\ObjectFolderReal'
+        description: Folder on the PC that keeps the downloaded datasets (local disk, not OneDrive)
+        default: 'C:\Datasets'
 
 permissions:
   contents: read
@@ -32,9 +41,37 @@ env:
   BASE: https://download.cs.stanford.edu/viscam/ObjectFolder_Real
 
 jobs:
+  realimpact:
+    if: github.event_name == 'workflow_dispatch' && inputs.source == 'realimpact'
+    runs-on: [self-hosted, pc-ci]
+    timeout-minutes: 720
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install
+        run: |
+          PY=$(command -v python || command -v python3)
+          "$PY" -m venv "$RUNNER_TEMP/sref"
+          if [ -x "$RUNNER_TEMP/sref/Scripts/python.exe" ]; then VPY="$RUNNER_TEMP/sref/Scripts/python.exe"; else VPY="$RUNNER_TEMP/sref/bin/python"; fi
+          "$VPY" -m pip install -q numpy scipy
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: Sizes of every object (no download)
+        env:
+          PYTHONPATH: src
+        run: '"$VPY" -m orrunfx.audio.modal.realimpact sizes'
+      - name: Download the smallest objects per material once, measure, fit
+        env:
+          PYTHONPATH: src
+          DATASETS: ${{ inputs.datasets || 'C:\Datasets' }}
+        run: |
+          "$VPY" -m orrunfx.audio.modal.realimpact run --keep "$DATASETS/RealImpact" --per-material ${{ inputs.per_material || '2' }} --max-gb ${{ inputs.max_gb || '60' }} --out rows_realimpact.json --notices | tee fit.txt
+          echo "ROWS rows_realimpact.json $(tr -d '\n' < rows_realimpact.json)"  # measured numbers only, no audio
+
   batches:
     # Adding some other label to the PR doesn't start a second run.
-    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'sound-reference') && (github.event.action != 'labeled' || github.event.label.name == 'sound-reference'))
+    if: (github.event_name == 'workflow_dispatch' && inputs.source == 'objectfolder') || (github.event_name == 'pull_request' && contains(github.event.pull_request.labels.*.name, 'sound-reference') && (github.event.action != 'labeled' || github.event.label.name == 'sound-reference'))
     runs-on: ubuntu-latest
     outputs:
       list: ${{ steps.b.outputs.list }}
@@ -70,8 +107,8 @@ jobs:
       - name: Measure partials of the microphone recordings
         env:
           PYTHONPATH: src
-          DATASETS: ${{ inputs.datasets || 'C:\Datasets\ObjectFolderReal' }}
-        run: '"$VPY" -m orrunfx.audio.modal.objectfolder extract --batch ${{ matrix.batch }} --keep "$DATASETS" --per-object 0 --out rows_${{ matrix.batch }}.json'
+          DATASETS: ${{ inputs.datasets || 'C:\Datasets' }}
+        run: '"$VPY" -m orrunfx.audio.modal.objectfolder extract --batch ${{ matrix.batch }} --keep "$DATASETS/ObjectFolderReal" --per-object 0 --out rows_${{ matrix.batch }}.json'
       - uses: actions/upload-artifact@v4
         with:
           name: rows-${{ matrix.batch }}

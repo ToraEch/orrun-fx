@@ -193,3 +193,11 @@ once and kept for other uses. Every struck point is measured. The workflow print
 fitted `alpha`, `beta`, `eta` and `library_decay_ratio` (above 1 means our library's sounds die away
 faster than the real objects) and the measured rows. The dataset's licence is not stated, so it is
 used for private tuning only: the recordings are never committed or redistributed.
+
+`orrunfx.audio.modal.realimpact` does the same with RealImpact (Stanford, CVPR 2023: 50 objects, 5
+struck points, 600 microphone positions each). Its recordings come one zip per object and are already
+divided by the measured hammer force, so it is the default source: the workflow (`source: realimpact`)
+checks every object's size first (HEAD requests), downloads the smallest `per_material` objects of each
+material within `max_gb` into `C:\Datasets\RealImpact`, keeps them, and fits from the nearest
+microphones. Materials come from the object names (its numbers are not ObjectFolder Real's); objects
+whose names don't say are left out. Same private-use rule.
