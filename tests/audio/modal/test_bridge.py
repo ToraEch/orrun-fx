@@ -253,7 +253,9 @@ def test_cli(tmp_path, capsys):
     obj, _ = drop(0.5, seconds=0.8)
     path = bridge.BakedScene([obj, ground(len(obj.matrices))], FPS).save(tmp_path / "bake.npz")
     assert bridge.main([str(path), "--out", str(tmp_path / "out"), "--max-modes", "8", "--tail", "0.5"]) == 0
-    assert json.loads(capsys.readouterr().out)["impacts"] >= 1
+    # Warp prints module-load lines on stdout too; the report on disk is the CLI's contract
+    assert json.loads((tmp_path / "out" / "report.json").read_text())["impacts"] >= 1
+    assert '"impacts"' in capsys.readouterr().out
     assert bridge.main([str(path), "--out", str(tmp_path / "x"), "--room", "cathedral"]) == 2
     assert bridge.main([str(tmp_path / "missing.npz"), "--out", str(tmp_path / "x")]) == 2
 
