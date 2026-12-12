@@ -19,7 +19,7 @@ from . import params as P
 
 SOLVERS = ("rigid", "fluid", "cloth", "anim", "gas")
 CLOTH_BACKENDS = ("auto", "vbd", "zozo", "nedo")
-COUPLING_MODES = ("one_way", "lagged", "strong")
+COUPLING_MODES = ("one_way", "lagged", "strong", "field")
 MAX_NAME = 128
 MAX_SEED = 2**32 - 1
 MAX_STEP_FRAMES = 100_000

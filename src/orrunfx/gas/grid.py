@@ -50,6 +50,7 @@ class GridView:
     ny: int
     nz: int
     closed: int  # closed domain sides (LO_X | HI_Z ...): solid walls instead of open air
+    wind: wp.vec3  # uniform background air velocity; stored velocities are relative to it
 
 
 @wp.func
@@ -166,8 +167,9 @@ FACE_Z = wp.constant(wp.vec3(0.5, 0.5, 0.0))
 
 @wp.func
 def velocity(g: GridView, u: wp.array(dtype=float), v: wp.array(dtype=float), w: wp.array(dtype=float), p: wp.vec3) -> wp.vec3:
-    """Velocity at a world point from the staggered (face) components."""
-    return wp.vec3(sample(g, u, p, FACE_X), sample(g, v, p, FACE_Y), sample(g, w, p, FACE_Z))
+    """Air velocity at a world point: the staggered (face) components plus the domain's wind (stored
+    velocities are what the gas does on top of the wind, so still air far from any smoke blows with it)."""
+    return wp.vec3(sample(g, u, p, FACE_X), sample(g, v, p, FACE_Y), sample(g, w, p, FACE_Z)) + g.wind
 
 
 @wp.func
@@ -202,7 +204,8 @@ def _zero_slots_int(slots: wp.array(dtype=wp.int32), f: wp.array(dtype=wp.int32)
 class TileGrid:
     """A sparse grid over an axis-aligned domain. See the module notes for the layout."""
 
-    def __init__(self, lo, hi, dx: float, device: str = "cpu", capacity: int = 64, closed: int = 0):
+    def __init__(self, lo, hi, dx: float, device: str = "cpu", capacity: int = 64, closed: int = 0,
+                 wind=(0.0, 0.0, 0.0)):
         lo = np.asarray(lo, dtype=np.float64)
         hi = np.asarray(hi, dtype=np.float64)
         if dx <= 0 or np.any(hi <= lo):
@@ -213,6 +216,7 @@ class TileGrid:
         self.shape = tuple(int(n) for n in np.maximum(1, np.ceil((hi - lo) / dx - 1e-6)).astype(int))  # voxels
         self.tiles_shape = tuple((n + TILE - 1) // TILE for n in self.shape)
         self.closed = int(closed)
+        self.wind = tuple(float(x) for x in wind)
         self._map = np.full(self.tiles_shape, -1, dtype=np.int32)
         self._coord = np.zeros((0, 3), dtype=np.int32)
         self._free: list[int] = []
@@ -340,6 +344,7 @@ class TileGrid:
         v.inv_dx = 1.0 / self.dx
         v.nx, v.ny, v.nz = self.shape
         v.closed = self.closed
+        v.wind = wp.vec3(*self.wind)
         self.view = v
 
     # -- host access (tests, export) ----------------------------------------

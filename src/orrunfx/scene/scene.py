@@ -375,6 +375,7 @@ class GasDomain:
     # moving curl noise where it is hot: flicker and break-up finer than the voxels [m/s^2], swirl size [m]
     turbulence: float = 0.0
     turbulence_size: float = 0.25
+    drag: float = 1.0  # how hard the gas pushes bodies coupled two-way to it (1 = real air drag)
     solver: str = "gas"
 
 
@@ -386,6 +387,8 @@ class GasSource:
     source topped up to its values (a steady fire), "add" adds that much per second. ``noise`` (0..1)
     breaks the emission up with moving Perlin noise so it does not look like a stamped shape.
     ``start``/``end`` are frames (``end`` < 0: forever). ``velocity`` pushes the gas [m/s].
+    ``attach_to`` names a rigid or animated box the source rides on (burning wreckage): ``center`` is then
+    an offset in the box's own frame, and the source moves, turns and pushes gas with it.
     """
 
     name: str
@@ -401,6 +404,7 @@ class GasSource:
     noise_size: float = 0.25  # metres per noise feature
     start: int = 0
     end: int = -1
+    attach_to: str = ""
     solver: str = "gas"
 
 
