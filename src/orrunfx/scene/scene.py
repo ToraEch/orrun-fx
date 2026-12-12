@@ -97,6 +97,9 @@ class Panel:
     ``holes`` (each: u, v, size) punches square holes through the panel, as a belt's for a buckle's prong.
     ``curves`` (each: edge, c1 u, c1 v, c2 u, c2 v) bends outline edges into cubic Béziers between their
     corners, with those two control points: a scooped neckline, an armhole, a curved hem.
+    ``darts`` (each: edge, at, width, depth) cut a wedge into a straight edge, ``width`` across where it
+    meets the edge (its middle at share ``at`` along it) and ``depth`` in to its tip; sewing closes it, so the
+    flat panel takes a curve (a waist or bust dart). The edge keeps its number, as one edge across the dart.
     ``folds`` (each: u0, v0, u1, v1, angle) are straight internal lines the mesh follows, with the panel
     resting folded along them by ``angle`` degrees (the part left of the line, looking from (u0, v0) to
     (u1, v1), turns towards the panel's local +z): a turned-back cuff, a lapel, a pressed crease (ZOZO).
@@ -115,6 +118,7 @@ class Panel:
     holes: list[tuple[float, float, float]] | None = None  # (u, v, size): square holes, e.g. for a prong
     curves: list[tuple[float, float, float, float, float]] | None = None  # (edge, c1u, c1v, c2u, c2v): Bézier edges
     folds: list[tuple[float, float, float, float, float]] | None = None  # (u0, v0, u1, v1, degrees): fold lines
+    darts: list[tuple[float, float, float, float]] | None = None  # (edge, at, width, depth): sewn-shut wedges
 
 
 @dataclass
@@ -196,7 +200,7 @@ class Hardware:
     in the strap). ``fixed`` holds the piece where it is (riveted to something solid); with ``keys`` a
     fixed piece is moved through them instead (a prong lifted out of the hole releases a latch).
 
-    ``shape`` "mesh" is a modeled piece (a ring, a D-ring, a clasp, a plate): ``source`` is an OBJ or USD
+    ``shape`` "mesh" is a modeled piece (a ring, a D-ring, a clasp, a plate): ``source`` is an OBJ, USD or glTF/GLB
     file (``prim`` picks a mesh in a USD file; empty takes the first), or ``points`` and ``triangles`` give
     it inline. Its coordinates are the piece's own, placed by ``position`` and ``rotation``; ``scale``
     turns file units into metres (USD files are read in metres already). The surface must be closed, so
@@ -217,7 +221,7 @@ class Hardware:
     fixed: bool = False
     prong: float = 0.0  # frame only: width of a tongue across the slot, through a hole in the strap
     keys: list[Keyframe] = field(default_factory=list)  # fixed only: where it is moved to, and when
-    source: str = ""  # mesh: an OBJ or USD file
+    source: str = ""  # mesh: an OBJ, USD or glTF/GLB file
     prim: str = ""  # mesh: the mesh prim in a USD file (default: the first)
     points: tuple[Vec3, ...] = ()  # mesh: inline vertices, in the piece's own coordinates
     triangles: tuple[tuple[int, int, int], ...] = ()  # mesh: inline triangles
@@ -498,7 +502,7 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    lists = ("outline", "rings", "spine", "path", "holes", "curves", "folds")
+    lists = ("outline", "rings", "spine", "path", "holes", "curves", "folds", "darts")
     for k in lists[1:]:
         if d.get(k) is not None:
             d[k] = [tuple(r) for r in d[k]]

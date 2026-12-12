@@ -19,7 +19,7 @@ else reads that list:
 | id | What it is | Used by | Licence | How it arrives | Size |
 | --- | --- | --- | --- | --- | --- |
 | `steam-audio` | Steam Audio 4.8.1 (Valve): set acoustics | Orrun FX sound | Apache-2.0 | inside the installer (this platform's library only, about 53 MB) | 181 MB download |
-| `zozo` | ZOZO contact solver (st-tech): the hero cloth solver | Orrun FX cloth | Apache-2.0 | setup downloads it (newest release for this PC) | large; it carries its own Python and CUDA runtime |
+| `zozo` | ZOZO contact solver (st-tech), Orrun FX's own build: the hero cloth solver, plus buckling (`packaging/zozo/*.patch`) | Orrun FX cloth | Apache-2.0 | setup downloads it (newest `zozo-...` release of this repo for this PC, built by `zozo-release.yml`; upstream's release until one exists) | large; it carries its own Python and CUDA runtime |
 | `comfyui` | ComfyUI portable for NVIDIA (newest release), with its own Python and PyTorch | InsideOut AI texture painting | GPL-3.0 | optional download (Windows); models then go into it, and updates keep your models | about 2 GB |
 | `comfyui-ipadapter-plus` | IPAdapter Plus nodes for ComfyUI (pinned commit) | InsideOut AI texture painting | GPL-3.0 | optional download into ComfyUI's custom_nodes | small |
 | `blender` | Blender 5.3.1 (official build from blender.org) | `orrunfx-blender` renders, the InsideOut add-on | GPL-3.0-or-later | a Blender you already have is found and used (shown as "found on this PC"); otherwise an optional download (Windows, Linux) | about 400 MB |

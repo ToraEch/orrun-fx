@@ -216,3 +216,30 @@ def test_a_charm_snapped_to_a_strap_hangs_from_it():
         assert c._x[o["start"] : o["start"] + o["count"], 2].mean() < z - 0.02
     finally:
         sim.close()
+
+
+@needs_zozo
+@pytest.mark.zozo
+@pytest.mark.slow
+def test_a_snap_from_the_start_tacks_one_garment_to_another():
+    """Marvelous Designer's tack between two garments: a snap engaged at 0 s, here a lining caught to its shell."""
+    from orrunfx.scene.scene import Garment, Panel
+
+    def sheet(name, y):
+        p = Panel("sheet", [(-0.15, 0), (0.15, 0), (0.15, 0.3), (-0.15, 0.3)], position=(0, y, 0.7), rotation=(90, 0, 0))
+        return Garment(name, [p], [], resolution=0.04, sew_time=0.3)
+
+    s = Scene()
+    s.settings.cloth_backend = "zozo"
+    s.garments += [sheet("shell", 0.0), sheet("lining", 0.03)]
+    for name in ("shell", "lining"):
+        s.attachments.append(Attachment(name, "sheet:2", "world"))
+    s.snaps.append(Snap("hem", "shell", "sheet:0:3", "lining", "sheet:0:3", engage_time=0.0))
+    sim = Simulation(s)
+    try:
+        sim.step(24)
+        c = sim.solvers["cloth"]
+        assert c.snap_state("hem")["engaged"]
+        assert c.snap_gap("hem") < 3 * Z.SNAP_GAP  # the hems are caught together, the layers still apart elsewhere
+    finally:
+        sim.close()

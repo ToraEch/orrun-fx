@@ -1,0 +1,197 @@
+# Orrun FX's own ZOZO contact solver build (Tora's decision 2026-12-12: keep our own ZOZO).
+#
+# Upstream ZOZO (st-tech/ppf-contact-solver, Apache-2.0) at a pinned commit, plus every patch in
+# packaging/zozo/ (buckling: softer bending once cloth folds). It is built with upstream's own
+# self-contained build scripts and published as a release of this repository, tagged
+# "zozo-<commit>-<patch hash>", which the installer (components.toml) and
+# `python -m orrunfx.solvers.cloth_zozo install` prefer over upstream's release.
+#
+#   Linux x86_64   CUDA and CPU, in upstream's AlmaLinux 8 build container (glibc 2.28)
+#   Windows x64    CUDA and CPU, on the PC runner (no GPU needed to build); upstream's build-win-native
+#                  scripts fetch their own CUDA, MSVC, Rust and Python into the build folder, no admin
+#
+# Runs when the patches or this workflow change on main, or by hand. A tag that already exists is
+# not rebuilt.
+name: ZOZO release (Orrun FX build)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - "packaging/zozo/**"
+      - ".github/workflows/zozo-release.yml"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: zozo-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # keep in step with tests.yml's ZOZO job
+  ZOZO_COMMIT: 950c2ff28af056ed07ce277ff2f9f6e071d9de15
+  ZOZO_REPO: https://github.com/st-tech/ppf-contact-solver.git
+
+jobs:
+  version:
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.v.outputs.tag }}
+      exists: ${{ steps.v.outputs.exists }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: v
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          PATCH=$(cat packaging/zozo/*.patch | sha256sum | cut -c1-8)
+          TAG="zozo-${ZOZO_COMMIT:0:7}-${PATCH}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          if gh release view "$TAG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then
+            echo "exists=true" >> "$GITHUB_OUTPUT"
+            echo "$TAG is already released"
+          else
+            echo "exists=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  linux:
+    needs: version
+    if: needs.version.outputs.exists != 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      DIST_NAME: ppf-contact-solver-orrunfx-${{ needs.version.outputs.tag }}-linux-x86_64
+      BUILD_MOUNT: /opt/ppf-release-build/ppf-contact-solver
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: orrun
+      - name: Free disk space (the CUDA toolkit and the bundle need room)
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL || true
+          sudo docker image prune --all --force >/dev/null || true
+          df -h /
+      - name: Fetch ZOZO and apply our patches
+        run: |
+          set -euo pipefail
+          git init -q zozo
+          git -C zozo fetch -q --depth 1 "$ZOZO_REPO" "$ZOZO_COMMIT"
+          git -C zozo checkout -q FETCH_HEAD
+          for p in orrun/packaging/zozo/*.patch; do
+            echo "applying $p"
+            git -C zozo apply --whitespace=nowarn "$GITHUB_WORKSPACE/$p"
+          done
+      - name: Build and package inside AlmaLinux 8
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$GITHUB_WORKSPACE/zozo:$BUILD_MOUNT" \
+            -e BUILD_MOUNT \
+            -e PPF_LINUX_DIST_NAME="$DIST_NAME" \
+            -e PPF_LINUX_BACKENDS="cuda cpu" \
+            -e PPF_LINUX_MAX_GLIBC=2.28 \
+            -e PPF_LINUX_MAX_GLIBCXX=3.4.25 \
+            -e HOST_UID="$(id -u)" \
+            -e HOST_GID="$(id -g)" \
+            almalinux:8.10 bash "$BUILD_MOUNT/.github/workflows/scripts/linux/container-build.sh"
+      - name: Archive
+        run: |
+          set -euo pipefail
+          tar -C zozo/build-linux-native/dist -czf "$DIST_NAME.tar.gz" "$DIST_NAME"
+          ls -lh "$DIST_NAME.tar.gz"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zozo-linux
+          path: ${{ env.DIST_NAME }}.tar.gz
+          retention-days: 3
+      - uses: actions/upload-artifact@v4
+        if: failure()
+        with:
+          name: zozo-linux-logs
+          path: zozo/ci-logs/*.log
+          retention-days: 7
+
+  windows:
+    needs: version
+    if: needs.version.outputs.exists != 'true'
+    # the PC's second runner: it keeps the build folder between runs, so upstream's ~10 GB toolchain
+    # download (CUDA, MSVC, Rust, Python) happens once
+    runs-on: [self-hosted, Windows, pc-ci]
+    timeout-minutes: 300
+    env:
+      ZOZO_SRC: C:\orrunfx-zozo-build\ppf-contact-solver
+      DIST_ZIP: ppf-contact-solver-orrunfx-${{ needs.version.outputs.tag }}-win64.zip
+      PPF_WIN_BACKENDS: cuda cpu
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          path: orrun
+      - name: Fetch ZOZO and apply our patches
+        run: |
+          $ErrorActionPreference = "Stop"
+          if (-not (Test-Path "$env:ZOZO_SRC\.git")) {
+            New-Item -ItemType Directory -Force -Path $env:ZOZO_SRC | Out-Null
+            git -C $env:ZOZO_SRC init -q
+          }
+          git -C $env:ZOZO_SRC fetch -q --depth 1 $env:ZOZO_REPO $env:ZOZO_COMMIT
+          git -C $env:ZOZO_SRC checkout -q -f FETCH_HEAD
+          # tracked files back to upstream; the ignored toolchain folders (downloads, cuda, rust, python) stay
+          git -C $env:ZOZO_SRC clean -q -fd
+          Remove-Item -Recurse -Force "$env:ZOZO_SRC\build-win-native\dist" -ErrorAction SilentlyContinue
+          foreach ($p in Get-ChildItem "orrun\packaging\zozo\*.patch") {
+            Write-Host "applying $($p.Name)"
+            git -C $env:ZOZO_SRC apply --whitespace=nowarn $p.FullName
+            if ($LASTEXITCODE -ne 0) { throw "patch $($p.Name) does not apply" }
+          }
+      - name: Provision the toolchain (once; later runs reuse it)
+        shell: cmd
+        run: cd /d %ZOZO_SRC%\build-win-native && call warmup.bat /nopause
+      - name: Build
+        shell: cmd
+        run: cd /d %ZOZO_SRC%\build-win-native && call build.bat /nopause
+      - name: Bundle
+        shell: cmd
+        run: cd /d %ZOZO_SRC%\build-win-native && call bundle.bat /nopause
+      - name: Archive
+        run: |
+          $ErrorActionPreference = "Stop"
+          Compress-Archive -Path "$env:ZOZO_SRC\build-win-native\dist\*" -DestinationPath $env:DIST_ZIP -Force
+          Get-Item $env:DIST_ZIP | Select-Object Name, Length
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zozo-windows
+          path: ${{ env.DIST_ZIP }}
+          retention-days: 3
+
+  publish:
+    needs: [version, linux, windows]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          ls -lh assets
+          {
+            echo "ZOZO contact solver, Orrun FX build."
+            echo
+            echo "Upstream st-tech/ppf-contact-solver (Apache-2.0) at ${ZOZO_COMMIT}, with these patches from packaging/zozo:"
+            for p in packaging/zozo/*.patch; do echo "- $(basename "$p")"; done
+            echo
+            echo "Installed by Orrun FX's setup (component \"zozo\") and by python -m orrunfx.solvers.cloth_zozo install."
+          } > notes.md
+          gh release create "$TAG" assets/* --repo "$GITHUB_REPOSITORY" --title "ZOZO (Orrun FX build) $TAG" \
+            --notes-file notes.md --target "$GITHUB_SHA"
