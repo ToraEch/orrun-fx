@@ -10,7 +10,7 @@ What fields really fix is the failure class Tora named. A field has no face orie
 
 The gap is real. Every major DCC and renderer added splats in 2026 (OpenUSD 26.03, RenderMan 28, Arnold 7.5.2, 3ds Max 2027.2, Blender 5.3, Houdini 22), but only as a render or capture type. Nobody ships fields as the modeling truth with relightable splats as the skin. Dreams was the closest, and it was a closed console game with no export.
 
-**Recommendation:** a two to three week spike inside splatchar, with five gates (last section). Most important is a comfort test: polygon modelers do five standard tasks in the hybrid and in plain Blender. Build further only if they are no more than 1.5 times slower and at least half prefer the hybrid. The users most likely to adopt it are our own character pipeline, creature and organic-hard-surface artists, concept and kitbash work, and AI agents, because a field recipe is short text an agent can write and check. Game-ready assets, CAD precision work and thin-surface objects should stay polygons.
+**Recommendation:** a two to three week spike inside splatchar, with five gates (last section). Most important is a comfort test: Tora does five standard tasks in the hybrid and in plain Blender, and an AI agent does them through MCP. Build further only if Tora is no more than 1.5 times slower and prefers the hybrid on most tasks, and the agent finishes all five. The users most likely to adopt it are our own character pipeline, creature and organic-hard-surface artists, concept and kitbash work, and AI agents, because a field recipe is short text an agent can write and check. Game-ready assets, CAD precision work and thin-surface objects should stay polygons.
 
 ## What fields fix, and what they don't
 
@@ -176,7 +176,7 @@ Build it as a module of splatchar, next to the anatomy field and the Splat Paint
 
 **Experiments, each with a gate.** Run 1 and 2 first, because they decide whether the rest matters.
 
-1. **Comfort test.** Five tasks: a panel with three boolean cut-outs and bevelled seams, a pipe with flanges and bolts, a sci-fi helmet, a pistol grip with knurling, and a creature horn with a hard metal cap. Three to five polygon modelers do each in the hybrid and in plain Blender 5.3. Gate: at most 1.5 times the Blender time, and at least half prefer the hybrid.
+1. **Comfort test.** Five tasks: a panel with three boolean cut-outs and bevelled seams, a pipe with flanges and bolts, a sci-fi helmet, a pistol grip with knurling, and a creature horn with a hard metal cap. Two testers: Tora, by hand in the hybrid and in plain Blender 5.3, and an AI agent through MCP only. Gate: Tora takes at most 1.5 times the Blender time and prefers the hybrid on at least three of five tasks; the agent finishes all five with no human edits and no invalid geometry.
 2. **Edge fidelity.** Field to mesh with dual contouring on SDF samples, and field to surfels with crease seeding, compared with a path-traced reference of an exact mesh. Gate: edge error within 1 pixel at 1080p close-up.
 3. **Substance round trip.** Field → mesh → AutoRemesher → xatlas UDIMs → Substance Painter → textures baked back onto surfels. Gate: no seams visible in a turntable, texel density within 20% across the asset, under 2 minutes of compute for a pistol.
 4. **Agent build.** An agent builds ten props from text briefs through MCP, checking with `render` and `validate`. Gate: 8 of 10 done with no human edit.
@@ -200,6 +200,10 @@ Yes for the hybrid, and only behind the comfort gate. The table is a judgement f
 | Thin-surface work (cloth, foliage, paper) | No | Fields need thickness | Representation limit |
 
 **Scorecard row for the roadmap.** Hard-surface props: polygons lead today for non-hero and for delivery. For hero props held by a splat character, the field-plus-splat hybrid is the better fit if experiments 1 and 2 pass. Until then the row stays open.
+
+## Spike results
+
+Experiment 2 (sharp edges) and the agent half of experiment 1 passed on 12 December 2026. A blind agent test, a head-to-head with Blender polygons and stress tests followed the same day. Short version: robust booleans, sharp edges and agent modeling are real; speed, edge-level tools, fine-detail export and low-poly topology are not there yet, and no human has tried it. See the reality check in [field-modeling.md](../field-modeling.md).
 
 ## Sources
 

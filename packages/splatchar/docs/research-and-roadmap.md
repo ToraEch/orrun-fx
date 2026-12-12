@@ -195,7 +195,7 @@ The three projects are independent. This one is an untested experiment, so it ow
 
 **What they might find useful here:** the anatomy validator, distance-field muscles as a fast deformer, rest-space appearance without UVs, and relighting from a skin layer.
 
-**Related research:** [hard-surface props as splats](research/hard-surface-splats.md) (guns, tools, vehicles: conversion from meshes and SDFs, sharp edges, metal, attaching to hands).
+**Related research:** [hard-surface props as splats](research/hard-surface-splats.md) (guns, tools, vehicles: conversion from meshes and SDFs, sharp edges, metal, attaching to hands). [Field modeling to replace polygons](research/field-modeling.md) (verdict: a hybrid of polygon-style controls over exact fields), with the [field modeling spike](field-modeling.md) (cage, booleans with fillets, sharp mesh and surfel export, agent-built props through MCP).
 
 ## Splats vs polygons scorecard
 

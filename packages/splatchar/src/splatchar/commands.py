@@ -21,15 +21,19 @@ def command(fn: Callable[..., dict]) -> Callable[..., dict]:
     return fn
 
 
-def describe() -> list[dict[str, Any]]:
-    """Name, summary and parameters of every command."""
+def describe(name: str | None = None) -> list[dict[str, Any]]:
+    """Name, summary, full description and parameters of every command (or only the one named)."""
     out = []
-    for name, fn in COMMANDS.items():
+    for cname, fn in COMMANDS.items():
+        if name is not None and cname != name:
+            continue
         sig = inspect.signature(fn)
+        doc = inspect.getdoc(fn) or ""
         out.append(
             {
-                "name": name,
-                "summary": (inspect.getdoc(fn) or "").split("\n")[0],
+                "name": cname,
+                "summary": doc.split("\n")[0],
+                "description": doc,
                 "params": {
                     k: {
                         "default": None if p.default is inspect.Parameter.empty else p.default,
@@ -672,4 +676,5 @@ def run(command_name: str, /, **kwargs) -> dict:
 
 
 from .appearance import commands as _appearance_commands  # noqa: E402,F401  registers appearance commands
+from .model import commands as _model_commands  # noqa: E402,F401  registers field modeling commands
 from .paint import commands as _paint_commands  # noqa: E402,F401  registers paint commands
