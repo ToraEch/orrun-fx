@@ -1,0 +1,153 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Gas solver adapter: a scene's GasDomain and GasSources on the shared clock.
+
+The gas takes as few steps per frame as its speed allows (CFL), not one per coupling handover: when it
+shares the clock with a rigid solver handing over 24 times a frame, the gas still steps 1 to 8 times,
+on handovers spread evenly through the frame, so frames end with the gas exactly at frame time.
+"""
+
+from __future__ import annotations
+
+import math
+from pathlib import Path
+
+import numpy as np
+
+from ..gas.solver import SIDES, Channel, GasSettings, GasSolver, Source
+from ..gas.sources import BOX, SPHERE
+from ..scene.scene import GasDomain, GasSource, Scene
+
+MIN_SYNC_FPS = 24.0
+
+
+def _divisor_at_least(n: int, total: int) -> int:
+    for d in range(max(1, n), total + 1):
+        if total % d == 0:
+            return d
+    return total
+
+
+class GasDomainSolver:
+    def __init__(self, name: str = "gas"):
+        self.name = name
+        self.substeps = 1  # handovers it is called on; Simulation matches the other solvers' count
+        self.max_dt = None
+        self.gas: GasSolver | None = None
+
+    # -- build ---------------------------------------------------------------
+    def build(self, scene: Scene, device: str) -> None:
+        domains = [d for d in scene.gas_domains if d.solver == self.name]
+        if len(domains) != 1:
+            raise ValueError(f"gas solver {self.name!r} needs exactly one gas domain, found {len(domains)}")
+        dom: GasDomain = domains[0]
+        self.domain = dom
+        self.device = device
+        self.fps = scene.settings.fps
+        closed = 0
+        for side in dom.closed:
+            if side not in SIDES:
+                raise ValueError(f"gas domain {dom.name!r}: unknown side {side!r} (use -x, +x, -y, +y, -z, +z)")
+            closed |= SIDES[side]
+        st = GasSettings(lo=tuple(dom.lo), hi=tuple(dom.hi), dx=dom.voxel_size, closed=closed,
+                         gravity=tuple(scene.settings.gravity), ambient=dom.ambient, buoyancy=dom.buoyancy,
+                         smoke_weight=dom.smoke_weight, vorticity=dom.vorticity, wind=tuple(dom.wind),
+                         seed=scene.settings.seed)
+        channels = [Channel("density", decay=dom.dissipation), Channel("temperature", decay=dom.cooling, threshold=0.5)]
+        self.gas = GasSolver(st, channels, device=device)
+        self.scene_sources: list[GasSource] = [s for s in scene.gas_sources if s.solver == self.name]
+        self.reset()
+
+    def _sources(self, frame: int) -> list[Source]:
+        out = []
+        for i, s in enumerate(self.scene_sources):
+            if s.shape not in ("sphere", "box"):
+                raise ValueError(f"gas source {s.name!r}: shape must be sphere or box")
+            active = frame >= s.start and (s.end < 0 or frame < s.end)
+            size = (s.size[0],) * 3 if s.shape == "sphere" else tuple(s.size)
+            out.append(Source(shape=SPHERE if s.shape == "sphere" else BOX,
+                              transform=(*s.center, 0.0, 0.0, 0.0, 1.0), size=size,
+                              values={"density": s.density, "temperature": s.temperature, "fuel": s.fuel},
+                              velocity=tuple(s.velocity), mode=0 if s.mode == "max" else 1, noise=s.noise,
+                              noise_size=s.noise_size, active=active, seed=self.gas.s.seed * 7919 + i))
+        return out
+
+    def reset(self) -> None:
+        self.gas.reset()
+        self._calls = 0
+        self._acc = 0.0
+        self.frame = 0
+        self.steps_last_frame = 0
+        self._steps_this_frame = 0
+        self.gas.sources = self._sources(0)
+        self._plan_frame()
+
+    # -- clock -----------------------------------------------------------------
+    def calls_per_frame(self) -> int:
+        """How often the scheduler calls ``step`` in a frame when ``max_dt`` is not set."""
+        frame_dt = 1.0 / self.fps
+        return self.substeps * max(1, math.ceil(frame_dt * MIN_SYNC_FPS - 1e-9))
+
+    def _plan_frame(self) -> None:
+        """Steps for the coming frame from the fastest gas now (CFL). Planned at the end of the previous
+        frame, so the scheduler sees ``max_dt`` before the frame starts."""
+        frame_dt = 1.0 / self.fps
+        speed = self.gas.max_speed() + float(np.linalg.norm(self.domain.wind))
+        n = math.ceil(speed * frame_dt / max(self.domain.cfl * self.domain.voxel_size, 1e-9) - 1e-9)
+        n = min(max(n, 1), max(1, self.domain.max_steps))
+        calls = self.calls_per_frame()
+        if n <= calls:
+            self._n = _divisor_at_least(n, calls)  # steps fall evenly on the handovers
+            self.max_dt = None
+            self._every = calls // self._n
+            self._total_calls = calls
+        else:
+            self._n = calls * math.ceil(n / calls)
+            self.max_dt = frame_dt / self._n  # the scheduler splits each handover into n / calls calls
+            self._every = 1
+            self._total_calls = self._n
+
+    def step(self, dt: float) -> None:
+        self._calls += 1
+        self._acc += dt
+        if self._calls % self._every == 0:
+            self.gas.step(self._acc)
+            self._acc = 0.0
+            self._steps_this_frame += 1
+        if self._calls >= self._total_calls:
+            self._calls = 0
+            self._acc = 0.0
+            self.frame += 1
+            self.steps_last_frame = self._steps_this_frame
+            self._steps_this_frame = 0
+            self.gas.sources = self._sources(self.frame)
+            self._plan_frame()
+
+    def graph_safe(self) -> bool:
+        return False  # tiles wake and sleep between steps (host bookkeeping)
+
+    # -- read-out --------------------------------------------------------------
+    def stats(self) -> dict:
+        g = self.gas.grid
+        last = self.gas.last
+        return {
+            "active_tiles": g.n_active,
+            "active_voxels": g.voxels,
+            "steps_last_frame": self.steps_last_frame,
+            "pressure_iterations": last.get("pressure_iterations", 0),
+            "smoke": self.gas.total("density"),
+        }
+
+    def state_arrays(self) -> list:
+        g = self.gas.grid
+        return [g[n] for n in ("u", "v", "w", *self.gas.channels)]
+
+    def write_vdb(self, path: str | Path) -> Path:
+        """This frame's gas as one OpenVDB file: density, temperature (kelvin above ambient), velocity."""
+        from ..gas.vdb import grids_from_tilegrid, write_vdb
+
+        names = {c: c for c in self.gas.channels}
+        names["velocity"] = "velocity"
+        grids = grids_from_tilegrid(self.gas.grid, names)
+        for gr in grids:
+            gr.metadata["orrunfx_ambient"] = float(self.domain.ambient)
+        return write_vdb(path, grids)

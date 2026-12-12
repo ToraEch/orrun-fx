@@ -45,6 +45,7 @@ import numpy as np
 
 from ..cloth import materials as mats
 from ..cloth.hardware import volume as hardware_volume
+from ..cloth.layers import box_obstacle, check_layers, stack_layers, vertex_layers
 from ..cloth.pattern import build_garment, euler_matrix, folded_rest, lay_strap, place, strap_length, strip_mesh
 from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Keyframe, MeshCollider, Scene, Strap
 
@@ -519,10 +520,11 @@ class ZozoClothSolver:
         self._shrinking: dict[str, tuple[float, float]] = {}
         self._rest: dict[str, tuple[np.ndarray, np.ndarray]] = {}  # garment: (flat as cut, flat as worn)
         self._laid: set[str] = set()  # garments that start in a shape other than rolled flat cloth
-        for g in scene.garments:
-            if g.solver == self.name:
-                n_total += self._add_garment(app, zs, g, n_total)
-                sew_time = max(sew_time, g.sew_time)
+        garments = [g for g in scene.garments if g.solver == self.name]
+        meshes = self._stacked_garments(garments)
+        for g in garments:
+            n_total += self._add_garment(app, zs, g, n_total, meshes[g.name])
+            sew_time = max(sew_time, g.sew_time)
         for s in scene.straps:
             if s.solver == self.name:
                 n_total += self._add_strap(app, zs, s, n_total)
@@ -728,8 +730,22 @@ class ZozoClothSolver:
         o.param.set("friction", m.friction)
         o.param.set("contact-gap", min(1.0e-3, 0.25 * h))
 
-    def _add_garment(self, app, zs, g: Garment, start: int) -> int:
-        gm = build_garment(g.panels, g.seams, g.resolution, g.tacks)
+    def _stacked_garments(self, garments: list[Garment]) -> dict:
+        """Each garment meshed and placed, higher layers pushed out clear of the lower ones."""
+        check_layers(garments)
+        meshes = {g.name: build_garment(g.panels, g.seams, g.resolution, g.tacks) for g in garments}
+        obstacles = [(frames[0], tris) for _, frames, tris, _ in self.bodies.values()]
+        for box in self.colliders.values():
+            m = self._pose_matrix(box, 0.0)
+            obstacles.append(box_obstacle(m[:3, 3], box.half_extents, m[:3, :3]))
+        sheets = [{"name": g.name, "positions": meshes[g.name].positions, "triangles": meshes[g.name].triangles,
+                   "layers": vertex_layers(g, meshes[g.name].vertex_panel), "resolution": g.resolution,
+                   "offset": g.contact_offset} for g in garments]  # fmt: skip
+        self.layer_push = stack_layers(sheets, obstacles)
+        return meshes
+
+    def _add_garment(self, app, zs, g: Garment, start: int, gm=None) -> int:
+        gm = gm if gm is not None else build_garment(g.panels, g.seams, g.resolution, g.tacks)
         flat = np.zeros_like(gm.positions)
         offs = list(gm.panel_offset) + [len(gm.rest)]
         for i, p in enumerate(g.panels):
@@ -770,6 +786,8 @@ class ZozoClothSolver:
         # one material per garment for now: the first panel's (per-panel materials need spatial params)
         self._sheet_params(o, mats.sheet(g.panels[0].material), g.resolution)
         o.param.set("stitch-stiffness", stitch_stiffness(mats.sheet(g.panels[0].material)))
+        if g.contact_offset:
+            o.param.set("contact-offset", float(g.contact_offset))
         if g.pressure:
             o.param.set("pressure", PRESSURE_SCALE * float(g.pressure))
         o.set_bend_rest_vert(flat)  # panels rest flat, as cut
@@ -784,6 +802,8 @@ class ZozoClothSolver:
         self._rest[g.name] = (cut, flat)
         if any(getattr(p, "rings", None) or getattr(p, "spine", None) or getattr(p, "path", None) for p in g.panels):
             self._laid.add(g.name)
+        if getattr(self, "layer_push", {}).get(g.name, 0.0) > 0:
+            self._laid.add(g.name)  # pushed out over a lower layer: it starts stretched, and rests as cut
         if len(gm.seam_pairs):
             o.stitch(f"{g.name}__seams")
         edges = {g.panels[i].name: gm.panel_edges[i] for i in range(len(g.panels))}
