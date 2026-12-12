@@ -17,6 +17,7 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read  # list a PR's files (docs-only check)
   actions: read  # pick-ci reads the job queue for the PC's spare runner
 
 jobs:
@@ -24,11 +25,25 @@ jobs:
     # Windows tests go to the spare runner on Tora's PC (label pc-ci) when it is idle with nothing queued,
     # otherwise to GitHub's windows-latest, so they never wait on a busy or switched-off PC. Fork PRs get
     # no secrets, so they always stay on GitHub's runners.
-    name: pick Windows runner
+    # It also skips every test job for a pull request that only touches docs or notes (*.md, docs/,
+    # LICENSE). A skipped job counts as passed for branch protection, so such PRs merge in a minute.
+    name: plan (docs-only? Windows runner)
     runs-on: ubuntu-latest
     outputs:
       windows: ${{ steps.pick.outputs.windows }}
+      code: ${{ steps.files.outputs.code }}
     steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "code=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files?per_page=100" --paginate --jq '.[].filename')
+          if [ -n "$files" ] && ! echo "$files" | grep -qvE '(\.md$|^docs/|^LICENSE)'; then
+            echo "code=false" >> "$GITHUB_OUTPUT"; echo "::notice::Docs-only change: tests skipped."
+          else
+            echo "code=true" >> "$GITHUB_OUTPUT"
+          fi
       - uses: actions/checkout@v4
       - id: pick
         env:
@@ -41,6 +56,8 @@ jobs:
 
   test:
     name: ${{ matrix.os }} / Python ${{ matrix.python }}
+    # Matrix jobs must run (not be skipped) to report their check names; on docs-only PRs every step skips.
+    needs: where
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -51,18 +68,23 @@ jobs:
       QT_QPA_PLATFORM: offscreen
     steps:
       - uses: actions/checkout@v4
+        if: needs.where.outputs.code == 'true'
       - uses: actions/setup-python@v5
+        if: needs.where.outputs.code == 'true'
         with:
           python-version: ${{ matrix.python }}
           cache: pip
       - name: Qt system libraries
+        if: needs.where.outputs.code == 'true'
         run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
       - name: Install
+        if: needs.where.outputs.code == 'true'
         run: python -m pip install -e ".[dev]"
       - name: Tests, UI tests and phase-1 gate (CPU)
+        if: needs.where.outputs.code == 'true'
         run: python -m pytest -q --cov=orrunfx --cov-report=term-missing --cov-report=xml
       - name: Coverage report
-        if: matrix.python == '3.13'
+        if: needs.where.outputs.code == 'true' && (matrix.python == '3.13')
         uses: actions/upload-artifact@v4
         with:
           name: coverage
@@ -72,7 +94,8 @@ jobs:
     # Same check names as before ("windows-latest / Python 3.x"): main's branch protection requires them.
     name: windows-latest / Python ${{ matrix.python }}
     needs: where
-    runs-on: ${{ fromJSON(needs.where.outputs.windows) }}
+    # Docs-only PRs: the steps are skipped, so a cheap Linux runner reports the required check names.
+    runs-on: ${{ needs.where.outputs.code == 'true' && fromJSON(needs.where.outputs.windows) || 'ubuntu-latest' }}
     strategy:
       fail-fast: false
       matrix:
@@ -84,23 +107,26 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        if: needs.where.outputs.code == 'true'
       - uses: actions/setup-python@v5
-        if: runner.environment == 'github-hosted'
+        if: needs.where.outputs.code == 'true' && (runner.environment == 'github-hosted')
         with:
           python-version: ${{ matrix.python }}
           cache: pip
       # On the PC, setup-python would run Python's MSI installer (admin, registry). uv fetches a standalone
       # Python into the user's cache instead, and the venv lives in the job's temp folder.
       - uses: astral-sh/setup-uv@v6
-        if: runner.environment == 'self-hosted'
+        if: needs.where.outputs.code == 'true' && (runner.environment == 'self-hosted')
       - name: Python ${{ matrix.python }} (PC runner)
-        if: runner.environment == 'self-hosted'
+        if: needs.where.outputs.code == 'true' && (runner.environment == 'self-hosted')
         run: |
           uv venv --seed --python "${{ matrix.python }}" "$RUNNER_TEMP/py"
           echo "$RUNNER_TEMP/py/Scripts" >> "$GITHUB_PATH"
       - name: Install
+        if: needs.where.outputs.code == 'true'
         run: python -m pip install -e ".[dev]"
       - name: Tests, UI tests and phase-1 gate (CPU)
+        if: needs.where.outputs.code == 'true'
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
             python -m pytest -q -m "not slow" --durations=15   # quick check; main and nightly run it all
@@ -112,6 +138,8 @@ jobs:
     # The ZOZO contact solver is a core cloth backend: build its CPU backend from a pinned commit and run
     # the ZOZO tests (stiff leather against the elastica, a buckle on a strap, the cloth gate).
     name: ZOZO cloth backend (CPU)
+    needs: where
+    if: needs.where.outputs.code == 'true'
     runs-on: ubuntu-latest
     env:
       ZOZO_COMMIT: 950c2ff28af056ed07ce277ff2f9f6e071d9de15
@@ -148,6 +176,8 @@ jobs:
     # Final renders go through Blender: build a scene from a small cache and render a frame with Cycles
     # on the CPU, using Blender as a Python module (bpy wheels exist for one Python version per release).
     name: Blender render (bpy)
+    needs: where
+    if: needs.where.outputs.code == 'true'
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -166,6 +196,8 @@ jobs:
     # Set acoustics with the real engines: Steam Audio (pinned, fetched and cached) and Blender's bpy module
     # (the same 5.3 as the studio), on Linux and on Windows like the studio PC. Steam Audio tests must run here.
     name: Audio / ${{ matrix.os }}
+    needs: where
+    if: needs.where.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false

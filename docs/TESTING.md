@@ -32,5 +32,8 @@ To keep pull requests to about 10 minutes:
 | Windows tests | Python 3.13, `-m "not slow"` | full, Python 3.12 and 3.13 |
 | Installer build, install, self-test | only if `packaging/`, `pyproject.toml`, `src/orrunfx/app/`, `src/orrunfx/components/` or the workflow changed | always |
 
+Pull requests that only touch docs or notes (`*.md`, `docs/`, `LICENSE`) skip every test job; the required
+checks still report (as skipped), so they merge in about a minute.
+
 Windows tests run on the PC's spare runner when it is free (see docs/CLOUD_GPU.md). Main's branch
 protection requires only the checks every pull request reports; a skipped installer job counts as passed.
