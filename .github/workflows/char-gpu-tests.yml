@@ -1,22 +1,21 @@
-# GPU tests and GPU jobs on RunPod, ported from Orrun FX (docs/CLOUD_GPU.md).
-# 1. If a self-hosted runner labelled "local-gpu" is idle, the job runs there for free.
-# 2. Otherwise this run starts its own short-lived RunPod pod (a one-job ephemeral
-#    runner, terminated afterwards): an RTX 4090 for tier "light", a bigger card for "heavy".
+# Character GPU tests on RunPod (docs/characters/CLOUD_GPU.md).
+# Each run starts its own short-lived RunPod pod (a one-job ephemeral
+# runner, terminated afterwards): an RTX 4090 for tier "light", a bigger card for "heavy".
 #
-# Runs on pushes to main, on PRs labelled "gpu", and by hand. Secrets:
+# Runs on pushes to main, on PRs labelled "char-gpu", and by hand. Secrets:
 #   RUNPOD_API_KEY  RunPod API key with pods:write
 #   GH_RUNNER_PAT   fine-grained GitHub token for this repo only,
 #                   permission "Administration: Read and write" (registers the pod as a runner)
-name: gpu-tests
+name: char-gpu-tests
 
 on:
   push:
-    # docs and notes only: no tests (Tora, 2026-12-12)
-    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
+    # only character files (docs live in docs/characters, so docs-only changes skip this)
+    paths: ["packages/splatchar/**", "!packages/splatchar/**/*.md", ".github/workflows/char-gpu-tests.yml", "src/orrunfx/cloud/runpod.py"]
     branches: [main]
   pull_request:
-    # docs and notes only: no tests (Tora, 2026-12-12)
-    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
+    # only character files (docs live in docs/characters, so docs-only changes skip this)
+    paths: ["packages/splatchar/**", "!packages/splatchar/**/*.md", ".github/workflows/char-gpu-tests.yml", "src/orrunfx/cloud/runpod.py"]
     types: [labeled, synchronize, opened, reopened]
   workflow_dispatch:
     inputs:
@@ -38,18 +37,13 @@ on:
       minutes:
         description: Hard pod deadline in minutes
         default: "60"
-      force_cloud:
-        description: Skip the local GPU and use RunPod
-        type: boolean
-        default: false
 
 permissions:
   contents: read
-  actions: read  # to see which jobs are already queued for the local 4090
 
 concurrency:
   # PR runs replace older runs of the same PR; every other run gets its own group, so none waits behind another
-  group: gpu-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: char-gpu-tests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -57,7 +51,7 @@ env:
 
 jobs:
   start:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'gpu')
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'char-gpu'))
     runs-on: ubuntu-latest
     outputs:
       target: ${{ steps.pick.outputs.target }}
@@ -72,24 +66,18 @@ jobs:
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
-          FORCE_CLOUD: ${{ inputs.force_cloud || false }}
-          GH_ACTIONS_TOKEN: ${{ github.token }}
           PYTHONPATH: src
         run: |
           if [ -z "$GH_RUNNER_PAT" ]; then
-            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)."
+            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/characters/CLOUD_GPU.md)."
             echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if [ "$FORCE_CLOUD" = "true" ]; then
-            target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
-          else
-            target=$(python -m splatchar.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind short)
-          fi
+          # RunPod only: character jobs never use the self-hosted runner on Tora's PC
+          target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
           echo "target=$target" >> "$GITHUB_OUTPUT"
           case "$target" in
-            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT"; echo "::notice::Using the local GPU runner." ;;
-            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Local GPU busy, queued or offline: starting this run's own RunPod pod." ;;
-            *) echo "::notice::GPU tests skipped: local GPU runner offline and no RUNPOD_API_KEY secret." ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Starting this run's own RunPod pod." ;;
+            *) echo "::notice::GPU tests skipped: no RUNPOD_API_KEY secret." ;;
           esac
       - id: pod
         if: steps.pick.outputs.target == 'cloud'
@@ -114,10 +102,10 @@ jobs:
           GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
           echo "::add-mask::$GH_RUNNER_TOKEN"
           export GH_RUNNER_TOKEN
-          IMAGE=$(python -m splatchar.cloud.runpod pick-image)
+          IMAGE=$(python -m orrunfx.cloud.runpod pick-image --image ghcr.io/toraech/splatchar-gpu-runner:latest)
           if [ -n "$GPU_INPUT" ]; then GPU="$GPU_INPUT"
-          else GPU=$(python -m splatchar.cloud.runpod pick-gpu --tier "$TIER" --est-minutes "$EST" $([ "$APPROVED" = "true" ] && echo --approved)); fi
-          POD_ID=$(python -m splatchar.cloud.runpod start-runner \
+          else GPU=$(python -m orrunfx.cloud.runpod pick-gpu --tier "$TIER" --est-minutes "$EST" $([ "$APPROVED" = "true" ] && echo --approved)); fi
+          POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
             --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
           echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
           echo "Started pod $POD_ID ($GPU, $IMAGE)"
@@ -125,16 +113,17 @@ jobs:
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           PYTHONPATH: src
-        run: python -m splatchar.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
 
   test:
     needs: start
-    if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
-    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
+    if: needs.start.outputs.target == 'cloud'
+    runs-on: [self-hosted, "runpod-${{ github.run_id }}-${{ github.run_attempt }}"]  # this run's own pod only
     timeout-minutes: 45
     defaults:
       run:
         shell: bash
+        working-directory: packages/splatchar
     steps:
       - uses: actions/checkout@v4
       - run: nvidia-smi
@@ -167,7 +156,7 @@ jobs:
         if: always()
         with:
           name: flesh-tuning
-          path: flesh_tuning.json
+          path: packages/splatchar/flesh_tuning.json
           if-no-files-found: ignore
 
   cleanup:
@@ -182,4 +171,4 @@ jobs:
       - env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           PYTHONPATH: src
-        run: python -m splatchar.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"
+        run: python -m orrunfx.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"

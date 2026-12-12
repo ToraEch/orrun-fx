@@ -2,14 +2,15 @@
 # field-riding splats, colour fitted from AI-painted views, posed and relit, a rigid neck
 # implant, and the polygon twin on the same body. Pods use the prebuilt image and are
 # terminated by the cleanup job. The session proxy cannot download artifacts, so the job
-# commits its renders (JPEG) and report to docs/images/hero/ on the PR branch.
+# commits its renders (JPEG) and report to docs/characters/images/hero/ on the PR branch.
 #
-# Runs on PRs labelled "gpu-hero" and by hand.
-name: gpu-hero
+# Runs on PRs labelled "char-gpu-hero" and by hand.
+name: char-gpu-hero
 
 on:
   pull_request:
-    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
+    # only character files (docs live in docs/characters, so docs-only changes skip this)
+    paths: ["packages/splatchar/**", "!packages/splatchar/**/*.md", ".github/workflows/char-gpu-hero.yml", "src/orrunfx/cloud/runpod.py"]
     types: [labeled, synchronize]
   workflow_dispatch:
     inputs:
@@ -27,10 +28,9 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
-  group: gpu-hero-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: char-gpu-hero-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -38,7 +38,7 @@ env:
 
 jobs:
   start:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'gpu-hero')
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'char-gpu-hero'))
     runs-on: ubuntu-latest
     outputs:
       target: ${{ steps.pick.outputs.target }}
@@ -53,25 +53,19 @@ jobs:
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
-          FORCE_CLOUD: "true"
-          GH_ACTIONS_TOKEN: ${{ github.token }}
           PYTHONPATH: src
         run: |
           echo "::notice::secrets seen: RUNPOD_API_KEY=$([ -n "$RUNPOD_API_KEY" ] && echo yes || echo no) GH_RUNNER_PAT=$([ -n "$GH_RUNNER_PAT" ] && echo yes || echo no) (event ${{ github.event_name }}, actor ${{ github.actor }})"
           if [ -z "$GH_RUNNER_PAT" ]; then
-            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)."
+            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/characters/CLOUD_GPU.md)."
             echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if [ "$FORCE_CLOUD" = "true" ]; then
-            target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
-          else
-            target=$(python -m splatchar.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind short)
-          fi
+          # RunPod only: character jobs never use the self-hosted runner on Tora's PC
+          target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
           echo "target=$target" >> "$GITHUB_OUTPUT"
           case "$target" in
-            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT"; echo "::notice::Using the local GPU runner." ;;
-            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Local GPU busy, queued or offline: starting this run's own RunPod pod." ;;
-            *) echo "::notice::GPU tests skipped: local GPU runner offline and no RUNPOD_API_KEY secret." ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Starting this run's own RunPod pod." ;;
+            *) echo "::notice::GPU tests skipped: no RUNPOD_API_KEY secret." ;;
           esac
       - id: pod
         if: steps.pick.outputs.target == 'cloud'
@@ -93,9 +87,9 @@ jobs:
           GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
           echo "::add-mask::$GH_RUNNER_TOKEN"
           export GH_RUNNER_TOKEN
-          IMAGE=$(python -m splatchar.cloud.runpod pick-image)
-          GPU=$(python -m splatchar.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
-          POD_ID=$(python -m splatchar.cloud.runpod start-runner \
+          IMAGE=$(python -m orrunfx.cloud.runpod pick-image --image ghcr.io/toraech/splatchar-gpu-runner:latest)
+          GPU=$(python -m orrunfx.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
+          POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
             --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
           echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
           echo "Started pod $POD_ID ($GPU, $IMAGE)"
@@ -103,18 +97,19 @@ jobs:
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           PYTHONPATH: src
-        run: python -m splatchar.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
 
   hero:
     needs: start
     if: needs.start.outputs.target == 'cloud'
-    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
+    runs-on: [self-hosted, "runpod-${{ github.run_id }}-${{ github.run_attempt }}"]  # this run's own pod only
     timeout-minutes: 65
     permissions:
       contents: write  # commits the renders to the PR branch
     defaults:
       run:
         shell: bash
+        working-directory: packages/splatchar
     steps:
       - uses: actions/checkout@v4
         with:
@@ -165,11 +160,13 @@ jobs:
           PY
       - name: Commit renders to the PR branch
         if: always() && github.event_name == 'pull_request'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
         run: |
           "$VPY" - <<'PY'
           import pathlib, shutil
           from PIL import Image
-          src, dst = pathlib.Path("hero-out"), pathlib.Path("docs/images/hero")
+          src, dst = pathlib.Path("hero-out"), pathlib.Path("../../docs/characters/images/hero")
           dst.mkdir(parents=True, exist_ok=True)
           for p in list(src.glob("*.png")) + list((src / "concept").glob("view_??.png")):
               Image.open(p).convert("RGB").save(dst / (p.stem + ".jpg"), quality=88)
@@ -178,16 +175,16 @@ jobs:
           PY
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add docs/images/hero
+          git add ../../docs/characters/images/hero
           git commit -m "Hero test renders and report (gpu-hero run ${{ github.run_id }})" || exit 0
-          git push origin HEAD:${{ github.head_ref }}
+          git push origin "HEAD:$HEAD_REF"
       - if: always()
         uses: actions/upload-artifact@v4
         with:
           name: hero-results
           path: |
-            hero-out/
-            hero-summary.json
+            packages/splatchar/hero-out/
+            packages/splatchar/hero-summary.json
           if-no-files-found: warn
 
   cleanup:
@@ -202,4 +199,4 @@ jobs:
       - env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           PYTHONPATH: src
-        run: python -m splatchar.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"
+        run: python -m orrunfx.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"

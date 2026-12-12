@@ -2,6 +2,15 @@
 
 A character pipeline built on Gaussian splats instead of polygons, and built from the inside out.
 
+> **Part of Orrun FX.** This package moved here on 12 December 2026 from the private repo
+> `ToraEch/Anatomical-splat-character`, with its history (`git log -- packages/splatchar`). PR numbers
+> in the imported commit messages are written as `ToraEch/Anatomical-splat-character#N` and refer to
+> that repo, not to orrun-fx. Its docs are in [docs/characters](../../docs/characters/), its CI is the
+> `char-*` workflows in `.github/workflows/` (they run only when files here change), and GPU jobs
+> start RunPod pods through Orrun FX's own launcher (`src/orrunfx/cloud/runpod.py`). The plan for
+> what comes next (core split, Orrun FX adapter, colliders, polygon and splat tracks) is
+> [docs/characters/orrun-fx-merge-plan.md](../../docs/characters/orrun-fx-merge-plan.md).
+
 ## The idea
 
 1. **Bones**: rigid bones driven by a standard rig.
@@ -23,9 +32,9 @@ Foundation in place: the character package format (v0.1), a reference writer, re
 the splat binding maths, a stub character to build against, and one command API shared by a CLI and
 an MCP server. No real body, muscles, simulation or rendering yet.
 
-- Format spec: [docs/format/character-package.md](docs/format/character-package.md)
-- Research and roadmap: [docs/research-and-roadmap.md](docs/research-and-roadmap.md)
-- Splat Painter (Substance-style layered painting on splats, Blender 5.3 add-on): [docs/painter.md](docs/painter.md)
+- Format spec: [docs/format/character-package.md](../../docs/characters/format/character-package.md)
+- Research and roadmap: [docs/research-and-roadmap.md](../../docs/characters/research-and-roadmap.md)
+- Splat Painter (Substance-style layered painting on splats, Blender 5.3 add-on): [docs/painter.md](../../docs/characters/painter.md)
 
 ## Try it
 
@@ -51,6 +60,6 @@ pytest
 | `src/splatchar/commands.py` | The one command API; `cli.py` and `mcp_server.py` wrap it |
 | `src/splatchar/paint/` | Splat Painter engine (numpy only): layers, masks, bakes, smart materials, brushes; `paint_*` commands |
 | `blender/splat_painter/` | Splat Painter Blender add-on (thin UI on the engine); build with `scripts/build_blender_addon.py` |
-| `src/splatchar/cloud/runpod.py` | RunPod GPU jobs from Actions, light (4090) and heavy tiers; see [docs/CLOUD_GPU.md](docs/CLOUD_GPU.md) |
+| `char-gpu-*` workflows | RunPod GPU jobs from Actions, light (4090) and heavy (L40S) tiers, through `orrunfx.cloud.runpod`; see [CLOUD_GPU.md](../../docs/characters/CLOUD_GPU.md) |
 
-Licensed GPL-3.0-or-later. Two data files carry their own licences: `src/splatchar/data/zanatomy_mhr.json` is CC BY-SA 4.0 (derived from Z-Anatomy and BodyParts3D) and `src/splatchar/data/mhr_neutral.json` is Apache-2.0 (Meta MHR). See [docs/anatomy/README.md](docs/anatomy/README.md#data-sources-and-licences).
+Licensed GPL-3.0-or-later. Two data files carry their own licences: `src/splatchar/data/zanatomy_mhr.json` is CC BY-SA 4.0 (derived from Z-Anatomy and BodyParts3D) and `src/splatchar/data/mhr_neutral.json` is Apache-2.0 (Meta MHR). See [docs/anatomy/README.md](../../docs/characters/anatomy/README.md#data-sources-and-licences).

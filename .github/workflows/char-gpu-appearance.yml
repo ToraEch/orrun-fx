@@ -1,16 +1,16 @@
 # Appearance (phase 4) on a GPU pod. task "bench": gsplat parity with the numpy reference, gsplat
 # material fitting speed and accuracy, 1080p render timing. task "full-body": the full body's skin
 # posed by the flesh solver through the relight check, and a posed-capture fit. Pods use the
-# prebuilt image (docs/CLOUD_GPU.md) and are terminated by the cleanup job. Heavy tier by default.
+# prebuilt image (docs/characters/CLOUD_GPU.md) and are terminated by the cleanup job. Heavy tier by default.
 # Results: the "appearance-results" artifact and notices on the run.
 #
-# Runs on PRs labelled "gpu-appearance" and by hand.
-name: gpu-appearance
+# Runs on PRs labelled "char-gpu-appearance" and by hand.
+name: char-gpu-appearance
 
 on:
   pull_request:
-    # docs and notes only: no tests (Tora, 2026-12-12)
-    paths-ignore: ["docs/**", "**/*.md", "notes/**", "memory/**", "LICENSE*"]
+    # only character files (docs live in docs/characters, so docs-only changes skip this)
+    paths: ["packages/splatchar/**", "!packages/splatchar/**/*.md", ".github/workflows/char-gpu-appearance.yml", "src/orrunfx/cloud/runpod.py"]
     types: [labeled, synchronize]
   workflow_dispatch:
     inputs:
@@ -33,10 +33,9 @@ on:
 
 permissions:
   contents: read
-  actions: read
 
 concurrency:
-  group: gpu-appearance-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  group: char-gpu-appearance-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
@@ -44,7 +43,7 @@ env:
 
 jobs:
   start:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'gpu-appearance')
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'char-gpu-appearance'))
     runs-on: ubuntu-latest
     outputs:
       target: ${{ steps.pick.outputs.target }}
@@ -59,25 +58,19 @@ jobs:
         env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
-          FORCE_CLOUD: "true"
-          GH_ACTIONS_TOKEN: ${{ github.token }}
           PYTHONPATH: src
         run: |
           echo "::notice::secrets seen: RUNPOD_API_KEY=$([ -n "$RUNPOD_API_KEY" ] && echo yes || echo no) GH_RUNNER_PAT=$([ -n "$GH_RUNNER_PAT" ] && echo yes || echo no) (event ${{ github.event_name }}, actor ${{ github.actor }})"
           if [ -z "$GH_RUNNER_PAT" ]; then
-            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)."
+            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/characters/CLOUD_GPU.md)."
             echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
           fi
-          if [ "$FORCE_CLOUD" = "true" ]; then
-            target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
-          else
-            target=$(python -m splatchar.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind short)
-          fi
+          # RunPod only: character jobs never use the self-hosted runner on Tora's PC
+          target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
           echo "target=$target" >> "$GITHUB_OUTPUT"
           case "$target" in
-            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT"; echo "::notice::Using the local GPU runner." ;;
-            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Local GPU busy, queued or offline: starting this run's own RunPod pod." ;;
-            *) echo "::notice::GPU tests skipped: local GPU runner offline and no RUNPOD_API_KEY secret." ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Starting this run's own RunPod pod." ;;
+            *) echo "::notice::GPU tests skipped: no RUNPOD_API_KEY secret." ;;
           esac
       - id: pod
         if: steps.pick.outputs.target == 'cloud'
@@ -99,9 +92,9 @@ jobs:
           GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
           echo "::add-mask::$GH_RUNNER_TOKEN"
           export GH_RUNNER_TOKEN
-          IMAGE=$(python -m splatchar.cloud.runpod pick-image)
-          GPU=$(python -m splatchar.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
-          POD_ID=$(python -m splatchar.cloud.runpod start-runner \
+          IMAGE=$(python -m orrunfx.cloud.runpod pick-image --image ghcr.io/toraech/splatchar-gpu-runner:latest)
+          GPU=$(python -m orrunfx.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
+          POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
             --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
           echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
           echo "Started pod $POD_ID ($GPU, $IMAGE)"
@@ -109,16 +102,17 @@ jobs:
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           PYTHONPATH: src
-        run: python -m splatchar.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
 
   appearance:
     needs: start
     if: needs.start.outputs.target == 'cloud'
-    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
+    runs-on: [self-hosted, "runpod-${{ github.run_id }}-${{ github.run_attempt }}"]  # this run's own pod only
     timeout-minutes: 50
     defaults:
       run:
         shell: bash
+        working-directory: packages/splatchar
     steps:
       - uses: actions/checkout@v4
       - run: nvidia-smi
@@ -173,8 +167,8 @@ jobs:
         with:
           name: appearance-results
           path: |
-            appearance-out/
-            appearance-summary.json
+            packages/splatchar/appearance-out/
+            packages/splatchar/appearance-summary.json
           if-no-files-found: warn
 
   cleanup:
@@ -189,4 +183,4 @@ jobs:
       - env:
           RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
           PYTHONPATH: src
-        run: python -m splatchar.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"
+        run: python -m orrunfx.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"

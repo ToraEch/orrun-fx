@@ -17,14 +17,17 @@ Usage::
     python -m orrunfx.cloud.runpod wait-runner --repo OWNER/NAME --label L
     python -m orrunfx.cloud.runpod terminate POD_ID
     python -m orrunfx.cloud.runpod pick --repo OWNER/NAME [--local-label local-gpu] [--kind short|long]
-    python -m orrunfx.cloud.runpod pick-gpu [--est-minutes N] [--approved]
+    python -m orrunfx.cloud.runpod pick-gpu [--tier light|heavy] [--est-minutes N] [--approved]
+    python -m orrunfx.cloud.runpod pick-image [--image ghcr.io/toraech/splatchar-gpu-runner:latest]
 
 Routing (Tora's rules, docs/CLOUD_GPU.md): only big renders, expected to run
 longer than 30 minutes, wait for the free local 4090 when it is busy. Every
 other job (checks, nightly, soak, big sims, short renders) uses it only when it
 is idle with nothing queued; otherwise each starts its own 4090 pod at once,
 with no cap on how many run together.
-Faster cards only for jobs that would take over an hour on a 4090.
+Faster cards only for jobs that would take over an hour on a 4090. Jobs can also name a
+``tier``: "light" (the rules above) or "heavy" (an L40S, for big splat fits and long
+character sweeps from packages/splatchar).
 
 Environment: ``RUNPOD_API_KEY`` (scope pods:write), and for ``wait-runner``
 ``GH_RUNNER_PAT`` (fine-grained token, repository Administration: read/write).
@@ -47,6 +50,8 @@ API_URL = "https://api.runpod.io/v2"
 GITHUB_API = "https://api.github.com"
 DEFAULT_GPU = "NVIDIA GeForce RTX 4090"
 FAST_GPU = "NVIDIA GeForce RTX 5090"  # render-safe and cheapest of the faster cards; H100/B200 only by hand, never for renders
+HEAVY_GPU = "NVIDIA L40S"  # tier "heavy": 48 GB for big splat fits; H100 or bigger only by hand (gpu input)
+TIERS = ("light", "heavy")
 FAST_GPU_SPEEDUP = 1.6  # rough RTX 5090 vs 4090 speed on our kernels, used only for the routing estimate
 FAST_GPU_AFTER_MINUTES = 60.0  # a faster card only for jobs longer than this on a 4090
 ASK_ABOVE_MINUTES = 30.0  # ask Tora before a faster-card job longer than this
@@ -314,6 +319,15 @@ def pick_gpu(est_4090_minutes: float = 0.0, approved: bool = False) -> GpuChoice
     return GpuChoice(FAST_GPU, fast, False)
 
 
+def pick_gpu_for_tier(tier: str = "light", est_4090_minutes: float = 0.0, approved: bool = False) -> GpuChoice:
+    """Light jobs follow ``pick_gpu`` (a 4090 unless very long); heavy jobs get HEAVY_GPU."""
+    if tier not in TIERS:
+        raise ValueError(f"tier must be one of {TIERS}, not {tier!r}")
+    if tier == "heavy":
+        return GpuChoice(HEAVY_GPU, est_4090_minutes, False)
+    return pick_gpu(est_4090_minutes, approved)
+
+
 def wait_for(predicate: Callable[[], bool], timeout_s: float, interval_s: float = 10.0,
              sleep: Callable[[float], None] = time.sleep, clock: Callable[[], float] = time.monotonic) -> bool:
     deadline = clock() + timeout_s
@@ -358,6 +372,7 @@ def main(argv: list[str] | None = None) -> int:
                    help="a render's expected minutes; over 30 makes it a long job, else short")
     g = sub.add_parser("pick-gpu", help="print the pod GPU type for a job of the given 4090 length")
     g.add_argument("--est-minutes", type=float, default=0.0, help="estimated run time on a 4090")
+    g.add_argument("--tier", default="light", choices=TIERS, help="light: RTX 4090 rules; heavy: an L40S")
     g.add_argument("--approved", action="store_true", help="Tora approved a long faster-card run")
     m = sub.add_parser("pick-image", help="print the pod image to use (prebuilt if pullable)")
     m.add_argument("--image", default=PREBUILT_IMAGE)
@@ -409,7 +424,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if a.cmd == "pick-gpu":
-        choice = pick_gpu(a.est_minutes, a.approved)
+        choice = pick_gpu_for_tier(a.tier, a.est_minutes, a.approved)
         if choice.needs_approval:
             print(f"::warning::about {a.est_minutes / FAST_GPU_SPEEDUP:.0f} min on a faster card needs Tora's "
                   "go-ahead (rerun with approved): staying on a 4090", file=sys.stderr)

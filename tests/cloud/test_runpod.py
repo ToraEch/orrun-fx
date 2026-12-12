@@ -265,6 +265,17 @@ def test_cli_pick_gpu(capsys):
     assert capsys.readouterr().out.strip() == runpod.FAST_GPU
 
 
+def test_tiers_pick_4090_for_light_and_an_l40s_for_heavy(capsys):
+    # tier "heavy" came with packages/splatchar (big splat fits); light keeps the 4090 rules
+    assert runpod.pick_gpu_for_tier("light").gpu == runpod.DEFAULT_GPU
+    assert runpod.pick_gpu_for_tier("light", 90, True).gpu == runpod.FAST_GPU
+    assert runpod.pick_gpu_for_tier("heavy").gpu == runpod.HEAVY_GPU
+    with pytest.raises(ValueError):
+        runpod.pick_gpu_for_tier("huge")
+    assert runpod.main(["pick-gpu", "--tier", "heavy"]) == 0
+    assert capsys.readouterr().out.strip() == runpod.HEAVY_GPU
+
+
 @pytest.mark.parametrize("minutes,kind", [(None, "short"), (5, "short"), (30, "short"), (31, "long"), (120, "long")])
 def test_only_renders_over_30_minutes_wait_for_the_4090(minutes, kind):
     assert runpod.job_kind(minutes) == kind

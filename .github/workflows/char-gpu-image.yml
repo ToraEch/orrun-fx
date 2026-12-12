@@ -1,15 +1,15 @@
 # Builds the prebuilt RunPod image (docker/gpu-runner) and pushes it to GitHub's registry
 # as ghcr.io/<owner>/splatchar-gpu-runner:latest. Pods use it automatically once it can be
 # pulled without a login (package visibility: public); until then they fall back to the
-# plain CUDA image and install everything at boot. See docs/CLOUD_GPU.md.
-name: gpu-image
+# plain CUDA image and install everything at boot. See docs/characters/CLOUD_GPU.md.
+name: char-gpu-image
 
 on:
   push:
     branches: [main]
-    paths: ["pyproject.toml", "docker/gpu-runner/**", ".github/workflows/gpu-image.yml"]
+    paths: ["packages/splatchar/pyproject.toml", "packages/splatchar/docker/gpu-runner/**", ".github/workflows/char-gpu-image.yml"]
   pull_request:
-    paths: ["docker/gpu-runner/**", ".github/workflows/gpu-image.yml"]
+    paths: ["packages/splatchar/docker/gpu-runner/**", ".github/workflows/char-gpu-image.yml"]
   schedule:
     - cron: "17 6 * * 1"  # weekly, keeps the GitHub runner inside it current
   workflow_dispatch:
@@ -19,7 +19,7 @@ permissions:
   packages: write
 
 concurrency:
-  group: gpu-image-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  group: char-gpu-image-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
@@ -40,8 +40,8 @@ jobs:
         run: echo "image=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/splatchar-gpu-runner" >> "$GITHUB_OUTPUT"
       - uses: docker/build-push-action@v6
         with:
-          context: .
-          file: docker/gpu-runner/Dockerfile
+          context: packages/splatchar
+          file: packages/splatchar/docker/gpu-runner/Dockerfile
           push: ${{ github.event_name != 'pull_request' }}  # PRs only check that it builds
           tags: |
             ${{ steps.name.outputs.image }}:latest
@@ -55,7 +55,7 @@ jobs:
           IMAGE: ${{ steps.name.outputs.image }}:latest
           PYTHONPATH: src
         run: |
-          if python3 -m splatchar.cloud.runpod pick-image --image "$IMAGE" | grep -q "$IMAGE"; then
+          if python3 -m orrunfx.cloud.runpod pick-image --image "$IMAGE" | grep -q "$IMAGE"; then
             echo "::notice::$IMAGE is public: GPU pods will use it."
           else
             echo "::warning::$IMAGE is private, so RunPod can't pull it. Make the package public once (package settings, Change visibility) and pods switch to it automatically."
