@@ -99,4 +99,14 @@ upres trained on our own sims, NanoVDB quantized caches, and art direction with 
    domain wind; cloth samples the gas velocity. Mesh colliders (characters) and ZOZO cloth in gas come later.
 4. **Preset nodes (built):** twelve presets, Gas Domain/Source/Pyro Preset/Gas Solver nodes, MCP commands,
    app panels and palette entries.
-5. **Look:** Blender/Cycles pyro shading (blackbody flame, soot scattering), look test on the RTX 4090.
+5. **Look (built):** `export_gas_sequence` writes `gas_####.vdb` + `pyro.json`; `orrunfx-blender <folder>` runs
+   `render/blender_pyro.py`: soot as a warm grey forward-scattering volume, fire as Cycles blackbody emission at the
+   simulated temperature (air temperature added back) scaled by `flame`. The `pyro-look` workflow simulates
+   campfire, explosion and smoke column at detail 2 on the RTX 4090 (RunPod fallback) and renders 1080p stills.
+
+### Shading gotcha
+
+Principled Volume's *Density/Temperature Attribute* fields multiply the node's inputs by grids of those names.
+We wire the grids in through Attribute nodes, so those fields are cleared; leaving "temperature" set squares the
+temperature (millions of kelvin) and blows the fire out to white at any intensity. Blackbody intensity 1 is
+physically accurate; `--flame` (default 6) brightens it for the dim key light.

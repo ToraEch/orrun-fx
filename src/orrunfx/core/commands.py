@@ -1038,6 +1038,42 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands, VisionCommands, He
         return {"path": str(out), "frame": sim.frame, "grids": sorted(gas.gas.channels) + ["velocity"],
                 "bytes": out.stat().st_size}
 
+    @_guarded(mutates=False)
+    def export_gas_sequence(self, folder: str, end: int, every: int = 1) -> dict:
+        """Step on to frame ``end`` and write every ``every``-th frame as ``gas_####.vdb`` in ``folder``, plus
+        ``pyro.json`` (domain box, air temperature, fps, the files): the input for ``orrunfx-blender`` (pass the
+        folder), which shades it with flame and soot in Cycles. Starts from the current frame."""
+        import json
+
+        _check(V.check_int, end, "end", 1, 10**6)
+        _check(V.check_int, every, "every", 1, 10**4)
+        sim = self._ensure_sim()
+        gas = sim.solvers.get("gas")
+        if gas is None:
+            raise CommandError("the scene has no gas domain")
+        if end <= sim.frame:
+            raise CommandError(f"end ({end}) must be after the current frame ({sim.frame})")
+        if (end - sim.frame) > V.MAX_STEP_FRAMES:
+            raise CommandError(f"at most {V.MAX_STEP_FRAMES} frames per call")
+        out = _path(folder)
+        files = []
+        try:
+            out.mkdir(parents=True, exist_ok=True)
+            while sim.frame < end:
+                self.step(frames=1)
+                sim = self.sim
+                if sim.frame % every == 0 or sim.frame == end:
+                    p = sim.solvers["gas"].write_vdb(out / f"gas_{sim.frame:04d}.vdb")
+                    files.append({"frame": sim.frame, "file": p.name})
+            d = self.scene.gas_domains[0]
+            manifest = {"format": "orrunfx-pyro-1", "domain": d.name, "lo": list(d.lo), "hi": list(d.hi),
+                        "voxel_size": d.voxel_size, "ambient": d.ambient, "fps": self.scene.settings.fps,
+                        "burns": "flame" in sim.solvers["gas"].gas.channels, "frames": files}
+            (out / "pyro.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+        except OSError as e:
+            raise CommandError(f"could not write {out}: {e.strerror or e}") from None
+        return {"folder": str(out), "frames": [f["frame"] for f in files], "manifest": "pyro.json"}
+
     # -- markers (timeline notes; they do not change the simulation) --------------------
     @_guarded(mutates=True)
     def add_marker(self, frame: int, name: str = "", note: str = "") -> list[dict]:
@@ -1627,7 +1663,7 @@ COMMANDS = [
     "set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation", "get_animation",
     "evaluate_param", "sample_channel", "set_node_flag", "get_node_status",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
-    "list_pyro_presets", "create_pyro", "export_gas_vdb",
+    "list_pyro_presets", "create_pyro", "export_gas_vdb", "export_gas_sequence",
     "add_joint", "remove_joint", "list_joints", "import_sim_ready", "destruction_sound",
     *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
     *VISION_COMMANDS, *HEALTH_COMMANDS,

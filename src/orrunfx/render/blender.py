@@ -3,6 +3,7 @@
 
     orrunfx-blender shot.usda --out renders/shot_#### --frames 1-48 --samples 256
     orrunfx-blender shot.usda --blend shot.blend --no-render     # build the scene to light by hand
+    orrunfx-blender out/gas --out renders/fire_####               # smoke and fire (export_gas_sequence folder)
 
 Finds Blender (``--blender``, env ``ORRUNFX_BLENDER``, PATH, then the usual install folders), and runs
 ``blender_scene.py`` inside it in the background. Cycles uses the GPU when Blender finds one.
@@ -19,6 +20,7 @@ import sys
 from pathlib import Path
 
 SCENE_SCRIPT = Path(__file__).with_name("blender_scene.py")
+PYRO_SCRIPT = Path(__file__).with_name("blender_pyro.py")
 
 
 def _version_key(path: str) -> tuple:
@@ -77,9 +79,10 @@ def find_blender(explicit: str | None = None, env: dict | None = None, platform:
 
 def command(blender: str, cache: str, *, out: str, frames: str = "all", samples: int = 256,
             res: str = "1920x1080", device: str = "AUTO", blend: str = "", no_render: bool = False) -> list[str]:  # fmt: skip
-    cmd = [blender, "--background", "--factory-startup", "--python", str(SCENE_SCRIPT), "--",
-           "--cache", str(Path(cache).resolve()), "--out", out, "--frames", frames, "--samples", str(samples),
-           "--res", res, "--device", device]  # fmt: skip
+    pyro = Path(cache).is_dir()  # a smoke and fire folder (pyro.json + gas_####.vdb)
+    cmd = [blender, "--background", "--factory-startup", "--python", str(PYRO_SCRIPT if pyro else SCENE_SCRIPT), "--",
+           "--dir" if pyro else "--cache", str(Path(cache).resolve()), "--out", out, "--frames", frames,
+           "--samples", str(samples), "--res", res, "--device", device]  # fmt: skip
     if blend:
         cmd += ["--blend", str(Path(blend).resolve())]
     if no_render:
@@ -89,7 +92,7 @@ def command(blender: str, cache: str, *, out: str, frames: str = "all", samples:
 
 def main(argv: list[str] | None = None, run=subprocess.run) -> int:
     p = argparse.ArgumentParser(prog="orrunfx-blender", description="Render an orrun-fx cache in Blender Cycles.")
-    p.add_argument("cache", help="a .usda cache from export_cache")
+    p.add_argument("cache", help="a .usda cache from export_cache, or a smoke and fire folder from export_gas_sequence")
     p.add_argument("--out", default="", help="output images; #### is the frame (default: renders/<cache>_####)")
     p.add_argument("--frames", default="all", help='"all", "12", "1-48", "1-48x2" or "3 4 8"')
     p.add_argument("--samples", type=int, default=256)
@@ -99,7 +102,10 @@ def main(argv: list[str] | None = None, run=subprocess.run) -> int:
     p.add_argument("--no-render", action="store_true")
     p.add_argument("--blender", default=None, help="path to blender(.exe)")
     a = p.parse_args(argv)
-    if not Path(a.cache).is_file():
+    if Path(a.cache).is_dir():
+        if not (Path(a.cache) / "pyro.json").is_file():
+            p.error(f"{a.cache} has no pyro.json (write it with export_gas_sequence)")
+    elif not Path(a.cache).is_file():
         p.error(f"no cache at {a.cache}")
     if a.no_render and not a.blend:
         p.error("--no-render needs --blend (otherwise nothing is written)")
