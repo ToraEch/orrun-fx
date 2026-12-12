@@ -496,9 +496,18 @@ def events_from_motion(scene: BakedScene, cfg: MotionSettings | None = None) -> 
 class BridgeSettings:
     motion: MotionSettings = field(default_factory=MotionSettings)
     max_modes: int = 64
-    voxels: int = 16  # cells along a solid's longest side
+    voxels: int = 16  # cells along a solid's longest side, at most
+    max_voxels: int = 512  # cells in a solid's bounding box, at most (quadratic tets: a few across already bend well)
     shell_cells: int = 0  # 0: shells use their own triangles
     static_sound: bool = True  # static objects (floors, tables) ring too
+
+
+def voxel_size(vertices, cfg: BridgeSettings) -> float:
+    """Cell size for a solid: ``voxels`` along its longest side, coarser if the box would exceed ``max_voxels``,
+    but never thicker than its thinnest side (a slab keeps one layer)."""
+    ext = np.ptp(np.asarray(vertices, float), axis=0)
+    h = max(ext.max() / cfg.voxels, float(np.cbrt(np.prod(np.maximum(ext, 1e-9)) / cfg.max_voxels)))
+    return float(min(h, max(ext.min(), 1e-9)))
 
 
 def object_model(o: BakedObject, cfg: BridgeSettings, rate: int, device: str = "cpu"):
@@ -510,8 +519,7 @@ def object_model(o: BakedObject, cfg: BridgeSettings, rate: int, device: str = "
     if o.form == "shell":
         mesh = shell.ShellMesh(o.vertices, o.faces)
         return shell.compute_cached(mesh, mat, o.thickness, cfg.max_modes, 0.45 * rate, spread=True)
-    size = float(np.ptp(o.vertices, axis=0).max())
-    mesh = tetmesh.voxelize(o.vertices, o.faces, size / cfg.voxels)
+    mesh = tetmesh.voxelize(o.vertices, o.faces, voxel_size(o.vertices, cfg))
     if len(mesh.tets) == 0:
         return None
     return compute_cached(mesh, mat, cfg.max_modes, 0.45 * rate, device)

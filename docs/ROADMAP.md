@@ -77,7 +77,7 @@ Sims make their own sound: modal synthesis (finite elements in Warp) driven by c
 3. **Liquids (built):** air trapped by the SPH fluid becomes bubbles (Minnaert pitch, van den Doel damping, rising chirp, Deane-Stokes sizes), objects plunging into water open an entry cavity, and the fluid gets its own `water` stem plus `bubbles.json`.
 4. **Metal shells and polish:** shell modes for hull panels and metal crumple are built (thin-shell solver within 1 % of plate and ring theory, struck panels, crumple snaps and crackle from any mesh animation, metal listening gate). Also built: a sound material per object (drop-down and Sound Material node) and Steam Audio set reverb (baked impulse responses wherever a room is asked for). The OTIO timeline handoff to DaVinci Resolve (free edition; Ardour as fallback) is done by the film sound assembly, which reads the sound engine's reports.
 5. **Tuning:** material presets tuned against recordings.
-6. **Blender bridge:** an add-on that runs the same engine on Blender's rigid-body and fluid caches, reads the sim-ready material tags and places stems as speaker objects. The engine core never imports the Qt app, so the add-on can use it as is.
+6. **Blender bridge (built for rigid bodies):** an add-on that bakes Blender rigid-body motion, runs the same engine on it (impacts, slides, rolls; solids and sheet metal), reads the sim-ready material tags and places stems as speaker objects or the mix in the sequencer. Mantaflow liquid caches come later. The engine core never imports the Qt app.
 
 ## Studio features (approved December 2026)
 

@@ -301,3 +301,13 @@ def test_many_objects_stay_fast_and_find_their_own_partners():
     assert len(first) == 12 and all(e.b == "ground" for e in first.values())
     times = [first[f"box{k}"].time for k in range(12)]
     assert times == pytest.approx([np.sqrt(2 * (0.3 + 0.1 * k) / G) for k in range(12)], abs=0.003)
+
+
+@pytest.mark.parametrize("ext,most", [((0.2, 0.2, 0.2), 512), ((4, 4, 0.2), 512), ((1, 0.05, 0.05), 512), ((0.3, 0.1, 0.02), 512)])
+def test_voxel_size_keeps_solids_small_but_never_thicker_than_they_are(ext, most):
+    cfg = bridge.BridgeSettings()
+    h = bridge.voxel_size(np.array([[0, 0, 0], ext], float), cfg)
+    assert h <= min(ext) + 1e-12
+    cells = np.prod(np.maximum(np.round(np.array(ext) / h), 1))
+    assert cells <= most * 1.6
+    assert h >= min(max(ext) / cfg.voxels, min(ext)) - 1e-12

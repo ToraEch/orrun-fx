@@ -4,7 +4,7 @@ Orrun FX turns its own simulations into sound: every rigid-body hit rings with t
 timing that its shape, size, material and impact speed give it. Design and plan: the
 [physical sound engine doc](https://claude.ai/artifact/8qxtN4HwM9yh4A5bav3ADc). Code: `src/orrunfx/audio/`.
 All dependencies are free and open (Warp, NumPy, SciPy); the core does not import the Qt app, so a Blender
-add-on can use it directly (phase 6).
+add-on can drive it (phase 6, built).
 
 ## Phase 1: rigid impacts (built)
 
@@ -142,10 +142,35 @@ of an impulse-response WAV baked with `acoustics_bake` (Steam Audio, from the Bl
 given instead of a preset name. The mix is then placed in the real set, in stereo, binaural or
 ambisonics if the impulse response is. It must be baked at 48 kHz.
 
+## Blender bridge (phase 6)
+
+The same engine makes sound for Blender rigid-body simulations.
+
+- **Add-on:** `src/orrunfx/audio/modal/blender/orrunfx_sound.py` (bpy and NumPy only, Blender 4.2 or
+  later). Install it from Edit > Preferences > Add-ons > Install from Disk, and set **Orrun FX
+  Python** in its preferences to the Python that has Orrun FX (or set `ORRUNFX_PYTHON`).
+- **Sound materials:** Object properties in the sidebar's **Orrun Sound** tab, or the sim-ready tags
+  `orrun:sound_material` / `orrun:preset`. Sheet-metal parts are **Sheet** (or `orrun:form = shell`)
+  with a thickness, taken from a Solidify modifier when not set. Untagged objects are steel when they
+  move and concrete when they don't.
+- **Bake Sound** steps the simulation over the scene's frame range and writes `sound_bake.npz` (each
+  object's triangulated, scaled mesh, its rigid motion per frame, mass, material, fps and gravity).
+  It then runs `python -m orrunfx.audio.modal.bridge` on it, which finds impacts, slides and rolls
+  from the motion (a single bounce between two frames is rebuilt exactly from the free-flight arcs),
+  computes modes (solids are voxelised into at most 512 quadratic-tet cells, sheets use the shell
+  solver) and writes stems, a mix, events and `report.json` like `render_sound`.
+- **Placing:** one speaker per sounding object, parented to it, its sound strip starting on the first
+  baked frame (collection "Orrun Sound"), or the mix in the Video Sequencer. **Clear Sound** removes
+  them. The film sound assembly reads the same `report.json`.
+
+The engine side runs without Blender too: `python -m orrunfx.audio.modal.bridge BAKE --out DIR
+[--room workshop|IR.wav] [--max-modes N] [--device cuda]`. Liquid caches (Mantaflow) are not read
+yet; liquid sound comes from Orrun FX's own fluid sims (phase 3).
+
 ## Next phases
 
 The OTIO handoff to DaVinci Resolve belongs to the film sound assembly (it reads each `report.json`).
-Still to come: 6. the Blender bridge add-on, then 5. tuning by ear, last.
+Still to come: 5. tuning by ear, last.
 
 ## Tuning against real recordings
 
