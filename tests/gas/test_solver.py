@@ -94,7 +94,7 @@ def test_hot_smoke_rises_and_stays_above_the_floor():
         d, ijk = s.grid.values("density"), s.grid.voxel_coords()
         tops.append(ijk[d > 0.05, 2].max())
         assert ijk[d > 1e-4, 2].min() >= 0
-    assert tops[-1] >= 9  # the source top is voxel 5; in 1/3 s the front climbs about 0.2 m
+    assert tops[-1] >= 8  # the source top is voxel 5; in 1/3 s the front climbs about 0.15 m
     assert np.all(np.diff(tops) >= 0)
     assert s.max_speed() > 0.5
     # only tiles near the smoke are active: far less than the whole domain

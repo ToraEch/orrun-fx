@@ -92,3 +92,25 @@ def test_fast_gas_takes_more_steps():
     sim.step(3)
     assert sim.solvers["gas"].steps_last_frame > 1
     assert np.isfinite(sim.stats()["gas"]["smoke"])
+
+
+def test_fire_burns_and_exports_fuel_and_flame(tmp_path):
+    from orrunfx.scene.scene import GasDomain, GasSource
+
+    sc = Scene(settings=Settings(device="cpu"))
+    sc.add(GasDomain("air", lo=(-0.4, -0.4, 0.0), hi=(0.4, 0.4, 1.2), voxel_size=0.05, turbulence=4.0))
+    sc.add(GasSource("fire", center=(0.0, 0.0, 0.15), size=(0.12,) * 3, fuel=1.0, temperature=600.0, density=0.0))
+    validate_scene(sc)
+    sim = Simulation(sc)
+    sim.step(4)
+    st = sim.stats()["gas"]
+    assert st["flame"] > 0 and st["smoke"] > 0  # soot comes only from burning here
+    assert st["max_temperature"] > 1000.0
+    out = read_vdb(sim.solvers["gas"].write_vdb(tmp_path / "fire.vdb"))
+    assert {"density", "temperature", "fuel", "flame", "velocity"} == set(out)
+    assert not sim.unstable_solvers()
+
+
+def test_smoke_only_scene_has_no_fuel_channels():
+    sim = Simulation(scene())
+    assert "fuel" not in sim.solvers["gas"].gas.channels

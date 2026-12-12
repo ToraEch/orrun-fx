@@ -344,7 +344,7 @@ class GasDomain:
 
     ``voxel_size`` sets the detail. ``closed`` lists the sides that are solid walls ("-z" is the ground);
     open sides let smoke leave. Temperatures are kelvin above ``ambient`` air: hot gas rises by the ideal
-    gas law (Boussinesq), times ``buoyancy``. ``vorticity`` adds back small swirls, ``dissipation`` [1/s]
+    gas law (its exact density deficit), times ``buoyancy``. ``vorticity`` adds back small swirls, ``dissipation`` [1/s]
     thins smoke, ``cooling`` [1/s] brings heat back to ambient. ``wind`` blows through the domain [m/s].
     """
 
@@ -362,6 +362,19 @@ class GasDomain:
     wind: Vec3 = (0.0, 0.0, 0.0)
     cfl: float = 1.0  # most voxels gas may travel per step; the solver adds steps to keep it
     max_steps: int = 8  # most gas steps per frame
+    # combustion (used when a source emits fuel): fuel burns above ``ignition`` K over ambient at up to
+    # ``burn_rate`` per second, heating by ``heat`` K per unit fuel, leaving ``soot`` and visible flame
+    # that lasts ``flame_lifetime`` s, and swelling by ``expansion`` (fireballs billow, blasts push)
+    ignition: float = 350.0
+    burn_rate: float = 8.0
+    heat: float = 1600.0
+    max_temperature: float = 2200.0
+    soot: float = 0.4
+    flame_lifetime: float = 0.12
+    expansion: float = 1.2
+    # moving curl noise where it is hot: flicker and break-up finer than the voxels [m/s^2], swirl size [m]
+    turbulence: float = 0.0
+    turbulence_size: float = 0.25
     solver: str = "gas"
 
 
