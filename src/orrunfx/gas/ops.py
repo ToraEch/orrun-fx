@@ -74,9 +74,11 @@ def k_maccormack(g: GridView, u: wp.array(dtype=float), v: wp.array(dtype=float)
 @wp.kernel
 def k_buoyancy(g: GridView, temp: wp.array(dtype=float), dens: wp.array(dtype=float),
                u: wp.array(dtype=float), v: wp.array(dtype=float), w: wp.array(dtype=float),
-               gravity: wp.vec3, lift: float, weight: float, dt: float):
-    """Hot gas rises, heavy smoke sinks. Boussinesq: a = -g (lift dT - weight rho), with ``lift`` = 1/T_ambient
-    (ideal gas) times the artist's scale, ``dT`` the temperature above ambient [K]."""
+               gravity: wp.vec3, ambient: float, lift: float, weight: float, dt: float):
+    """Hot gas rises, heavy smoke sinks: a = -g (lift dT / (T_ambient + dT) - weight rho), ``dT`` the temperature
+    above ambient [K]. ``dT / (T_ambient + dT)`` is the ideal gas's density deficit, (rho_air - rho) / rho_air:
+    exact for any heat (the usual Boussinesq dT / T_ambient makes a 2000 K flame rise at 7 g instead of under
+    1 g). ``lift`` is the artist's scale (1 = physical)."""
     n, i, j, k = voxel_of(g, wp.tid())
     # cell-average of the two cells either side of each face
     tx = 0.5 * (value(g, temp, i, j, k) + value(g, temp, i - 1, j, k))
@@ -85,9 +87,9 @@ def k_buoyancy(g: GridView, temp: wp.array(dtype=float), dens: wp.array(dtype=fl
     dxs = 0.5 * (value(g, dens, i, j, k) + value(g, dens, i - 1, j, k))
     dys = 0.5 * (value(g, dens, i, j, k) + value(g, dens, i, j - 1, k))
     dzs = 0.5 * (value(g, dens, i, j, k) + value(g, dens, i, j, k - 1))
-    u[n] = u[n] + dt * gravity[0] * (weight * dxs - lift * tx)
-    v[n] = v[n] + dt * gravity[1] * (weight * dys - lift * ty)
-    w[n] = w[n] + dt * gravity[2] * (weight * dzs - lift * tz)
+    u[n] = u[n] + dt * gravity[0] * (weight * dxs - lift * tx / (ambient + wp.max(tx, 0.0)))
+    v[n] = v[n] + dt * gravity[1] * (weight * dys - lift * ty / (ambient + wp.max(ty, 0.0)))
+    w[n] = w[n] + dt * gravity[2] * (weight * dzs - lift * tz / (ambient + wp.max(tz, 0.0)))
 
 
 @wp.kernel

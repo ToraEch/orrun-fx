@@ -97,6 +97,10 @@ class Simulation:
                 solvers["cloth"] = ZozoClothSolver(substeps=cloth_substeps)
             else:
                 solvers["cloth"] = ClothSolver(substeps=cloth_substeps, backend=cloth_backend)
+        if getattr(scene, "characters", None):
+            from ..solvers.character import CharacterSolver
+
+            solvers["character"] = CharacterSolver()
         if scene.gas_domains:
             from ..solvers.gas import GasDomainSolver
 

@@ -13,6 +13,7 @@ import inspect
 from importlib import resources
 
 from .. import __version__
+from ..character.commands import CHAR_GROUPS
 
 NAME = "orrun-fx"
 DESCRIPTION = ("Drive the orrun-fx simulation engine through its MCP tools: build scenes from nodes, couple "
@@ -45,6 +46,8 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "foley": ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan"),
     "voice": ("voice_fx", "voice_clean", "voice_profiles", "voice_lines", "voice_design_reference", "voice_a2f_importer"),
     "assembly": ("assembly_new", "assembly_elements", "assembly_render", "assembly_change", "assembly_edit", "assembly_undo"),
+    # anatomical characters (packages/splatchar): body, look (appearance, painting) and field modeling
+    **CHAR_GROUPS,
 }  # fmt: skip
 
 

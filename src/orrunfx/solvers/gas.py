@@ -13,6 +13,7 @@ from pathlib import Path
 
 import numpy as np
 
+from ..gas.combustion import Combustion, Turbulence, flame_decay
 from ..gas.solver import SIDES, Channel, GasSettings, GasSolver, Source
 from ..gas.sources import BOX, SPHERE
 from ..scene.scene import GasDomain, GasSource, Scene
@@ -53,8 +54,18 @@ class GasDomainSolver:
                          smoke_weight=dom.smoke_weight, vorticity=dom.vorticity, wind=tuple(dom.wind),
                          seed=scene.settings.seed)
         channels = [Channel("density", decay=dom.dissipation), Channel("temperature", decay=dom.cooling, threshold=0.5)]
-        self.gas = GasSolver(st, channels, device=device)
         self.scene_sources: list[GasSource] = [s for s in scene.gas_sources if s.solver == self.name]
+        self.burns = any(s.fuel > 0.0 for s in self.scene_sources)
+        if self.burns:
+            channels += [Channel("fuel"), Channel("flame", decay=flame_decay(dom.flame_lifetime))]
+        self.gas = GasSolver(st, channels, device=device)
+        if self.burns:
+            self.gas.reactions.append(Combustion(ignition=dom.ignition, burn_rate=dom.burn_rate, heat=dom.heat,
+                                                 max_temperature=dom.max_temperature, soot=dom.soot,
+                                                 expansion=dom.expansion))
+        if dom.turbulence > 0.0:
+            self.gas.forces.append(Turbulence(strength=dom.turbulence, size=dom.turbulence_size,
+                                              seed=scene.settings.seed))
         self.reset()
 
     def _sources(self, frame: int) -> list[Source]:
@@ -135,14 +146,21 @@ class GasDomainSolver:
             "steps_last_frame": self.steps_last_frame,
             "pressure_iterations": last.get("pressure_iterations", 0),
             "smoke": self.gas.total("density"),
+            **({"fuel": self.gas.total("fuel"), "flame": self.gas.total("flame"),
+                "max_temperature": self.max_value("temperature")} if self.burns else {}),
         }
+
+    def max_value(self, channel: str) -> float:
+        v = self.gas.grid.values(channel)
+        return float(v.max()) if v.size else 0.0
 
     def state_arrays(self) -> list:
         g = self.gas.grid
         return [g[n] for n in ("u", "v", "w", *self.gas.channels)]
 
     def write_vdb(self, path: str | Path) -> Path:
-        """This frame's gas as one OpenVDB file: density, temperature (kelvin above ambient), velocity."""
+        """This frame's gas as one OpenVDB file: density, temperature (kelvin above ambient), fuel and flame when
+        it burns, velocity."""
         from ..gas.vdb import grids_from_tilegrid, write_vdb
 
         names = {c: c for c in self.gas.channels}
