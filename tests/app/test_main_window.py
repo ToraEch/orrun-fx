@@ -5,6 +5,7 @@ import os
 import time
 
 import pytest
+from orrunfx_testing import assert_fast
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
@@ -87,12 +88,12 @@ def test_ui_never_blocks_while_stepping(app, window):
     # sending a step returns at once: the simulation runs on the worker thread
     t0 = time.perf_counter()
     window.step(6)
-    assert time.perf_counter() - t0 < 0.05
+    assert_fast(time.perf_counter() - t0, 0.05, "sending a step")
     # while it runs, the event loop keeps turning (each pass only paints a frame)
     while window.busy:
         t0 = time.perf_counter()
         app.processEvents()
-        assert time.perf_counter() - t0 < 0.5
+        assert_fast(time.perf_counter() - t0, 0.5, "one pass of the event loop while stepping")
         time.sleep(0.01)
 
 
@@ -265,3 +266,18 @@ def test_markers_from_the_window(app, window):
 
 def test_cache_lanes_follow_the_solvers(window):
     assert [name for name, _ in window.slider.lanes] == ["rigid", "fluid"]
+
+
+def test_sound_material_is_a_drop_down_that_edits_the_box(app, window):
+    from PySide6.QtWidgets import QComboBox
+
+    window.select("heavy")
+    app.processEvents()
+    combos = [w for w in window.params.findChildren(QComboBox) if w.isVisibleTo(window.params)]
+    assert len(combos) == 1 and combos[0].currentText() == "auto" and combos[0].count() > 10
+    combos[0].setCurrentText("wood")
+    wait(app, lambda: not window.busy and window.engine.sim is not None)
+    assert window.engine.get_param("heavy", "sound_material") == "wood"
+    window._edit("heavy", "sound_material", None, "teapot")  # not on the list: refused, not raised
+    wait(app, lambda: not window.busy)
+    assert window.engine.get_param("heavy", "sound_material") == "wood"

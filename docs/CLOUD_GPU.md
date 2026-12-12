@@ -74,6 +74,13 @@ script lives in `C:\Program Files\orrun-fx-runners`, which only administrators c
 Both run as Windows services (`packaging/runners/setup-runner-services.ps1`, started by
 double-clicking `Set up PC runners.cmd` and accepting the admin prompt). They:
 
+**Fork pull requests never run on the PC.** orrun-fx is public, and a fork's pull request brings its own
+workflow files, so it could ask for the PC's runner labels. Three layers stop it: the repository requires
+approval before any outside contributor's workflow runs; workflows only route same-repo work to the PC; and,
+the one no pull request can change, each runner's job hook (`packaging/runners/job-guard.ps1`, installed in
+the admin-only `C:\Program Files\orrun-fx-runners` and set in each runner's `.env`) fails any job that is not a
+push, schedule, manual run or same-repo pull request of ToraEch/orrun-fx, before its first step.
+
 - start at boot, before anyone signs in;
 - restart after a crash (service recovery: 30 s, 1 min, 2 min);
 - are restarted by the `GitHubRunners-watchdog` task (SYSTEM, every 5 minutes) if they stop cleanly.
@@ -107,6 +114,10 @@ free local 4090. Nothing else waits for it.
   a 4090 (`est_minutes` input, `runpod.py pick-gpu`). If it would still run over 30 minutes on the
   faster card, ask Tora first and go ahead if there is no reply within 10 minutes (`approved` input);
   without approval the job stays on a 4090.
+- No free 4090 (RunPod answers "no longer any instances available"): `start-runner` tries a 4090 in the
+  secure cloud, then a community-cloud 4090, then an L40S ($1.09/h, about 5 cents more per 30-minute run)
+  only when no 4090 is free anywhere (Tora, 2026-12-12). A card chosen by hand or by `pick-gpu` is never
+  swapped. If nothing starts, the CI doctor re-runs the run once (docs/TESTING.md "Self-healing CI").
 - Routing code: `pick_target` and `pick_gpu` in `src/orrunfx/cloud/runpod.py`.
 
 ## Safety rails

@@ -4,7 +4,7 @@ Orrun FX turns its own simulations into sound: every rigid-body hit rings with t
 timing that its shape, size, material and impact speed give it. Design and plan: the
 [physical sound engine doc](https://claude.ai/artifact/8qxtN4HwM9yh4A5bav3ADc). Code: `src/orrunfx/audio/`.
 All dependencies are free and open (Warp, NumPy, SciPy); the core does not import the Qt app, so a Blender
-add-on can use it directly (phase 6).
+add-on can drive it (phase 6, built).
 
 ## Phase 1: rigid impacts (built)
 
@@ -79,18 +79,125 @@ third as long as steel.
 - No fracture bursts yet: Orrun FX has no fracture solver to drive them. They land with destruction.
 - Mode cache is `.npz` files by content hash; moving it into USD comes with the Blender bridge.
 
+## Liquids (phase 3)
+
+Water sounds come from bubbles. Each frame, `bubbles.BubbleRecorder` scores every SPH particle near
+the free surface for trapped air (a GPU kernel on the fluid's hash grid: how much neighbours move
+towards each other, how fast, and how close to the surface). Particles past the thresholds spawn
+bubbles whose radii follow the Deane-Stokes split (r^-1.5 below 1 mm, r^-10/3 above). An object that
+plunges through the surface also opens an entry cavity whose pinch-off makes one large bubble.
+
+Each bubble rings at its Minnaert frequency (with surface tension), decays with the van den Doel
+damping law, and its pitch rises slightly as it nears the surface. All bubbles are rendered on the
+GPU, one thread per bubble, into a `water` stem, scaled by the water-to-air transfer
+(`SoundSettings.water_to_air`, 0.03). `bubbles.json` lists every bubble for foley.
+
+## Sheet metal (phase 4)
+
+Thin metal is meshed as a surface, not a solid. `shell.py` solves its modes with flat shell
+triangles (Discrete Kirchhoff bending plus constant-strain stretching, six unknowns per vertex), so a
+4 mm hull plate metres across costs a few thousand unknowns. Checked against theory: simply
+supported, clamped and free plates within 1 % of the exact and Leissa values, a thin ring within
+1 %, and the solid solver on a 6 mm plate within 1.5 %.
+
+- **Supports.** `edges="clamped"` (welded in a frame), `"pinned"` or `"free"`; extra pinned or
+  clamped vertices model stiffeners. Curved panels (`radius`) ring higher, as they should.
+- **Many modes.** A big thin panel has thousands of audible modes. With `spread=True` the lowest
+  half of the mode budget is exact and the rest are sampled in bands up to the mesh's limit, each
+  standing for its neighbours with the energy they would carry.
+- **Radiation.** The surface is cut into patches that pump air; patches moving in opposite
+  directions less than a wavelength apart cancel, so panels radiate poorly below coincidence. A
+  loose sheet also radiates from its back and is quieter still at low pitch.
+- **Blows.** A sheet gives way under a striker and stops it in about `mass / (8 sqrt(D rho t))`
+  seconds: heavy things thump, light things ping, and the panel never takes in more energy than the
+  striker had.
+
+`crumple.py` makes the sound of metal being crushed from any mesh animation. Each interior edge is
+a plastic hinge (moment `yield stress * t^2 / 4` per metre). The work done folding it past its
+elastic range is split into snaps whose energies follow a power law, as measured for crumpling
+sheets. Each snap rings the sheet's modes with exactly its energy and is also heard directly as a
+click, a copy of the push itself (the radiation of a point-driven plate), whose length is the time
+a bending wave takes to cross the patch that snapped. The sheet rings less the further it folds.
+
+`metal.py` is the front door: `Panel`, `Strike`, `strike_panel`, `crumple_sheet`, and the metal
+listening gate (`python -m orrunfx.audio.modal.metal --out DIR`). Agents use `panel_modes`,
+`strike_panel` and `crumple_sound`.
+
+Limits and guesses, to settle in the tuning phase:
+
+- The share of folding work that becomes sound (1 %) and the snap energy spread are guesses.
+- Crumple modes are those of the flat sheet; a crushed sheet's real modes shift as it folds.
+- Hull panels are not yet struck by scene objects: a panel is rendered on its own from a list of
+  strikes. Wiring panels and crumple into scenes comes with the sound nodes and the Blender bridge.
+- A panel in a wall is treated as radiating into open air, about 3 dB quieter than a true baffle.
+
+## Sound materials and real set acoustics
+
+Every rigid box has a `sound_material` (a drop-down in its properties, `auto` = the material nearest
+its density). The **Sound Material** node sets it for everything on its wire, so a whole array of
+crates can be wood in one step. `render_sound`'s `materials` argument still wins when given.
+
+Wherever a room is asked for (`render_sound`, `strike_panel`, `crumple_sound`, the gates), the path
+of an impulse-response WAV baked with `acoustics_bake` (Steam Audio, from the Blender set) can be
+given instead of a preset name. The mix is then placed in the real set, in stereo, binaural or
+ambisonics if the impulse response is. It must be baked at 48 kHz.
+
+## Blender bridge (phase 6)
+
+The same engine makes sound for Blender rigid-body simulations.
+
+- **Add-on:** `src/orrunfx/audio/modal/blender/orrunfx_sound.py` (bpy and NumPy only, Blender 4.2 or
+  later). Install it from Edit > Preferences > Add-ons > Install from Disk, and set **Orrun FX
+  Python** in its preferences to the Python that has Orrun FX (or set `ORRUNFX_PYTHON`).
+- **Sound materials:** Object properties in the sidebar's **Orrun Sound** tab, or the sim-ready tags
+  `orrun:sound_material` / `orrun:preset`. Sheet-metal parts are **Sheet** (or `orrun:form = shell`)
+  with a thickness, taken from a Solidify modifier when not set. Untagged objects are steel when they
+  move and concrete when they don't.
+- **Bake Sound** steps the simulation over the scene's frame range and writes `sound_bake.npz` (each
+  object's triangulated, scaled mesh, its rigid motion per frame, mass, material, fps and gravity).
+  It then runs `python -m orrunfx.audio.modal.bridge` on it, which finds impacts, slides and rolls
+  from the motion (a single bounce between two frames is rebuilt exactly from the free-flight arcs),
+  computes modes (solids are voxelised into at most 512 quadratic-tet cells, sheets use the shell
+  solver) and writes stems, a mix, events and `report.json` like `render_sound`.
+- **Placing:** one speaker per sounding object, parented to it, its sound strip starting on the first
+  baked frame (collection "Orrun Sound"), or the mix in the Video Sequencer. **Clear Sound** removes
+  them. The film sound assembly reads the same `report.json`.
+
+The engine side runs without Blender too: `python -m orrunfx.audio.modal.bridge BAKE --out DIR
+[--room workshop|IR.wav] [--max-modes N] [--device cuda]`.
+
+**Liquids.** A Mantaflow liquid domain keeps its FLIP particles in a particle system of type FLIP;
+the add-on bakes those (or any particle system on an object tagged `orrun:liquid`) frame by frame.
+The engine scores them for trapped air exactly like Orrun FX's own fluids (phase 3) and gives the
+liquid its own stem, named after the domain. The bubble rate is set per unit of water surface, so
+coarse and fine liquids make a similar amount of sound (within 2x in the tests; finer liquids
+resolve more folding). Rigid bodies plunging in make a plop (a cavity bubble a third of their size
+plus small ones by energy) and a `splash` event. The particle spacing is measured (median nearest
+neighbour) unless the liquid object sets `orrun:particle_spacing`.
+
 ## Next phases
 
-3. Liquids (bubbles). 4. Metal shells and polish
-(nodes, OTIO handoff to DaVinci Resolve free, Steam Audio reverb). 5. Tuning against recordings.
-6. Blender bridge add-on.
+The OTIO handoff to DaVinci Resolve belongs to the film sound assembly (it reads each `report.json`).
+Still to come: 5. tuning by ear, last.
 
 ## Tuning against real recordings
 
 `orrunfx.audio.modal.objectfolder` streams the Stanford ObjectFolder Real impact archives (100 real
 objects, struck at many points, 48 kHz microphone recordings), measures each recording's partials
 (pitch, decay, level) and fits Rayleigh damping plus a loss factor per material. The
-`sound-reference` workflow runs it on GitHub runners for PRs labelled `sound-reference` or by hand,
-and prints per material the fitted `alpha`, `beta`, `eta` and `library_decay_ratio` (above 1 means
-our library's sounds die away faster than the real objects). The recordings never leave the runner:
-only the numbers do. The dataset's licence is not stated, so it is used for private tuning only.
+`sound-reference` workflow runs it on Tora's PC runner (`pc-ci`) by hand or for PRs labelled
+`sound-reference`. Each archive (about 36 GB per ten objects; there is no audio-only download) is
+downloaded once into a dataset folder on the PC's local disk (`--keep`, default
+`C:\Datasets\ObjectFolderReal`, resumable) and read from there on later runs, so the data is paid for
+once and kept for other uses. Every struck point is measured. The workflow prints per material the
+fitted `alpha`, `beta`, `eta` and `library_decay_ratio` (above 1 means our library's sounds die away
+faster than the real objects) and the measured rows. The dataset's licence is not stated, so it is
+used for private tuning only: the recordings are never committed or redistributed.
+
+`orrunfx.audio.modal.realimpact` does the same with RealImpact (Stanford, CVPR 2023: 50 objects, 5
+struck points, 600 microphone positions each). Its recordings come one zip per object and are already
+divided by the measured hammer force, so it is the default source: the workflow (`source: realimpact`)
+checks every object's size first (HEAD requests), downloads the smallest `per_material` objects of each
+material within `max_gb` into `C:\Datasets\RealImpact`, keeps them, and fits from the nearest
+microphones. Materials come from the object names (its numbers are not ObjectFolder Real's); objects
+whose names don't say are left out. Same private-use rule.
