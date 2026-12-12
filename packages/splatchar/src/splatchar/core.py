@@ -42,6 +42,15 @@ CORE_MODULES: tuple[str, ...] = (
     "splatchar.flesh.pose",
     "splatchar.flesh.slack",
     "splatchar.flesh.solver",
+    # family traits: inherit shape and look between characters (numpy only)
+    "splatchar.family",
+    "splatchar.family.demo",
+    "splatchar.family.edit",
+    "splatchar.family.export",
+    "splatchar.family.inherit",
+    "splatchar.family.modifiers",
+    "splatchar.family.species",
+    "splatchar.family.tree",
 )
 
 # extras: the pyproject extras each one's lazy imports need. Any module not in CORE_MODULES counts as

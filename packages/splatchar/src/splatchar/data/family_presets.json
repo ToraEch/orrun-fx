@@ -1,5 +1,6 @@
 {
   "about": "Face and body presets for family members. Each is a list of region edits (scale per axis about the region's centre, offset in metres; X left, -Y front, Z up) and optional sliders. amount scales them: scale ** amount, offset * amount, sliders * amount.",
+  "license": "GPL-3.0-or-later (written by splatchar contributors)",
   "presets": {
     "strong_jaw": {"label": "Strong jaw", "edits": [{"region": "jaw_chin", "scale": [1.08, 1.03, 1.06]}]},
     "soft_jaw": {"label": "Soft jaw", "edits": [{"region": "jaw_chin", "scale": [0.93, 0.98, 0.95]}]},
