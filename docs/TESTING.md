@@ -22,6 +22,22 @@ Every PR runs three short sessions plus targeted bursts (rapid undo/redo, 60 nod
 
 Bugs it found when it was added: a property field for an object that a queued undo had removed, a stale selection after a node edit, fast repeated adds picking the same name, the viewport drawing a scene the worker was changing, and `create_object` changing the graph and then reporting failure when the solver was cut off from the Output.
 
+## What runs where (CI)
+
+To keep pull requests to about 10 minutes:
+
+| | Pull request | Merge to main and nightly |
+| --- | --- | --- |
+| Linux tests (Python 3.12, 3.13) | full | full |
+| Windows tests | Python 3.13, `-m "not slow"` | full, Python 3.12 and 3.13 |
+| Installer build, install, self-test | only if `packaging/`, `pyproject.toml`, `src/orrunfx/app/`, `src/orrunfx/components/` or the workflow changed | always |
+
+Pull requests that only touch docs or notes (`*.md`, `docs/`, `LICENSE`) skip every test job; the required
+checks still report (as skipped), so they merge in about a minute.
+
+Windows tests run on the PC's spare runner when it is free (see docs/CLOUD_GPU.md). Main's branch
+protection requires only the checks every pull request reports; a skipped installer job counts as passed.
+
 ## Running fast
 
 CI runs the suite in parallel with pytest-xdist, one worker per core. Tests marked `serial` measure time or

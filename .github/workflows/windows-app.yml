@@ -16,10 +16,34 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read  # list a PR's files
 
 jobs:
+  changes:
+    # Pull requests build the installer only when they touch what goes into it; every merge to main
+    # still builds, installs and self-tests it. A skipped job counts as passed for branch protection.
+    name: does this change the installer
+    runs-on: ubuntu-latest
+    outputs:
+      installer: ${{ steps.files.outputs.installer }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "installer=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files?per_page=100" --paginate --jq '.[].filename')
+          if echo "$files" | grep -qE '^(packaging/|pyproject\.toml$|src/orrunfx/app/|src/orrunfx/components/|src/orrunfx/__main__\.py$|\.github/workflows/windows-app\.yml$)'; then
+            echo "installer=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installer=false" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
   installer:
     name: build, install and self-test
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
