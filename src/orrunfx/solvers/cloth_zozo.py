@@ -49,7 +49,10 @@ from ..cloth.pattern import build_garment, euler_matrix, lay_strap, place, strap
 from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Keyframe, MeshCollider, Scene, Strap
 
 BEND_SCALE = 1.2e5  # ZOZO "bend" per (N m of rigidity / kg m^-2 of areal density)
-HARDWARE_STIFFNESS = 1.0e6  # ZOZO young-mod (per density) for hardware solids: effectively rigid
+# ZOZO young-mod (per density) for hardware solids. Stiff enough to read as rigid under strap loads
+# (steel: E = 2.4e8 Pa), and not stiffer: from about 1e5 ZOZO's Newton solve under-converges and the
+# piece moves as if through syrup (at 1e6 a dropped buckle fell at 1 cm/s instead of in free fall).
+HARDWARE_STIFFNESS = 3.0e4
 COLLIDER_FRICTION = 0.5
 KEY_RATE = 60.0  # Hz at which keyframed colliders are sampled into ZOZO pin scripts
 
@@ -231,7 +234,12 @@ def hardware_path(h: Hardware) -> AnimatedBox | None:
     keys = sorted(h.keys, key=lambda k: k.time)
     if keys[0].time > 0:
         keys = [Keyframe(0.0, tuple(h.position), tuple(h.rotation)), *keys]
-    return AnimatedBox(h.name, h.half_extents, keys)
+    half = h.half_extents
+    if h.shape == "mesh":
+        from ..cloth.hardware import mesh_bounds
+
+        half = tuple(map(float, mesh_bounds(h)[1]))
+    return AnimatedBox(h.name, half, keys)
 
 
 def hardware_mesh(h: Hardware) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -240,6 +248,10 @@ def hardware_mesh(h: Hardware) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     check(h)
     if h.shape == "frame":
         return frame_mesh(h.half_extents, h.bar, h.slots, h.prong)
+    if h.shape == "mesh":
+        from ..cloth.hardware import fill_tets, mesh_surface
+
+        return fill_tets(*mesh_surface(h))
     return box_mesh(h.half_extents)
 
 

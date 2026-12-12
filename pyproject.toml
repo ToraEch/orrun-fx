@@ -26,7 +26,7 @@ cloud = ["boto3"]
 # what the ZOZO contact solver's Python frontend imports (the solver itself: see docs/CLOTH.md)
 # (its mesh helpers want tetgen / triangle too; Orrun FX builds its own meshes, so they are left out)
 usd = ["usd-core"]
-zozo = ["cbor2", "tqdm", "psutil", "pillow", "pyyaml", "tomli", "ipywidgets", "pythreejs"]
+zozo = ["cbor2", "tqdm", "psutil", "pillow", "pyyaml", "tomli", "ipywidgets", "pythreejs", "pytetwild"]
 
 [project.scripts]
 orrunfx-mcp = "orrunfx.mcp.server:main"

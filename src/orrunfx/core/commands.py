@@ -278,8 +278,9 @@ class Engine(SoundCommands, AudioCommands):
         garment (panels: [{name, outline: [[u, v], ...], position, rotation, wrap_radius, material}],
         seams: [{a, a_edge, b, b_edge, reverse, stiffness}], resolution, sew_time);
         strap (start, end, width, material, across, resolution);
-        hardware (position, half_extents, rotation, material, density, velocity; shape box|frame, bar, slots,
-        prong, fixed, keys: [{time, position, rotation}] to move a fixed piece);
+        hardware (position, half_extents, rotation, material, density, velocity; shape box|frame|mesh, bar, slots,
+        prong, fixed, keys: [{time, position, rotation}] to move a fixed piece; a mesh piece: source (OBJ or USD
+        file), prim, scale, or points and triangles, a closed surface);
         animated_box (half_extents, keys: [{time, position, rotation}]);
         mesh_collider (source: a USD file, prim, start, position, friction; or points and triangles) - see
         import_character for InsideOut characters.

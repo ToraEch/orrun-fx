@@ -166,12 +166,17 @@ class Hardware:
     bar along x, as on a slide; ``prong`` adds a buckle's tongue across a one-slot frame, through a hole
     in the strap). ``fixed`` holds the piece where it is (riveted to something solid); with ``keys`` a
     fixed piece is moved through them instead (a prong lifted out of the hole releases a latch).
-    Mesh import comes later.
+
+    ``shape`` "mesh" is a modeled piece (a ring, a D-ring, a clasp, a plate): ``source`` is an OBJ or USD
+    file (``prim`` picks a mesh in a USD file; empty takes the first), or ``points`` and ``triangles`` give
+    it inline. Its coordinates are the piece's own, placed by ``position`` and ``rotation``; ``scale``
+    turns file units into metres (USD files are read in metres already). The surface must be closed, so
+    the piece has a volume and a mass; ``half_extents`` is not used.
     """
 
     name: str
     position: Vec3
-    half_extents: Vec3
+    half_extents: Vec3 = (0.0, 0.0, 0.0)
     rotation: Vec3 = (0.0, 0.0, 0.0)  # XYZ Euler, degrees
     material: str = "steel"
     density: float | None = None  # overrides the material's density [kg/m^3]
@@ -183,6 +188,11 @@ class Hardware:
     fixed: bool = False
     prong: float = 0.0  # frame only: width of a tongue across the slot, through a hole in the strap
     keys: list[Keyframe] = field(default_factory=list)  # fixed only: where it is moved to, and when
+    source: str = ""  # mesh: an OBJ or USD file
+    prim: str = ""  # mesh: the mesh prim in a USD file (default: the first)
+    points: tuple[Vec3, ...] = ()  # mesh: inline vertices, in the piece's own coordinates
+    triangles: tuple[tuple[int, int, int], ...] = ()  # mesh: inline triangles
+    scale: float = 1.0  # mesh: file units to metres
 
 
 @dataclass
@@ -389,6 +399,10 @@ def animated_box_from_dict(d: dict) -> AnimatedBox:
 
 def hardware_from_dict(d: dict) -> Hardware:
     d = {k: _tup(v) for k, v in d.items()}
+    if "points" in d:
+        d["points"] = tuple(tuple(float(c) for c in p) for p in d["points"])
+    if "triangles" in d:
+        d["triangles"] = tuple(tuple(int(i) for i in t) for t in d["triangles"])
     d["keys"] = [k if isinstance(k, Keyframe) else Keyframe(**{a: _tup(b) for a, b in k.items()}) for k in d.get("keys", [])]
     return Hardware(**d)
 

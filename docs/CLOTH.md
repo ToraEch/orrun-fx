@@ -44,7 +44,7 @@ separate process held between frames; Orrun FX advances it one frame at a time a
 | Shrinkage and gathering | `Garment.shrink_weft / shrink_warp`, `Attachment.gather` | A garment's rest shape shrinks across (weft) or along (warp) during sewing, as Marvelous Designer's shrinkage: a belt cut loose enough to start clear of the layers under it cinches them. A gathered pin pulls a waistband or drawstring in towards its collider while sewing. ZOZO does both while sewing; VBD starts the garment already shrunk and ignores gathering. |
 | Describe an outfit | `orrunfx/cloth/outfit.py`, `describe.py`, `dress` and `plan_outfit` commands | See below. |
 | Straps | `Strap` | A strip of sheet material between two points; `across` sets which way its width faces. |
-| Hardware | `Hardware` | Rigid pieces with density from their material; solved in the same implicit solve as the cloth, so a heavy buckle drags its strap and the strap holds it, with no lag. `shape` "box" (solid) or "frame" (a buckle frame a strap passes through: a rectangular ring `bar` wide, opening along local z, `slots` 1 or 2 as on a slide). `fixed` holds a piece where it is (riveted to something solid); with `keys` a fixed piece is moved (ZOZO). `prong` adds a buckle's tongue. |
+| Hardware | `Hardware` | Rigid pieces with density from their material; solved in the same implicit solve as the cloth, so a heavy buckle drags its strap and the strap holds it, with no lag. `shape` "box" (solid) or "frame" (a buckle frame a strap passes through: a rectangular ring `bar` wide, opening along local z, `slots` 1 or 2 as on a slide). `fixed` holds a piece where it is (riveted to something solid); with `keys` a fixed piece is moved (ZOZO). `prong` adds a buckle's tongue. `shape` "mesh" is a modeled piece (ring, D-ring, clasp, plate) from an OBJ or USD file (`source`, `prim`, `scale`) or inline `points` and `triangles`; it must be a closed surface, and its volume gives its mass. |
 | Attachments | `Attachment`, `attach` command | Pin a strap end or a garment edge (or one point of it) to the world, a hardware piece, or a collider. `length` pins a patch (riveted or stitched, holds bending) instead of one row (a hinge, like a strap looped over a buckle bar). Hard or with a stiffness. |
 | Animated colliders | `AnimatedBox`, `solvers/animated.py` | Keyframed boxes (position, rotation) for simple props and stand-in bodies. Driven by the clock, they push every solver coupled to them. |
 | Character bodies | `MeshCollider`, `import_character`, `scene/usd_character.py` | Triangle-mesh bodies the cloth collides with, from USD: an InsideOut character package (its collision proxy) or a shot that animates it, skinned with UsdSkel at every time code so the body deforms through the shot. Still or moving on `zozo`, still on `vbd`. Also inline points and triangles for props. Needs `usd-core` (the `usd` extra). |
@@ -140,6 +140,21 @@ Last CPU runs (resolution 0.04 m):
 | Tunic stretch p99 / worst | 0.5 % / 0.9 % | 0.15 % / 0.4 % |
 | Brass buckle strap tension (weight 1.33 N) | about 10 N (under-converged) | 1.52 N (buckle plus strap) |
 | Pins | within 0.06 mm | exact |
+
+## Modeled hardware
+
+`Hardware(shape="mesh", source="d_ring.obj", scale=0.01)` brings in a piece modeled in Blender or anywhere else: an
+OBJ (polygons are split into fans, texture and normal indices ignored) or a USD mesh (`prim` picks it; transforms and
+the stage's metres per unit are applied). Points written twice along texture seams are merged. The surface has to
+be a closed solid, every edge shared by two triangles running opposite ways, and a piece authored inside out is
+turned outward; an open or torn mesh is refused with the number of open edges, since a piece with holes has no volume
+and so no mass. The piece's own coordinates are kept: `position` and `rotation` place its origin.
+
+On ZOZO the piece is filled with tetrahedra by fTetWild (`pytetwild`, MPL 2.0, in the `zozo` extra), one thread so
+it meshes the same way every run, and solved as a stiff solid like the other hardware, so a strap can pass through a
+ring's hole and the ring hangs on it (`tests/cloth/test_mesh_hardware.py`). VBD collides with the surface as a
+solid Newton mesh. Hardware stiffness on ZOZO is `young-mod` 3e4 per density (steel reads as E = 2.4e8 Pa, rigid under
+strap loads); stiffer solids made ZOZO's solve under-converge, and a dropped buckle sank at 1 cm/s instead of falling.
 
 ## Straps through buckles
 

@@ -116,6 +116,8 @@ create_object(kind="hardware", name="slide_buckle", params={"position": [0, 0, 1
 create_object(kind="strap", name="threaded_strap", params={"start": [0, 0, 1.24], "end": [0, 0, 0.815], "across": [1, 0, 0]})   # straight through the slot; add "path" to fold it back
 ```
 
+A modeled piece (a D-ring, a clasp, a plate) comes from a closed OBJ or USD mesh and is placed by its own origin: give `"shape": "mesh"`, `"source"` (the file), `"scale"` (file units to metres, e.g. 0.01 for centimetres; USD is read in metres) and a rigid `"material"`; `"prim"` picks a mesh in a USD file. A mesh with holes is refused with the number of open edges.
+
 To dress an imported character instead of the mannequin, add `"character": "<its name>"` to the outfit spec; a character imported from a shot is dressed on its first pose and the shot plays once the outfit is sewn on.
 
 To dress a character, describe the outfit; check the plan first when the wording is loose:

@@ -36,7 +36,7 @@ import warp as wp
 from ..cloth import materials as mats
 from ..cloth.pattern import build_garment, euler_matrix, lay_strap, place, strap_length, strip_mesh
 from ..coupling.interfaces import BoxColliders, ForceBatch
-from ..cloth.hardware import hardware_boxes
+from ..cloth.hardware import hardware_boxes, mesh_surface
 from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Scene, Strap
 from .statics import add_static_colliders
 
@@ -258,7 +258,11 @@ class ClothSolver:
             # fixed hardware is kinematic: it keeps its pose, as if riveted to something solid
             body = b.add_body(xform=wp.transform(h.position, _quat(h.rotation)), is_kinematic=h.fixed, label=h.name)
             cfg = newton.ModelBuilder.ShapeConfig(density=h.density or m.density, mu=m.friction)
-            for centre, half in hardware_boxes(h):  # a frame is its bars, one body
+            if h.shape == "mesh":  # a modeled piece collides with its own surface, as a solid
+                v, f = mesh_surface(h)
+                solid = newton.Mesh(v.astype(np.float32), f.astype(np.int32).ravel(), is_solid=True)
+                b.add_shape_mesh(body, mesh=solid, cfg=cfg)
+            for centre, half in [] if h.shape == "mesh" else hardware_boxes(h):  # a frame is its bars, one body
                 b.add_shape_box(body, xform=wp.transform(centre, wp.quat_identity()), hx=half[0], hy=half[1], hz=half[2], cfg=cfg)
             self.body_of[h.name] = body
             self._hw_init_vel.append((body, h.velocity))
