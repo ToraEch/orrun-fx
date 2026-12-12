@@ -2434,8 +2434,14 @@ class MainWindow(QMainWindow):
             wdg.show()
         self.ws_menu_btn.hide()
         self.repeat_badge.show()
+        def fits():  # measured fresh after each fold
+            b.updateGeometry()
+            self.topbar_layout.invalidate()
+            m = self.contentsMargins()  # the menu widget sits inside the window's own side margins
+            return self.topbar_layout.minimumSize().width() + 2 <= self.width() - m.left() - m.right()
+
         for kind, what in self._topbar_folds():
-            if self.topbar_layout.minimumSize().width() <= self.width():
+            if fits():
                 break
             if kind == "search":
                 search(what)

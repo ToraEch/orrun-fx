@@ -223,3 +223,20 @@ def test_status_bar_says_what_the_mouse_does_in_each_area(app):
         assert w.hint_area == "timeline" and "scrub" in w.hint_label.text()
     finally:
         w.close()
+
+
+def test_top_bar_fits_at_every_width_in_between(app):
+    """Sweep widths: the fold must happen before anything is squeezed (the window's side margins count)."""
+    w = make(app, width=960, height=760)
+    try:
+        squeezed = []
+        for width in range(960, 1800, 5):
+            w.resize(width, 760)
+            app.processEvents()
+            for c in w.header.findChildren(QWidget):
+                if c.isVisible() and c.parent() is w.header and c.objectName() in ("menu", "tab", "palette"):
+                    if c.width() < c.minimumSizeHint().width() - 1:
+                        squeezed.append((w.width(), c.objectName(), c.width(), c.minimumSizeHint().width()))
+        assert not squeezed, squeezed[:5]
+    finally:
+        w.close()
