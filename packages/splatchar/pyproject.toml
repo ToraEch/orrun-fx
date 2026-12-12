@@ -34,7 +34,7 @@ splatchar-mcp = "splatchar.mcp_server:main"
 where = ["src"]
 
 [tool.setuptools.package-data]
-splatchar = ["data/*.json", "data/NOTICE.md"]
+splatchar = ["data/*.json", "data/create/*.json", "data/NOTICE.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
