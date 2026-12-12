@@ -141,6 +141,7 @@ def test_sound_gate_cli(tmp_path, capsys):
 
 
 @pytest.mark.slow  # about 3 minutes on the 4090
+@pytest.mark.nightly  # ~12 minutes on a pod: the GPU job's nightly step runs it
 @pytest.mark.skipif(not __import__("warp").is_cuda_available(), reason="needs a CUDA device")
 def test_full_sound_gate_on_the_gpu(tmp_path):
     from orrunfx.audio.modal import gate
