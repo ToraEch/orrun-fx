@@ -21,6 +21,7 @@ from PySide6.QtWidgets import (
     QLabel,
     QListWidget,
     QListWidgetItem,
+    QProgressBar,
     QPushButton,
     QVBoxLayout,
     QWidget,
@@ -34,7 +35,8 @@ PAUSED = "the artist has paused agents in the orrun-fx app (Agent panel); ask th
 # commands that only read: they never stop playback or clear the cooked frames
 READ_PREFIXES = ("get_", "describe_", "list_")
 READS = {"graph_status", "save_scene", "export_cache", "start_recording", "add_marker", "remove_marker",
-         "list_markers", "set_node_layout", "step", "build", "reset", "capture_view"}
+         "list_markers", "set_node_layout", "step", "build", "reset", "capture_view", "scene_image", "contact_sheet",
+         "compare_images", "graph_image"}
 
 
 def changes_scene(name: str) -> bool:
@@ -47,11 +49,28 @@ class AgentLink(QObject):
 
     request = Signal(str, object, object)  # name, args, Future (to the window, on the UI thread)
     called = Signal(str, object, bool, str)  # name, args, ok, error (to the panel)
+    _ui = Signal(object, object)  # a function to run on the UI thread, and the Future for its answer
 
     def __init__(self, parent=None):
         super().__init__(parent)
         self.enabled = True
         self.server: LiveServer | None = None
+        self._ui.connect(self._run_ui)
+
+    @Slot(object, object)
+    def _run_ui(self, fn, fut: Future) -> None:
+        try:
+            fut.set_result(fn())
+        except Exception as e:  # noqa: BLE001 - the agent gets the error, the UI carries on
+            fut.set_exception(e)
+
+    def on_ui(self, fn, timeout: float = 60.0):
+        """Run fn on the UI thread and wait for its answer (for tools that look at widgets). Server thread only."""
+        if not self.enabled:
+            raise CommandError(PAUSED)
+        fut: Future = Future()
+        self._ui.emit(fn, fut)
+        return fut.result(timeout=timeout)
 
     def dispatch(self, name: str, args: dict):
         """Run on the server thread: never call it from the UI thread (it waits for the UI)."""
@@ -87,6 +106,11 @@ class AgentPanel(QWidget):
         self.status.setObjectName("agentStatus")
         self.status.setWordWrap(True)
         lay.addWidget(self.status)
+        self.progress = QProgressBar()  # what the agent is running right now (a long step, a contact sheet)
+        self.progress.setObjectName("cook")
+        self.progress.setTextVisible(True)
+        self.progress.hide()
+        lay.addWidget(self.progress)
         self.allow = QCheckBox("Let agents work on this scene")
         self.allow.setChecked(True)
         self.allow.setToolTip("Off: agents' calls are refused with a note that you paused them. Your work is untouched.")
@@ -136,6 +160,17 @@ class AgentPanel(QWidget):
             self.calls.takeItem(0)
         self.calls.scrollToBottom()
         self.refresh()
+
+    @Slot(int, int, str)
+    def set_progress(self, done: int, total: int, message: str) -> None:
+        """The agent's running command: a bar while it runs, hidden when it ends (total 0)."""
+        if total <= 0:
+            self.progress.hide()
+            return
+        self.progress.setRange(0, total)
+        self.progress.setValue(done)
+        self.progress.setFormat(f"Agent: {message}  ({done} / {total})")
+        self.progress.show()
 
     def set_last_undo(self, label: str | None) -> None:
         """The newest undo step: the button undoes it only when an agent made it."""

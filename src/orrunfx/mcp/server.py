@@ -15,11 +15,12 @@ import functools
 import inspect
 import threading
 
-from mcp.server.mcpserver import MCPServer
+from mcp.server.mcpserver import Context, MCPServer
 from mcp.server.mcpserver.exceptions import ToolError
 
 from .. import __version__
 from ..agent import GROUPS, reference, skill_md
+from ..core import progress
 from ..core.commands import COMMANDS, CommandError, Engine
 from .live import AutoEngine
 
@@ -92,11 +93,12 @@ def _wrap(method, lock: threading.Lock | None = None):
 
     @functools.wraps(method)
     def tool(**kwargs):
+        ctx = kwargs.pop("ctx", None)
         # only commands with **options take their extras as a params dict; create_node has a real params argument
         extra = (kwargs.pop("params", None) or {}) if has_var_kw else {}
         try:
-            with lock or contextlib.nullcontext():
-                return method(**kwargs, **extra)
+            with lock or contextlib.nullcontext(), progress.reporting(_progress_to(ctx)):
+                return _with_picture(method(**kwargs, **extra))
         except CommandError as e:
             raise ToolError(str(e)) from None  # the agent sees why, and can fix that one thing
         except TypeError as e:  # unknown or missing keyword in "params"
@@ -104,9 +106,63 @@ def _wrap(method, lock: threading.Lock | None = None):
 
     if has_var_kw:
         params.append(inspect.Parameter("params", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=dict | None))
+    # the SDK fills a Context-typed parameter with the request's context (for progress notifications)
+    params.append(inspect.Parameter("ctx", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=Context | None))
     tool.__signature__ = sig.replace(parameters=[p.replace(kind=inspect.Parameter.KEYWORD_ONLY) for p in params])
+    tool.__annotations__ = {**getattr(method, "__annotations__", {}), "ctx": Context | None}
     del tool.__wrapped__
     return tool
+
+
+def _progress_to(ctx):
+    """A progress reporter that sends MCP progress notifications (at most four a second, and the last one)."""
+    if ctx is None:
+        return None
+    import time
+
+    import anyio.from_thread
+
+    last = [0.0]
+
+    def tell(done: int, total: int, message: str) -> None:
+        now = time.monotonic()
+        if done < total and now - last[0] < 0.25:
+            return
+        last[0] = now
+        try:
+            anyio.from_thread.run(ctx.report_progress, float(done), float(total), message or None)
+        except Exception:  # noqa: BLE001 - no progress token, client gone, or not on an anyio worker thread
+            pass
+
+    return tell
+
+
+def _with_picture(result):
+    """A result that names a PNG (the image convention) carries the picture too, so the agent sees it."""
+    if not isinstance(result, dict):
+        return result
+    if not (isinstance(result.get("image"), str) and result["image"].lower().endswith(".png")):
+        # tools from other packages (char_render_body, char_render_anatomy...) name their PNG differently
+        found = next((v for k, v in result.items() if isinstance(v, str) and v.lower().endswith(".png")
+                      and k in ("out_png", "png", "path", "render", "preview", "output", "file")), None)  # fmt: skip
+        if found is None:
+            return result
+        result = {**result, "image": found}
+    import base64
+    import json
+    from pathlib import Path
+
+    from mcp.types import CallToolResult, ImageContent, TextContent
+
+    try:
+        data = Path(result["image"]).read_bytes()
+    except OSError:
+        return result  # the dict still says where it should have been and why the agent sees no picture
+    return CallToolResult(
+        content=[TextContent(type="text", text=json.dumps(result, indent=2, default=str)),
+                 ImageContent(type="image", data=base64.b64encode(data).decode(), mime_type="image/png")],
+        structured_content={"result": result},
+    )
 
 
 def main(argv: list[str] | None = None) -> None:
@@ -116,6 +172,9 @@ def main(argv: list[str] | None = None) -> None:
     how.add_argument("--live", action="store_true", help="only work on the open app's scene; fail if it is not open")
     how.add_argument("--headless", action="store_true", help="always use a private scene, even when the app is open")
     a = p.parse_args(argv)
+    from ..render.preview import ensure_qt
+
+    ensure_qt()  # pictures draw with Qt off-screen; its application must start on this (the main) thread
     try:
         engine = AutoEngine("live" if a.live else "headless" if a.headless else "auto")
     except CommandError as e:

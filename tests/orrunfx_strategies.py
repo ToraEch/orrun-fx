@@ -72,6 +72,10 @@ FILE_COMMANDS = ("save_scene", "load_scene", "export_cache", "acoustics_fetch_st
                  "acoustics_bake", "acoustics_convolve",
                  *(c for c in COMMANDS if c.startswith("char_") and c not in _CHAR_SAFE))
 
+# commands that build or run the simulation: fuzzed with garbage scenes they are slow, and the native solvers are
+# fuzzed separately (test_fuzz_simulation), so the command fuzzers skip them until a sim exists
+SIM_RUNNING = ("step", "build", "scene_image", "contact_sheet", "capture_view")
+
 
 @st.composite
 def command_call(draw, engine: Engine, allow_files: bool = False):
@@ -102,6 +106,9 @@ def command_call(draw, engine: Engine, allow_files: bool = False):
 
 
 def _arg(engine: Engine, cmd: str, arg: str, so_far: dict) -> st.SearchStrategy:
+    if arg == "path" and cmd.endswith(("_image", "contact_sheet", "capture_view")):
+        # pictures go to a temp file; a text path would write junk files where the tests run
+        return st.one_of(st.none(), st.integers(), st.lists(st.none(), max_size=2))
     if arg == "name" and cmd != "add_marker":
         return object_name(engine)
     if arg == "kind":
