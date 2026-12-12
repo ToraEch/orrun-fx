@@ -51,3 +51,11 @@ jobs:
           echo "seeds: $seeds"
           ORRUNFX_STRESS_SEEDS="$seeds" ORRUNFX_STRESS_STEPS="${{ github.event.inputs.steps || '300' }}" \
             python -m pytest -q -n auto --dist loadgroup tests/stress
+      - name: Whole suite in a shuffled order
+        # a new order every night: a test that only passes after another one (shared state, a cache,
+        # a leftover file) fails here; rerun locally with: pytest -p randomly --randomly-seed=<run number>
+        if: github.event_name != 'push'
+        shell: bash
+        run: |
+          python -m pip install -q pytest-randomly
+          python -m pytest -q -n auto --dist loadgroup -m "not serial" --randomly-seed="$GITHUB_RUN_NUMBER"

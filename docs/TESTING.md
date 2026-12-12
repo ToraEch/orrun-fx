@@ -30,6 +30,10 @@ ZOZO tests share one worker, because ZOZO runs one simulation per machine at a t
 one CI job only (it slows a run by about a fifth), and compiled Warp kernels are cached between CI runs.
 No test is skipped to save time.
 
+Every night the whole suite also runs in a new shuffled order (pytest-randomly, seeded with the run
+number), so a test that only passes after another one shows up. CI fails if line coverage drops
+below 80% (measured without the ZOZO, Blender and GPU jobs, which test their code separately).
+
 ## Extreme tests
 
 "A buggy tool is a bad tool." Besides the unit, UI and gate tests, Orrun FX has

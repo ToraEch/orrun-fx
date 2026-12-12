@@ -53,7 +53,7 @@ jobs:
       - name: Timing-sensitive tests (alone, so other tests cannot slow them)
         env:
           WARP_CACHE_PATH: ${{ runner.temp }}/warp-cache
-          COV: ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.13' && '--cov=orrunfx --cov-append --cov-report=term-missing --cov-report=xml' || '' }}
+          COV: ${{ matrix.os == 'ubuntu-latest' && matrix.python == '3.13' && '--cov=orrunfx --cov-append --cov-report=term-missing --cov-report=xml --cov-fail-under=80' || '' }}
         run: python -m pytest -q -m serial $COV
         shell: bash
       - name: Golden image differences
