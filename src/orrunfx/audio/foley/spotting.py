@@ -180,7 +180,12 @@ class SpotSettings:
 def load_events(path: str | Path) -> list[dict]:
     """Events from a JSON list, a JSON object with an "events" list, JSON lines, or CSV with a header."""
     p = Path(path)
-    text = p.read_text(encoding="utf-8")
+    try:
+        text = p.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise
+    except (OSError, UnicodeDecodeError) as e:  # a folder, no permission, a name Windows refuses (":"), not text
+        raise SpottingError(f"can't read the events file {str(path)!r}: {e}") from None
     if p.suffix.lower() == ".csv":
         import csv
         import io

@@ -1,0 +1,217 @@
+# Phase 1 spike on a GPU pod: MHR body + skin surfels rendered with gsplat (2DGS), 1.5x stretch gate,
+# render speed and memory. Same pod launch as gpu-tests (docs/characters/CLOUD_GPU.md), but on the CUDA *devel*
+# image because gsplat compiles its CUDA kernels on first use. Results are uploaded as the
+# "spike-results" artifact (report.json, render.json, PNGs).
+#
+# Then the full-body frame benchmark (splatchar run-frame-benchmark; results in bench-out/).
+#
+# Runs on PRs labelled "char-gpu-spike" and by hand.
+name: char-gpu-spike
+
+on:
+  pull_request:
+    # only character files (docs live in docs/characters, so docs-only changes skip this)
+    paths: ["packages/splatchar/**", "!packages/splatchar/**/*.md", ".github/workflows/char-gpu-spike.yml", "src/orrunfx/cloud/runpod.py"]
+    types: [labeled, synchronize]
+  workflow_dispatch:
+    inputs:
+      tier:
+        description: light (RTX 4090) or heavy (bigger card)
+        type: choice
+        options: [light, heavy]
+        default: light
+      splats:
+        description: Number of skin surfels
+        default: "200000"
+      minutes:
+        description: Hard pod deadline in minutes
+        default: "75"
+
+permissions:
+  contents: read
+
+concurrency:
+  # PR runs replace older runs of the same PR; every other run gets its own group, so none waits behind another
+  group: char-gpu-spike-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  start:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'char-gpu-spike'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+      label: ${{ steps.pick.outputs.label }}
+      pod_id: ${{ steps.pod.outputs.pod_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: pick
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: |
+          echo "::notice::secrets seen: RUNPOD_API_KEY=$([ -n "$RUNPOD_API_KEY" ] && echo yes || echo no) GH_RUNNER_PAT=$([ -n "$GH_RUNNER_PAT" ] && echo yes || echo no) (event ${{ github.event_name }}, actor ${{ github.actor }})"
+          if [ -z "$GH_RUNNER_PAT" ]; then
+            echo "::notice::GPU tests skipped: add the GH_RUNNER_PAT repository secret (see docs/characters/CLOUD_GPU.md)."
+            echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          # RunPod only: character jobs never use the self-hosted runner on Tora's PC
+          target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          case "$target" in
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Starting this run's own RunPod pod." ;;
+            *) echo "::notice::GPU tests skipped: no RUNPOD_API_KEY secret." ;;
+          esac
+      - id: pod
+        if: steps.pick.outputs.target == 'cloud'
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          TIER: ${{ inputs.tier || 'light' }}
+          MINUTES: ${{ inputs.minutes || '75' }}
+          PYTHONPATH: src
+        run: |
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then
+            echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code). Give the token 'Administration: Read and write' on this repository."
+            exit 1
+          fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$GH_RUNNER_TOKEN"
+          export GH_RUNNER_TOKEN
+          IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04
+          GPU=$(python -m orrunfx.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
+          POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE" --wait-online 360 --retries 3)
+          echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
+          echo "Started pod $POD_ID ($GPU, $IMAGE)"
+      - if: steps.pick.outputs.target == 'cloud'
+        env:
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 1500
+
+  spike:
+    needs: start
+    if: needs.start.outputs.target == 'cloud'
+    runs-on: [self-hosted, "runpod-${{ github.run_id }}-${{ github.run_attempt }}"]  # this run's own pod only
+    timeout-minutes: 85
+    defaults:
+      run:
+        shell: bash
+        working-directory: packages/splatchar
+    env:
+      SPLATS: ${{ inputs.splats || '200000' }}
+      MHR_ASSETS: ${{ github.workspace }}/packages/splatchar/assets
+    steps:
+      - uses: actions/checkout@v4
+      - run: nvidia-smi
+      - name: Install torch, gsplat, mhr
+        run: |
+          if [ -x /opt/venv/bin/python ]; then
+            # prebuilt pod image (docker/gpu-runner): torch, AOT gsplat (no nvcc in the image), mhr
+            VPY=/opt/venv/bin/python
+            "$VPY" -m pip install -q -e ".[dev,spike,gpu]"
+            echo "/opt/venv/bin" >> "$GITHUB_PATH"
+          else
+            apt-get install -o Acquire::Retries=3 -y -qq build-essential ninja-build >/dev/null || true
+            python3 -m venv .venv
+            VPY=$PWD/.venv/bin/python
+            "$VPY" -m pip install -q -U pip
+            "$VPY" -m pip install -q torch --index-url https://download.pytorch.org/whl/cu128
+            "$VPY" -m pip install -q gsplat mhr ninja -e ".[dev,spike,gpu]"
+            echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          fi
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: GPU state before (other processes, clocks, temperature)
+        run: '"$VPY" -m splatchar.cloud.gpu_state --label before'
+      - name: MHR assets (LOD 1)
+        run: mhr-download-assets --lod 1
+      - name: Loader matches Meta's MHR model
+        run: '"$VPY" -m pytest -q tests/test_mhr.py tests/test_spike.py -rs'
+      - name: Spike (stretch gate, gsplat renders, timing)
+        run: |
+          set -o pipefail
+          splatchar run-stretch-spike --out-dir spike-out --splats "$SPLATS" --render yes | tee spike-out-summary.json
+      - name: Results as annotations
+        if: always()
+        run: |
+          "$VPY" - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("spike-out/report.json")
+          if not p.exists():
+              print("::warning::no report.json"); raise SystemExit
+          r = json.loads(p.read_text())
+          print(f"::notice::gate pass={r['pass']} field_pass={r.get('field_pass')} control_catches_holes={r['control_catches_holes']} surfels={r['surfels']} sigma_mm={r['sigma_mm']:.2f} packages={ {k: v['bytes'] for k, v in r.get('packages', {}).items()} }")
+          for k, c in r["cases"].items():
+              b, f = c["bound"], c.get("field", {})
+              print(f"::notice::{k}: stretch={c['max_principal_stretch']:.2f} mesh holes={b['hole_fraction']:.5f} err_ratio={b['error_ratio']:.3f}; field holes={f.get('hole_fraction', -1):.5f} err_ratio={f.get('error_ratio', -1):.3f}; naive_holes={c['naive']['hole_fraction']:.4f}")
+          q = pathlib.Path("spike-out/images/render.json")
+          if q.exists():
+              g = json.loads(q.read_text())
+              print(f"::notice::render {g['gpu']}: {g['render_ms_1080p']} ms/frame 1080p ({g['fps_1080p']} fps), peak {g['peak_gpu_mb']} MB")
+              worst = max(g["images"].items(), key=lambda kv: kv[1]["interior_hole_fraction"] if "naive" not in kv[0] else -1)
+              naive = max(g["images"].items(), key=lambda kv: kv[1]["interior_hole_fraction"] if "naive" in kv[0] else -1)
+              print(f"::notice::image pin-holes: worst bound or field {worst[0]}={worst[1]['interior_hole_fraction']:.5f}; worst naive {naive[0]}={naive[1]['interior_hole_fraction']:.5f}")
+          PY
+      - name: Full-body frame benchmark (background and hero sizes)
+        if: always()
+        run: |
+          set -o pipefail
+          "$VPY" -m pytest -q tests/test_bench.py tests/test_gpu_pose.py
+          splatchar run-frame-benchmark --out-dir bench-out --render yes | tee bench-out-summary.json
+      - name: Benchmark as annotations
+        if: always()
+        run: |
+          "$VPY" - <<'PY'
+          import json, pathlib
+          p = pathlib.Path("bench-out/bench.json")
+          if not p.exists():
+              print("::warning::no bench.json"); raise SystemExit
+          r = json.loads(p.read_text())
+          for name, s in r["sizes"].items():
+              ms = s["ms"]
+              print(f"::notice::{name} on {r.get('gpu')}: {s['particles']} particles, {s['splats']} surfels, {s['rows']} field rows (culled mean {s['culled_rows']['mean']}, max {s['culled_rows']['max']}), {s['substeps']} substeps x {s['edge_iterations']} edge passes; GPU MB {s['gpu_mb']}")
+              print(f"::notice::{name} ms: " + ", ".join(f"{k}={v}" for k, v in ms.items()))
+              print(f"::notice::{name} frame: gpu_path={s['frame_ms_gpu_path']} ms, today={s['frame_ms_today']} ms; culled error mm {s.get('culled_error_mm')}; build s {s['build_s']}; sim {s['sim_check']}")
+          PY
+      - name: GPU state after
+        if: always()
+        run: '"$VPY" -m splatchar.cloud.gpu_state --label after'
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: spike-results
+          path: |
+            packages/splatchar/spike-out/report.json
+            packages/splatchar/spike-out/images/
+            packages/splatchar/spike-out-summary.json
+            packages/splatchar/bench-out/
+            packages/splatchar/bench-out-summary.json
+          if-no-files-found: warn
+
+  cleanup:
+    needs: [start, spike]
+    if: always() && needs.start.outputs.pod_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"

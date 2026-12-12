@@ -541,3 +541,14 @@ def test_cache_key_changes_with_the_cache_version(tmp_path, monkeypatch):
     monkeypatch.setattr(render, "CACHE_VERSION", render.CACHE_VERSION + 1)
     render._cached(G(), c, tmp_path)
     assert len(calls) == 2
+
+
+def test_unreadable_events_path_is_a_clear_error(tmp_path):
+    # the command fuzzer found ":" (refused by Windows) and "." (a folder) crashing foley_spot
+    from orrunfx.audio.foley.spotting import SpottingError, load_events
+
+    with pytest.raises(SpottingError):
+        load_events(tmp_path)  # a folder
+    (tmp_path / "bin.json").write_bytes(b"\xff\xfe\x00bad")
+    with pytest.raises(SpottingError):
+        load_events(tmp_path / "bin.json")

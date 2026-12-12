@@ -1,0 +1,84 @@
+# Family traits
+
+Build relatives from parent characters so the audience reads them as one family. Code:
+`packages/splatchar/src/splatchar/family/` (numpy only). Commands: `family_*` (CLI `splatchar family-...`, the
+same names as MCP tools, and the family-tree tab in the app).
+
+## How it works
+
+A **species** lists a character's traits and how heritable each is. A human (MHR topology) has:
+
+| Kind | Traits | Inherited as |
+|---|---|---|
+| Face regions | face shape, brow, eyes, inner eye corners, nose bridge, nose tip, philtrum, lips, ears, jaw and chin, cheekbones, hairline | soft regions of the body mesh; the masks add up to one on every vertex, so a body is exactly the sum of its regions |
+| Body | build (region), bone proportions (one translation per body part, blended through the skin weights), height (metres) | proportions move the face as one piece, so regions from different parents never tear apart |
+| Colours | skin tone, eye colour, hair colour (CIE Lab), undertone | numbers |
+
+Every layer is measured on the body scaled to the species' base height, so a tall parent and a short parent
+still pass on the same nose.
+
+**The rule for one trait** (`family/inherit.py`): pick one parent by the parent weights (crossover, after
+StyleGene, CVPR 2023), mix `(1 - sharpness) * weighted mean + sharpness * picked parent`, keep
+`k = gain(resemblance, heritability)` of the mix's difference from the species mean, and add
+`variation * sqrt(1 - k^2)` of population-scale noise. At the default resemblance (0.5) a child keeps
+`0.5 + 0.5 * h` of its parents' look; at 1 it is a pure blend with no noise; at 0 it is an unrelated member of
+the species. Choice traits (a pattern) and seed traits (a plate-layout seed) take the picked parent's value
+and mutate with probability `variation * (1 - k)`.
+
+**Heritability.** The face regions follow the order measured by 3D twin studies (Tsagkrasoulis et al. 2017,
+TwinsUK): nose tip, philtrum, inner eye corners and cheekbones are the most heritable, so they resemble the
+parents most. The numbers keep that order but are art-directed defaults, not measured coefficients. Height
+0.8, eye colour 0.95 and skin tone 0.85 follow the twin literature; build is about half heritable.
+
+**Variation.** With the MHR assets loaded (`family_create --lod 1`), noise is a random mix of MHR's 45
+identity shapes. With the bundled LOD 4 body it is a mix of 16 fixed synthetic region resizes. Either way it
+belongs to the species, not the family, so adding a founder never reshuffles existing children. Each trait
+draws from its own random stream (seeded by the member's seed and the trait name), so changing one control
+never changes another trait.
+
+## Controls
+
+| Control | Where | Effect |
+|---|---|---|
+| resemblance | each child | 0 unrelated, 0.5 natural, 1 pure blend |
+| weights | each child | per-parent share (e.g. 0.7 mum, 0.3 dad) |
+| variation, seed | each child | how far siblings spread; which sibling this is |
+| inherit | each trait | the rule above (default) |
+| pin to a parent | each trait | exact copy of that parent's trait ("always mum's nose"); follows her live |
+| freeze | each trait | keeps today's value; family changes no longer reach it |
+| override | each trait | a value set by hand (a shape trait takes its region from a mesh) |
+| signature | family | one member's trait shared by all of their descendants (the family nose) |
+
+**Live links.** Children are resolved from their parents every time; nothing is copied. Changing a founder's
+trait (`family_set_trait --mode override`) or a child's controls returns the list of every relative whose
+traits changed, which the UI uses to refresh. Status per trait (`own`, `inherit` + picked parent, `pin`,
+`signature`, `freeze`, `override`, `mutation`) drives the override badges.
+
+## Files and output
+
+A family is a folder: `family.json` (members, parents, controls, signature) and `values.npz` (founder bodies,
+frozen and overridden values). `family_export_member` writes a member as an OBJ and/or publishes it as a
+character package version: its body, MHR's skeleton refitted to it (each joint moves by the skin-weighted
+mean displacement of the points it drives) and skin weights. On MHR's own LOD it also reports the closest
+MHR identity weights and how far off they are. `family_render` draws a contact sheet (heads or bodies, true
+relative size, in each member's skin tone).
+
+```
+splatchar family-create --path fam
+splatchar family-add-founder --path fam --member mum --mesh mum.obj --traits '{"skin_tone": [70, 12, 18]}'
+splatchar family-add-founder --path fam --member dad --mesh dad.obj --height 1.86
+splatchar family-add-child --path fam --member kid --parents mum,dad --seed 3
+splatchar family-set-trait --path fam --member kid --trait nose_tip --mode pin --parent mum
+splatchar family-render --path fam --out-png family.png
+```
+
+## Phases
+
+1. Inheritance core (this): species, regions, heritability, controls, live links, export, commands.
+2. Age, sex and health on top: each member is inherited as a neutral adult, then its own sliders are applied,
+   so a child, a grandparent or an opposite-sex sibling still match.
+3. Other species from a species file: any mesh, its regions, choice and seed traits (plate layouts, crown
+   shapes, eye-mask patterns).
+
+Research that is reference only: image-based kinship generators (KinshipGAN 2018, DNA-Net 2019, ChildNet
+2023, StyleDiT 2024) work on 2D photos; ours works on 3D parameters. Nothing here uses SMPL, SKEL or FLAME.
