@@ -318,3 +318,53 @@ def test_tiers_pick_4090_for_light_and_a_bigger_card_for_heavy(capsys):
         runpod.pick_gpu_for_tier("huge")
     assert runpod.main(["pick-gpu", "--tier", "heavy"]) == 0
     assert capsys.readouterr().out.strip() == runpod.HEAVY_GPU
+
+
+def test_launch_runner_replaces_a_stuck_pod():
+    from splatchar.cloud import runpod as R
+
+    class Fake:
+        def __init__(self):
+            self.made, self.killed = [], []
+
+        def create_pod(self, spec):
+            self.made.append(spec["cloud"])
+            return {"id": f"pod{len(self.made)}"}
+
+        def terminate_pod(self, pod_id):
+            self.killed.append(pod_id)
+            return True
+
+    c = Fake()
+    tries = iter([False, True])  # first pod never comes online, second does
+    pod = R.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: True, 300, 2, wait=lambda pred, t: next(tries))
+    assert pod == "pod2" and c.killed == ["pod1"] and c.made == ["SECURE", "COMMUNITY"]
+
+    c = Fake()
+    import pytest
+
+    with pytest.raises(R.RunPodError):
+        R.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: False, 300, 1, wait=lambda pred, t: False)
+    assert c.killed == ["pod1", "pod2"]  # nothing left running
+
+    c = Fake()
+    assert R.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: False, 0, 2) == "pod1"  # no wait: old behaviour
+
+
+def test_launch_runner_moves_on_when_a_cloud_has_no_capacity():
+    from splatchar.cloud import runpod as R
+
+    made = []
+
+    class Full:
+        def create_pod(self, spec):
+            made.append(spec["cloud"])
+            if spec["cloud"] == "SECURE":
+                raise R.RunPodError("POST /pods -> HTTP 400: does not have the resources")
+            return {"id": "podC"}
+
+        def terminate_pod(self, pod_id):
+            return True
+
+    pod = R.launch_runner(Full(), lambda cloud: {"cloud": cloud}, lambda: True, 300, 2, wait=lambda p, t: True)
+    assert pod == "podC" and made == ["SECURE", "COMMUNITY"]

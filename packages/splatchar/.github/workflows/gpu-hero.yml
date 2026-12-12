@@ -96,7 +96,7 @@ jobs:
           IMAGE=$(python -m splatchar.cloud.runpod pick-image)
           GPU=$(python -m splatchar.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
           POD_ID=$(python -m splatchar.cloud.runpod start-runner \
-            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE" --wait-online 360 --retries 3)
           echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
           echo "Started pod $POD_ID ($GPU, $IMAGE)"
       - if: steps.pick.outputs.target == 'cloud'
@@ -140,6 +140,18 @@ jobs:
           # the image model for the AI-painted views (downloaded weights are not shipped anywhere)
           "$VPY" -m pip install -q "diffusers>=0.31" "transformers>=4.44" accelerate
           echo "VPY=$VPY" >> "$GITHUB_ENV"
+          # Blender Cycles (bpy wheel, GPLv3) in its own venv for the path-traced reference renders
+          # bpy links X11/GL client libraries even headless
+          apt-get update -qq >/dev/null 2>&1 || true
+          apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libsm6 libice6 libxxf86vm1 libxfixes3 \
+            libxext6 libx11-6 libgl1 libegl1 libglu1-mesa >/dev/null 2>&1 || echo "::warning::apt could not install bpy's X11/GL libs"
+          # (bpy 5.3 wheels are Python 3.13 only; uv fetches that Python if the pod has another)
+          if "$VPY" -m pip install -q uv && "$VPY" -m uv venv -q /tmp/bpyenv --python 3.13 \
+             && "$VPY" -m uv pip install -q --python /tmp/bpyenv/bin/python "bpy==5.3.1" numpy; then
+            echo "CYCLES_PY=/tmp/bpyenv/bin/python" >> "$GITHUB_ENV"
+          else
+            echo "::warning::bpy did not install: no Cycles reference this run"
+          fi
       - name: Hero test
         run: |
           set -o pipefail
@@ -160,7 +172,9 @@ jobs:
           print("::notice::generate: " + json.dumps(r.get("generate"), default=str)[:900])
           print(f"::notice::fit {r.get('fit_s')} s: " + json.dumps(r.get("fit"), default=str))
           print("::notice::pose s: " + json.dumps(r.get("pose_s")) + "; implant: " + json.dumps(r.get("implant")))
-          print("::notice::renders: " + json.dumps(r.get("renders"))[:900])
+          for e in r.get("renders", []):
+              keep = {k: e[k] for k in ("shot", "film_render_ms", "film_shadow_maps_ms", "legacy_render_ms", "see_through", "metrics", "cycles") if k in e}
+              print("::notice::" + json.dumps(keep, default=str)[:1800])
           print(f"::notice::gpu after {r.get('gpu_after')}")
           PY
       - name: Commit renders to the PR branch

@@ -135,6 +135,41 @@ The stretch range reaches 3.2 at the elbow and knee creases and down to near 0 w
 
 Posed fit on the densified skin (gsplat, 48 captures): albedo error 0.009 mean, 0.004 median. The gate still fails on close-up holes, and densifying does not change them. They are thin coverage (alpha 0.3 to 0.9) at the knee and elbow creases where the flesh solver's sheet bunches, plus internal contours. A local check put most of them below the knee and along the inner elbow. The next step is on the sheet side: particle spacing that stays even in deep flexion, or surfels seeded from the posed sheet's coverage.
 
+## Film look: deferred shading, shadows, SSS (PR 33, 12 December 2026)
+
+The go/no-go renders looked hazy and glassy. Five causes were found and fixed:
+
+1. **See-through.** Surfels are a little transparent and coverage dips between them, so the background and the far side of the body blended in. Fix: back-facing skin surfels are culled, a second pass drops splats behind the first surface, and the G-buffer is divided by coverage, so skin is opaque and only true silhouettes are soft.
+2. **Speckle.** Colour was fixed per splat before blending, so per-splat noise became per-splat highlight noise. Fix: deferred shading (`appearance/film.py`). Splats write material (albedo, roughness, F0, normal, rest position, skin flag, depth) and shading happens per pixel.
+3. **Oil-slick colour.** The AI views disagree, so neighbouring splats got blue, green and purple. Fix: AI masks are eroded before fitting, the fit is colour only (gloss frozen, 5-degree normal tilt cap), and `appearance/skin.py` clamps chroma to the body's own skin band in optical density and denoises chroma over neighbours (brightness detail is kept).
+4. **Wet highlights.** One GGX lobe at F0 4%, with gloss fitted to highlights baked into the AI images. Fix: dual-lobe skin specular (F0 2.8%, lobes at 0.75x and 1.3x roughness 0.5).
+5. **No shadows, no SSS, no tone curve.** Fix: sun shadow maps and 32-direction environment visibility rendered from the splats themselves, screen-space SSS with the measured skin profile (d'Eon and Luebke's sum of Gaussians on Jensen 2001 data), procedural pores and fine wrinkles at rest-space positions (no UVs), 2x2 supersampling and an ACES filmic view transform.
+
+A **Cycles path-traced reference** (`appearance/cycles_ref.py`, `scripts/cycles_reference.py`, bpy 5.3.1, random-walk skin SSS) renders the polygon twin of the same shot with the same colour and lights. That is the bar. On the stub arm, the film renderer matches Cycles at 37 dB PSNR, SSIM 0.98.
+
+### Full hero on an RTX 4090 (gpu-hero run 48940237479)
+
+The 4090 was not shared (one process, ours). nvidia-smi was recorded before and after each film timing, and the GPU ran at 99% and 2.7 GHz during them. Renders are in `docs/images/hero/` (`compare_*.jpg` show before, after, polygon twin and Cycles side by side). The PR 30 renders are in `docs/images/hero/pr30/`.
+
+| Face close-up, studio light | Before (PR 30 renderer) | After (film splats) | Polygon twin, film shading | Cycles |
+| --- | --- | --- | --- | --- |
+| Skin colour leaking from the far side of the body | 2.5% | 0.25% | n/a | n/a |
+| Pixels inside the skin with background showing | 0.75% | 0.31% | n/a | n/a |
+| PSNR vs Cycles | 22.6 dB | 24.4 dB | 26.7 dB | ref |
+| SSIM vs Cycles | 0.904 | 0.898 (0.925 without pores) | 0.913 | ref |
+| Fine speckle (luminance high-pass) | 0.0041 | 0.0097 (0.0061 without pores) | 0.0095 | 0.0048 |
+| Blown highlights | 0.10% | 0% | 0% | 0% |
+
+Neck back after the head tilt: back-of-body leak went from 9.9% to 0.6%, and background showing through from 9.1% to 3.9%. Film render time per 1080p frame (2x2 supersampled, 600k surfels plus the implant) is 1.0 to 1.2 s, almost all of it torch shading and SSS. The 35 shadow and visibility maps per light setup take 3.0 s. Neither is optimised. The legacy path took 2.8 s, mostly host-side preparation. A Cycles frame at 256 spp with OptiX took 6 to 9 s.
+
+### What is still short of film
+
+- **Geometry, not shading, now limits the splats up close.** The skin sheet (52k particles, 6 mm spacing) is smoother than the MHR mesh: eyelids, lip lines and nostrils blur. That is why the polygon twin beats the splats against Cycles (26.7 vs 24.4 dB). The reference itself is the polygon mesh, so this comparison favours polygons. Next: finer sheet spacing on the face, or seeding the sheet from the mesh's detail.
+- **The colour source.** SD 1.5 views disagree, which gives a black blob for a moustache and no eyes. Both renderers inherit it. A multi-view-consistent generator, or one image projected and inpainted, is the fix.
+- **Pores read as wet wrinkles in hard light.** The wrinkle term is too strong in grazing specular (sunset close-up). It needs tuning against a real close-up and a lower wrinkle amplitude.
+- **Missing pieces**: SSS transmission through ears and thin parts, eyes (cornea, wet line), hair and peach fuzz (3DGS strands), ray-traced or contact shadows finer than about 1 mm, and temporal stability in motion (untested).
+- **Body-distance shots** still show splat-scale colour noise (speckle 0.035 vs Cycles 0.016), because the reference's per-vertex colour is blurrier than the per-splat fit. That is partly the reference's own limit.
+
 ## Limits and next steps
 
 - Unknown lighting with a strong low sun still leaks some light into albedo; a diffusion delighting model in front (phase 5) will help.
