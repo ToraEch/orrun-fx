@@ -88,6 +88,8 @@ def _wrap(method, lock: threading.Lock | None = None):
                 return method(**kwargs, **extra)
         except CommandError as e:
             raise ToolError(str(e)) from None  # the agent sees why, and can fix that one thing
+        except TypeError as e:  # unknown or missing keyword in "params"
+            raise ToolError(f"bad arguments: {e}") from None
 
     if has_var_kw:
         params.append(inspect.Parameter("params", inspect.Parameter.KEYWORD_ONLY, default=None, annotation=dict | None))

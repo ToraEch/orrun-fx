@@ -7,6 +7,19 @@
     orrunfx-audio bake set.npz out/ [--sources actor] [--listeners Camera] [--formats mono,stereo] [--rays 16384]
     orrunfx-audio place dry_line.wav out/actor__Camera.stereo.wav placed.wav [--normalise]
     orrunfx-audio materials
+    orrunfx-audio foley-spot events.json [--fps 24]
+    orrunfx-audio foley-render events.json out/ [--generator sa3|library] [--library dir] [--lora foley.safetensors]
+    orrunfx-audio foley-dataset ours/ licensed/ --out ds/
+    orrunfx-audio foley-train-plan ds/ lora_out/ [--steps 2000]
+    orrunfx-audio voice-fx take.wav out.wav [--chain large_creature|chain.json]
+    orrunfx-audio voice-profiles voices/
+    orrunfx-audio voice-lines lines.csv voices/ out/ [--fps 24]
+    orrunfx-audio voice-design "a line of text" "a description of the voice" ref.wav
+    orrunfx-audio voice-a2f
+    orrunfx-audio assembly-render sc12.json [--out sc12_mix/]
+    orrunfx-audio assembly-change sc12.json "make the crash louder"
+    orrunfx-audio assembly-elements sc12.json
+    orrunfx-audio assembly-undo sc12.json [--count 1]
 """
 
 from __future__ import annotations
@@ -52,6 +65,57 @@ def main(argv: list[str] | None = None) -> int:
     pl.add_argument("--dry-mix", type=float, default=0.0)
     pl.add_argument("--normalise", action="store_true")
     sub.add_parser("materials", help="list acoustic materials")
+    fs = sub.add_parser("foley-spot", help="cue sheet from sim sound events")
+    fs.add_argument("events")
+    fs.add_argument("--fps", type=float, default=24.0)
+    fr = sub.add_parser("foley-render", help="generate, place and write foley stems + a Resolve timeline")
+    fr.add_argument("events")
+    fr.add_argument("out_dir")
+    fr.add_argument("--generator", default="sa3", choices=["sa3", "library"])
+    fr.add_argument("--library")
+    fr.add_argument("--lora", action="append")
+    fr.add_argument("--length", type=float)
+    fr.add_argument("--fps", type=float, default=24.0)
+    fr.add_argument("--room-ir")
+    fd = sub.add_parser("foley-dataset", help="build a LoRA dataset from licensed recordings")
+    fd.add_argument("sources", nargs="+")
+    fd.add_argument("--out", required=True)
+    fd.add_argument("--max-len", type=float, default=3.0)
+    ft = sub.add_parser("foley-train-plan", help="the LoRA training command and estimate")
+    ft.add_argument("data_dir")
+    ft.add_argument("save_dir")
+    ft.add_argument("--steps", type=int, default=2000)
+    ft.add_argument("--rank", type=int, default=16)
+    vf = sub.add_parser("voice-fx", help="run a take through a creature voice chain")
+    vf.add_argument("take")
+    vf.add_argument("out")
+    vf.add_argument("--chain", default="large_creature")
+    vp = sub.add_parser("voice-profiles", help="check and list voice profiles")
+    vp.add_argument("folder")
+    vl = sub.add_parser("voice-lines", help="process a dialogue line sheet into stems and a Resolve timeline")
+    vl.add_argument("lines")
+    vl.add_argument("voices")
+    vl.add_argument("out_dir")
+    vl.add_argument("--fps", type=float, default=24.0)
+    vd = sub.add_parser("voice-design", help="make a reference voice from a description (Qwen3-TTS)")
+    vd.add_argument("text")
+    vd.add_argument("instruct")
+    vd.add_argument("out")
+    vd.add_argument("--language", default="English")
+    sub.add_parser("voice-a2f", help="where the Blender Audio2Face importer is")
+    ar = sub.add_parser("assembly-render", help="first mix: D/M/E stems, mix and a Resolve timeline")
+    ar.add_argument("assembly")
+    ar.add_argument("--out")
+    ac = sub.add_parser("assembly-change", help="a mix change in plain language, then re-render")
+    ac.add_argument("assembly")
+    ac.add_argument("change")
+    ac.add_argument("--no-render", action="store_true")
+    ac.add_argument("--out")
+    ae = sub.add_parser("assembly-elements", help="list what the assembly gathers")
+    ae.add_argument("assembly")
+    au = sub.add_parser("assembly-undo", help="drop the last mix change(s)")
+    au.add_argument("assembly")
+    au.add_argument("--count", type=int, default=1)
     a = p.parse_args(argv)
 
     from .acoustics.geometry import SceneError
@@ -77,6 +141,38 @@ def _run(a):
         return pipeline.export_blend(a.blend, a.out, a.frame)
     if a.cmd == "materials":
         return materials.library()
+    if a.cmd.startswith(("foley", "voice", "assembly")):
+        from ..core.commands import CommandError, Engine
+
+        e = Engine()
+        try:
+            if a.cmd == "foley-spot":
+                return e.foley_spot(a.events, fps=a.fps)
+            if a.cmd == "foley-render":
+                return e.foley_render(a.events, a.out_dir, a.generator, a.library, a.lora, a.length, a.fps, a.room_ir)
+            if a.cmd == "foley-dataset":
+                return e.foley_build_dataset(a.sources, a.out, a.max_len)
+            if a.cmd == "voice-fx":
+                return e.voice_fx(a.take, a.out, a.chain)
+            if a.cmd == "voice-profiles":
+                return e.voice_profiles(a.folder)
+            if a.cmd == "voice-lines":
+                return e.voice_lines(a.lines, a.voices, a.out_dir, a.fps)
+            if a.cmd == "voice-design":
+                return e.voice_design_reference(a.text, a.instruct, a.out, a.language)
+            if a.cmd == "voice-a2f":
+                return e.voice_a2f_importer()
+            if a.cmd == "assembly-render":
+                return e.assembly_render(a.assembly, a.out)
+            if a.cmd == "assembly-change":
+                return e.assembly_change(a.assembly, a.change, not a.no_render, a.out)
+            if a.cmd == "assembly-elements":
+                return e.assembly_elements(a.assembly)
+            if a.cmd == "assembly-undo":
+                return e.assembly_undo(a.assembly, a.count)
+            return e.foley_train_plan(a.data_dir, a.save_dir, a.steps, a.rank)
+        except CommandError as err:
+            raise ValueError(str(err)) from None
     if a.cmd == "place":
         return pipeline.place(a.dry, a.ir, a.out, a.wet, a.dry_mix, a.normalise)
     scene = AcousticScene.load(a.scene)

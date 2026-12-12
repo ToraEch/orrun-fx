@@ -291,7 +291,10 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None, holes=()
 
     extra = [*hole_edge, *hole_ring, *fold_pts]
     uv = np.concatenate([np.array(pts), inner, *extra]) if len(inner) or extra else np.array(pts)
-    tri = Delaunay(uv, qhull_options="QJ Pp" if len(uv) < 4 else "Qbb Qc Qz").simplices
+    if len(uv) == 3:  # a small triangle panel is one triangle (Qhull needs four points to triangulate)
+        tri = np.array([[0, 1, 2]])
+    else:
+        tri = Delaunay(uv, qhull_options="QJ Pp" if len(uv) < 5 else "Qbb Qc Qz").simplices
     cent = uv[tri].mean(1)
     keep = _inside(cent, np.array(pts))  # the boundary as meshed, so no triangle hangs over a curve's chord
     for u, v, d in holes:

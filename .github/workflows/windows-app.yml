@@ -8,11 +8,11 @@ on:
   pull_request:
   workflow_dispatch:
 
-# A new push to a PR replaces the run still going for its older commit, so runners aren't spent on
-# superseded commits (main keeps every run).
+# One run per PR and one for main: a newer commit cancels the older run still going (on main the
+# newest merge covers the older ones, and every PR already passed these checks before merging).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -29,7 +29,8 @@ jobs:
           python-version: "3.13"
           cache: pip
       - name: Install
-        run: python -m pip install . pyinstaller
+        # .[zozo]: the Python packages the ZOZO cloth solver imports, frozen in so a downloaded ZOZO loads
+        run: python -m pip install ".[zozo]" pyinstaller
       - name: Icon and version
         id: v
         shell: bash
@@ -39,6 +40,8 @@ jobs:
           echo "version=$base.${GITHUB_RUN_NUMBER}" >> "$GITHUB_OUTPUT"
       - name: Build orrunfx.exe
         run: pyinstaller --noconfirm --distpath dist --workpath build packaging/orrunfx.spec
+      - name: Bundle the components the installer ships (docs/COMPONENTS.md)
+        run: python -m orrunfx.components.cli bundle --out dist/orrunfx/components
       - name: Self-test the built app (started like a double-click, with no console)
         shell: pwsh
         run: |
@@ -70,8 +73,39 @@ jobs:
           $r = Get-Content "$env:RUNNER_TEMP\selftest-installed.json" | ConvertFrom-Json
           $r | ConvertTo-Json -Depth 5
           if (-not $r.ok) { throw "installed app failed its self-test" }
+          if ($r.checks.components.result."steam-audio".where -ne "bundled") { throw "Steam Audio was not shipped" }
+      - name: Download ZOZO through the installed app, then check the app loads it
+        timeout-minutes: 20
+        shell: pwsh
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          $dir = "$env:RUNNER_TEMP\orrun-fx"
+          $p = Start-Process -PassThru -FilePath "$dir\orrunfx.exe" -ArgumentList "--install-components","zozo","--report","$env:RUNNER_TEMP\zozo.json"
+          $p | Wait-Process -Timeout 600 -ErrorAction SilentlyContinue
+          if (-not $p.HasExited) { $p | Stop-Process -Force; Write-Host "timed out after 10 min" }
+          Get-Content "$env:RUNNER_TEMP\zozo.json" -ErrorAction SilentlyContinue
+          $z = Get-Content "$env:RUNNER_TEMP\zozo.json" | ConvertFrom-Json
+          if (-not $z.ok) {
+            Get-Content "$env:LOCALAPPDATA\orrun-fx\orrunfx.log" -Tail 200 -ErrorAction SilentlyContinue
+            throw "the components downloader could not install ZOZO"
+          }
+          $p = Start-Process -PassThru -FilePath "$dir\orrunfx.exe" -ArgumentList "--self-test","$env:RUNNER_TEMP\selftest-zozo.json"
+          $p | Wait-Process -Timeout 600 -ErrorAction SilentlyContinue
+          if (-not $p.HasExited) { $p | Stop-Process -Force; Write-Host "timed out after 10 min" }
+          $r = Get-Content "$env:RUNNER_TEMP\selftest-zozo.json" | ConvertFrom-Json
+          $r.checks.components | ConvertTo-Json -Depth 5
+          if (-not $r.ok) {
+            Get-Content "$env:LOCALAPPDATA\orrun-fx\orrunfx.log" -Tail 200 -ErrorAction SilentlyContinue
+            throw "the installed app does not load the ZOZO it downloaded"
+          }
+      - name: Uninstall and check nothing is left
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\orrun-fx"
           Start-Process -Wait -FilePath "$dir\unins000.exe" -ArgumentList "/VERYSILENT","/SUPPRESSMSGBOXES"
           if (Test-Path "$dir\orrunfx.exe") { throw "uninstall left orrunfx.exe behind" }
+          if (Test-Path "$env:LOCALAPPDATA\orrun-fx\components\zozo") { throw "uninstall left the downloaded components behind" }
       - name: Upload the installer
         uses: actions/upload-artifact@v4
         with:

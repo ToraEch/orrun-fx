@@ -6,7 +6,7 @@ render split across several pods).
 
 - GPU CI: Tora's PC is a self-hosted GitHub runner labelled `local-gpu`. If it
   is online and idle, GPU tests run there for free; otherwise a RunPod pod.
-  To keep the PC free (gaming, heavy Blender work), stop the runner service;
+  To keep the PC free (gaming, heavy Blender work), stop the runner services;
   tests then fall back to RunPod. Manual runs have a `force_cloud` switch.
 - Renders: render locally in Blender; `orrunfx-render` is for multi-GPU
   overflow when a deadline needs it.
@@ -50,11 +50,35 @@ code and installs Orrun FX itself (`pip install --no-deps -e .`, seconds).
   Make it public once: GitHub, your profile, Packages, `orrun-fx-gpu-runner`, Package settings,
   Change visibility, Public. It only holds open-source third-party software, no Orrun FX code.
 
-## Local runner (Tora's PC, Windows)
+## Local runners (Tora's PC, Windows)
 
-Needs Python 3.12+, Git for Windows (for bash) and an NVIDIA driver. Register it
-from GitHub -> Settings -> Actions -> Runners -> New self-hosted runner
-(Windows x64), adding the label `local-gpu` and installing it as a service.
+Needs Python 3.12+, Git for Windows (for bash) and an NVIDIA driver. The PC has two runners:
+
+| Runner | Folder | Extra label | Used for |
+| --- | --- | --- | --- |
+| `obelisk` | `C:\actions-runner` | `local-gpu` | GPU tests and renders (one at a time on the 4090) |
+| `obelisk-2` | `C:\actions-runner-2` | `pc-ci` | CPU CI jobs, to cut the hosted-runner queue |
+
+Only `obelisk` carries `local-gpu`, so the GPU routing never sees two free 4090s.
+
+**Security (public repo).** A job on these runners runs as Tora's Windows account. Fork pull
+requests never route to them (`gpu-tests` checks the PR's head repo), but a fork PR can edit the
+workflow itself, so the real guard is the repo setting Actions -> General -> "Require approval for
+all external contributors": read a fork PR's changes before approving its run. The SYSTEM watchdog
+script lives in `C:\Program Files\orrun-fx-runners`, which only administrators can change.
+
+Both run as Windows services (`packaging/runners/setup-runner-services.ps1`, started by
+double-clicking `Set up PC runners.cmd` and accepting the admin prompt). They:
+
+- start at boot, before anyone signs in;
+- restart after a crash (service recovery: 30 s, 1 min, 2 min);
+- are restarted by the `GitHubRunners-watchdog` task (SYSTEM, every 5 minutes) if they stop cleanly.
+
+The script asks once for the Windows password, so the services run under Tora's account with
+the same Python, caches and drivers as before. It is safe to run again. Logs:
+`C:\Users\Public\orrunfx-runner-setup.log` and `orrunfx-runner-watchdog.log`.
+To free the PC for a while, stop the services in services.msc (`actions.runner.ToraEch-orrun-fx.*`);
+set them to Disabled to keep the watchdog from starting them again.
 
 ## When GPU tests run
 
@@ -72,8 +96,9 @@ free local 4090. Nothing else waits for it.
 | Checks, nightly, soak, big sims (`gpu-tests`), renders up to 30 min (`look-test`) | short | the local 4090 if it is idle with no job queued for it; otherwise its own 4090 pod at once |
 | Renders over 30 min (`look-test` with render_minutes > 30) | long | the local 4090, waiting for it if busy; a pod only if it is offline or force_cloud is set |
 
-- No cap on pods running at once: each short run starts its own. Push runs no longer queue behind
-  each other either (each has its own concurrency group); a new PR push still cancels that PR's older run.
+- No cap on pods running at once: each short run starts its own. A newer commit cancels the
+  older run of the same PR or of main (the cleanup job still stops its pod), so back-to-back merges
+  don't stack up GPU runs; hand-started runs never cancel each other.
 - Pod card: an RTX 4090. A faster card (`FAST_GPU`, an RTX 5090; H100 or B200 only by hand and never for renders) only for a job estimated at over an hour on
   a 4090 (`est_minutes` input, `runpod.py pick-gpu`). If it would still run over 30 minutes on the
   faster card, ask Tora first and go ahead if there is no reply within 10 minutes (`approved` input);

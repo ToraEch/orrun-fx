@@ -59,7 +59,7 @@ def test_describe_params_is_json(engine):
     d = engine.describe_params()
     json.dumps(d)  # no infinities
     assert d["rigid_box"]["density"]["unit"] == "kg/m³"
-    assert d["rigid_box"]["position"]["min"] is None
+    assert d["rigid_box"]["position"]["min"] == -10_000.0  # +-10 km: float32 keeps cm precision
     assert list(engine.describe_params("fluid_block")) == ["fluid_block"]
     with pytest.raises(CommandError):
         engine.describe_params("cloth")

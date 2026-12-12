@@ -18,10 +18,13 @@ dependencies = [
   "PySide6>=6.8",
   "PyOpenGL>=3.1.7",
   "scipy>=1.11",
+  "opentimelineio>=0.17",
+  "pedalboard>=0.9",
+  "praat-parselmouth>=0.4.4",
 ]
 
 [project.optional-dependencies]
-dev = ["pytest", "pytest-cov", "usd-core", "jsonschema"]
+dev = ["pytest", "pytest-cov", "usd-core", "jsonschema", "pyyaml", "hypothesis>=6.100", "psutil", "pytest-xdist>=3.6"]
 cloud = ["boto3"]
 # what the ZOZO contact solver's Python frontend imports (the solver itself: see docs/CLOTH.md)
 # (its mesh helpers want tetgen / triangle too; Orrun FX builds its own meshes, so they are left out)
@@ -34,6 +37,7 @@ orrunfx-gate = "orrunfx.gate:main"
 orrunfx-render = "orrunfx.cloud.render:main"
 orrunfx-blender = "orrunfx.render.blender:main"
 orrunfx-skill = "orrunfx.agent.cli:main"
+orrunfx-components = "orrunfx.components.cli:main"
 orrunfx-audio = "orrunfx.audio.cli:main"
 
 [project.gui-scripts]
@@ -46,6 +50,14 @@ packages = ["src/orrunfx"]
 pythonpath = ["src"]
 markers = [
   "slow: runs a simulation for several seconds (deselect with -m 'not slow')",
+  "nightly: heavy test (soak, huge scene, long fuzz, AI agent); runs with --nightly",
+  "gpu: needs CUDA; runs with --gpu",
+  "serial: measures time or speed; CI runs these alone, after the parallel run",
   "steam: needs Steam Audio (orrunfx-audio fetch-steam-audio); skipped when it is not installed",
   "zozo: needs the ZOZO contact solver (ORRUNFX_ZOZO_ROOT); skipped when it is not installed",
 ]
+
+[tool.coverage.report]
+# Warp kernels and device functions are compiled, never run as Python, so coverage cannot see them;
+# they are tested through the solvers that launch them.
+exclude_also = ["@wp\\.kernel", "@wp\\.func"]
