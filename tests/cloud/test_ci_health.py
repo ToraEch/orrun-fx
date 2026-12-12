@@ -361,3 +361,14 @@ def test_health_report_runs_once_a_day_without_cron():
     gh = d.GitHub("o/r", token="t", transport=fake)
     assert not d.health_report_due(gh, 23, now=NOW) and d.health_report_due(gh, 4, now=NOW)
     assert d.health_report_due(d.GitHub("o/r", token="t", transport=FakeGitHub({"issues?": []})), 23, now=NOW)
+
+
+def test_log_redirects_to_another_host_drop_the_token():
+    import urllib.request
+    h = d._NoAuthOffHost()
+    req = urllib.request.Request("https://api.github.com/repos/o/r/actions/jobs/1/logs",
+                                 headers={"Authorization": "Bearer secret", "Accept": "x"})
+    off = h.redirect_request(req, None, 302, "Found", {}, "https://blob.example.net/log?sig=1")
+    assert "Authorization" not in off.headers and off.headers.get("Accept") == "x"
+    same = h.redirect_request(req, None, 302, "Found", {}, "https://api.github.com/other")
+    assert same.headers.get("Authorization") == "Bearer secret"

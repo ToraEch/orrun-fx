@@ -2002,8 +2002,11 @@ class MainWindow(QMainWindow):
         grid.setColumnStretch(1, 1)
         row = 0
         for key in keys:
+            # No spec (an unknown key, or the node was just removed by the worker mid-refresh): show the value
+            # as what it is. A text value in a number box crashed the window (ui-stress seed 7415, issue 96).
             spec = self._spec(kind, owner, key) or P.ParamSpec(
                 FALLBACK_LABELS.get(key, key.replace("_", " ").capitalize()), vector=isinstance(values[key], list),
+                text=isinstance(values[key], str), toggle=isinstance(values[key], bool),
                 help=FALLBACK_HELP.get(key, ""))
             if spec.choices or spec.text or spec.toggle:
                 lab = QLabel(spec.label)
