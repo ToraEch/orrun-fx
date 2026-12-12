@@ -229,6 +229,12 @@ def badge(text: str, colour: str) -> QLabel:
     return b
 
 
+def _fmt_value(v) -> str:
+    if isinstance(v, (list, tuple)):
+        return "(" + ", ".join(f"{x:.3g}" for x in v) + ")"
+    return f"{v:.3g}" if isinstance(v, float) else str(v)
+
+
 class MainWindow(QMainWindow):
     command = Signal(str, dict)  # to the worker thread
     agentCommand = Signal(str, object, object)  # an agent's command and the Future its answer goes to
@@ -621,6 +627,7 @@ class MainWindow(QMainWindow):
         self.node_view.node_types = self.engine.describe_node_types()
         self.selected_node: str | None = None  # a node that is not an object (Array, a solver…)
         self.anim_node: str | None = None  # the node whose keys the Curves editor and timeline show
+        self.handle_choice: dict[str, str] = {}  # node type -> the handle shown (Move, Size, Rotate ...)
         self._reserved: set[str] = set()  # names given to queued create commands
         self.node_view.message.connect(lambda m: self.notice(m, 5000))
         self.node_dock = self._dock("Node Editor", "nodetree", self.node_view, Qt.BottomDockWidgetArea)
@@ -722,6 +729,8 @@ class MainWindow(QMainWindow):
         self.viewport.on_pick = self._on_pick
         self.viewport.on_move = self._on_move
         self.viewport.on_add = self._on_add
+        self.viewport.on_handle = self._on_handle
+        self.handle_bar = self._build_handle_bar(self.viewport)
         return area
 
     def _build_toolbar(self) -> QWidget:
@@ -770,6 +779,7 @@ class MainWindow(QMainWindow):
         self.outliner.clearSelection()
         self.outliner.blockSignals(False)
         self._fill_props()
+        self._refresh_handles()
 
     def _on_move(self, name: str, offset: list[float]) -> None:
         target = self.slider.value()
@@ -846,6 +856,7 @@ class MainWindow(QMainWindow):
             self.viewport.selected = None
             self.viewport.update()
             self.show_props("object")
+        self._refresh_handles()
 
     def add_object(self, kind: str) -> None:
         if kind == "rigid_box":
@@ -1553,6 +1564,7 @@ class MainWindow(QMainWindow):
     def eventFilter(self, obj, e):
         if obj is self.viewport and e.type() == QEvent.Resize:
             self._place_viewport_hint()
+            self._place_handle_bar()
         return super().eventFilter(obj, e)
 
     # -- settings ----------------------------------------------------------------------------------
@@ -2025,6 +2037,7 @@ class MainWindow(QMainWindow):
             self.anim_node = name
             self._refresh_anim()
         self.show_props("object")
+        self._refresh_handles()
         for i in range(self.outliner.topLevelItemCount()):
             g = self.outliner.topLevelItem(i)
             for k in range(g.childCount()):
@@ -2264,6 +2277,144 @@ class MainWindow(QMainWindow):
         self.viewport.overlay_display = mesh(disp) if disp else None
         self.viewport.overlay_templates = [m for m in (mesh(k) for k, n in g["nodes"].items()
                                                        if n.get("flags", {}).get("template") and k != disp) if m]
+        self._refresh_handles()
+        self.viewport.update()
+
+    # -- viewport handles ------------------------------------------------------------------------------------
+    def _build_handle_bar(self, parent: QWidget) -> QFrame:
+        """Chips over the viewport naming the selected node's handles; the checked one is shown."""
+        bar = QFrame(parent)
+        bar.setObjectName("handleBar")
+        bar.setStyleSheet(f"QFrame#handleBar {{ background: {TOKENS['bg.raised']}; border-radius: 6px; }}")
+        lay = QHBoxLayout(bar)
+        lay.setContentsMargins(4, 3, 4, 3)
+        lay.setSpacing(2)
+        self.handle_buttons: list[QToolButton] = []
+        bar.hide()
+        return bar
+
+    def _place_handle_bar(self) -> None:
+        bar = getattr(self, "handle_bar", None)
+        if bar is None or not bar.isVisible():
+            return
+        bar.adjustSize()
+        bar.move(max(8, (self.viewport.width() - bar.width()) // 2), self.viewport.height() - bar.height() - 12)
+
+    def handle_target(self) -> str | None:
+        """The node whose handles the viewport shows: the selected node, or the selected object's node."""
+        nodes = self.engine.scene.graph["nodes"]
+        for k in (self.selected_node, self.selected):
+            if k and k in nodes:
+                return k
+        return None
+
+    def set_handle(self, name: str) -> None:
+        node = self.handle_target()
+        if node is not None:
+            self.handle_choice[self.engine.scene.graph["nodes"][node]["type"]] = name
+        self._refresh_handles()
+
+    def _refresh_handles(self) -> None:
+        from ..core import handles as H
+        from . import handles_view as HV
+
+        if getattr(self, "handle_bar", None) is None:
+            return
+        node = self.handle_target()
+        gizmos, names, active = [], [], None
+        if node is not None:
+            t = self.engine.scene.graph["nodes"][node]["type"]
+            specs = H.specs(t)
+            names = [s.name for s in specs]
+            if specs:
+                active = self.handle_choice.get(t) if self.handle_choice.get(t) in names else names[0]
+                try:
+                    p = G.Graph(self.engine.scene.graph).params_at(node, float(self.slider.value()),
+                                                                   self.engine.scene.settings.fps)
+                    gizmos = [HV.Gizmo(node, t, H.describe(H.spec(t, active), p))]
+                except (G.GraphError, H.HandleError, KeyError, ValueError) as e:
+                    self._log("error", f"handles: {e}", {})
+        if not (self._handle_dragging() and gizmos and self.viewport.handles
+                and self.viewport.handles[0].node == node):
+            self.viewport.handles = gizmos
+        lay = self.handle_bar.layout()
+        if [b.text() for b in self.handle_buttons] != [n.capitalize() for n in names]:
+            for b in self.handle_buttons:
+                b.setParent(None)
+            self.handle_buttons = []
+            for n in names:
+                b = QToolButton()
+                b.setText(n.capitalize())
+                b.setCheckable(True)
+                b.setCursor(Qt.PointingHandCursor)
+                b.setToolTip(H.spec(self.engine.scene.graph["nodes"][node]["type"], n).help)
+                b.clicked.connect(lambda _=False, n=n: self.set_handle(n))
+                lay.addWidget(b)
+                self.handle_buttons.append(b)
+        for b, n in zip(self.handle_buttons, names, strict=True):
+            b.setChecked(n == active)
+        self.handle_bar.setVisible(len(names) > 1)
+        self._place_handle_bar()
+        self.viewport.update()
+
+    def _handle_dragging(self) -> bool:
+        return getattr(self.viewport, "_handle_drag", None) is not None
+
+    def _on_handle(self, gizmo, part: str, args: dict, final: bool) -> None:
+        """A handle drag: preview the new values while the mouse moves, one undoable edit on release."""
+        from ..core import handles as H
+
+        frame = float(self.slider.value())
+        nodes = self.engine.scene.graph["nodes"]
+        if gizmo.node not in nodes:
+            return
+        if final:
+            self._graph_edit("move_handle", node=gizmo.node, handle=gizmo.name, part=part, frame=frame, **args)
+            return
+        try:
+            g = G.Graph(self.engine.scene.graph)
+            p = g.params_at(gizmo.node, frame, self.engine.scene.settings.fps)
+            spec = H.spec(gizmo.node_type, gizmo.name)
+            values = H.drag(spec, p, part, **args)
+            gizmo.desc = H.describe(spec, {**p, **values})
+        except (G.GraphError, H.HandleError) as e:
+            self.status_left.setText(str(e))
+            return
+        self.status_left.setText("  ".join(f"{k} {_fmt_value(v)}" for k, v in values.items()))
+        self._preview_handle(gizmo.node, values, frame)
+
+    def _preview_handle(self, node: str, values: dict, frame: float) -> None:
+        """Live preview of the displayed node while a handle is dragged, cooked on a copy of the graph (the
+        content-keyed cache makes untouched nodes free). At most 30 previews a second; the last one always runs."""
+        self._preview_pending = (node, values, frame)
+        wait = 1 / 30 - (time.monotonic() - getattr(self, "_preview_t", 0.0))
+        if wait <= 0:
+            self._flush_preview()
+        elif not getattr(self, "_preview_timer_on", False):
+            self._preview_timer_on = True
+            QTimer.singleShot(int(wait * 1000) + 1, self._flush_preview)
+
+    def _flush_preview(self) -> None:
+        import copy
+
+        from . import geo_overlay as O
+
+        self._preview_timer_on = False
+        pending, self._preview_pending = getattr(self, "_preview_pending", None), None
+        if pending is None or not self._handle_dragging():
+            return
+        node, values, frame = pending
+        self._preview_t = time.monotonic()
+        disp = self.engine.scene.graph.get("display")
+        if not disp or disp not in self.engine.scene.graph["nodes"]:
+            return
+        data = copy.deepcopy(self.engine.scene.graph)
+        try:
+            G.Graph(data).set_values_at(node, values, frame, self.engine.scene.settings.fps)
+            geo = self.engine.geometry(disp, frame=frame, graph=data)
+        except (G.GraphError, CommandError, ValueError):
+            return
+        self.viewport.overlay_display = O.build(geo, disp)
         self.viewport.update()
 
     # -- keyframes and expressions in the properties pane --------------------------------------------------

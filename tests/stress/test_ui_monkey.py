@@ -534,11 +534,39 @@ def a_flags(r, w):
         w._refresh_flags()
 
 
+def a_handles(r, w):
+    """Select a node with handles, switch handles, and drag parts with the mouse, as an artist would."""
+    from orrunfx.core import handles as H
+
+    nodes = [k for k, n in w.engine.scene.graph["nodes"].items() if H.specs(n["type"])]
+    if not nodes:
+        w._graph_edit("create_node", type=r.choice(["grid", "sphere_mesh", "box_mesh", "line", "transform_geometry"]))
+        return
+    k = r.choice(nodes)
+    w._on_graph_node(k)
+    if w.handle_buttons and r.random() < 0.4:
+        r.choice(w.handle_buttons).click()
+    if not w.viewport.handles:
+        return
+    vp = w.viewport
+    a = rand_point(r, vp)
+    QTest.mousePress(vp, Qt.LeftButton, pos=a)
+    for _ in range(r.randint(1, 6)):
+        QTest.mouseMove(vp, rand_point(r, vp))
+    QTest.mouseRelease(vp, Qt.LeftButton, pos=rand_point(r, vp))
+    if r.random() < 0.3:  # straight at a part, so the drag code runs often
+        g = vp.handles[0] if vp.handles else None
+        if g is not None:
+            part = r.choice(g.desc["parts"])
+            w._on_handle(g, part, {"by": [r.uniform(-0.3, 0.3) for _ in range(3)]} if g.desc["kind"] != "rotate"
+                         else {"by": r.uniform(-90, 90)}, r.random() < 0.5)
+
+
 ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
     (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
-    (a_agent, 4), (a_spreadsheet, 4), (a_geometry_chain, 3), (a_animate, 5), (a_flags, 4),
+    (a_agent, 4), (a_spreadsheet, 4), (a_geometry_chain, 3), (a_animate, 5), (a_flags, 4), (a_handles, 4),
 ]  # fmt: skip
 
 

@@ -14,7 +14,7 @@ from __future__ import annotations
 import math
 
 import numpy as np
-from PySide6.QtCore import QPointF, Qt
+from PySide6.QtCore import QPointF, QRectF, Qt
 from PySide6.QtGui import QBrush, QColor, QLinearGradient, QPainter, QPen, QPolygonF
 from PySide6.QtWidgets import QLabel, QWidget
 
@@ -122,7 +122,10 @@ class ViewportControls:
         # display and template flags: what the displayed node and template nodes look like (geo_overlay)
         self.overlay_display = None  # OverlayMesh | None
         self.overlay_templates: list = []
-        self.handles: list = []  # parameter handles (handles.py), drawn on top of everything
+        self.handles: list = []  # parameter handles (handles_view.Gizmo), drawn on top of everything
+        self.on_handle = None  # set by the window: on_handle(gizmo, part, args, final)
+        self._handle_drag = None  # (handles_view.Drag, last args)
+        self.setMouseTracking(True)  # hover lights up handle parts
 
     SHADINGS = ("solid", "lit", "debug")
 
@@ -232,8 +235,28 @@ class ViewportControls:
         x0, vw = self.view_at(pos.x())  # in Compare each half is its own view of the same camera
         return self.camera.ray(pos.x() - x0, pos.y(), max(1, vw), max(1, self.height()))
 
+    def _handle_at(self, pos):
+        from . import handles_view as HV
+
+        if not self.handles:
+            return None
+        x0, vw = self.view_at(pos.x())
+        return HV.pick(self.handles, self.camera, max(1, vw), max(1, self.height()), pos.x() - x0, pos.y())
+
     def mousePressEvent(self, e):
         alt = e.modifiers() & Qt.AltModifier
+        if e.button() == Qt.LeftButton and not alt:
+            hit = self._handle_at(e.position())
+            if hit is not None:  # a handle under the mouse wins over the tool
+                from . import handles_view as HV
+
+                g, part = hit
+                g.hot = part
+                drag = HV.Drag(g, part, self.camera, max(1, self.height()), self._ray(e.position()),
+                               (e.position().x(), e.position().y()))
+                self._handle_drag = (drag, None)
+                self.update()
+                return
         if e.button() == Qt.LeftButton and not alt and self.scene is not None:
             self._tool_press(e)
             return
@@ -245,6 +268,13 @@ class ViewportControls:
 
     def mouseReleaseEvent(self, e):
         self._drag = None
+        if self._handle_drag is not None:
+            drag, args = self._handle_drag
+            self._handle_drag = None
+            if args is not None and self.on_handle:
+                self.on_handle(drag.g, drag.part, args, True)
+            self.update()
+            return
         if self._tool_drag is not None:
             name, _, _ = self._tool_drag
             offset = self.ghost[1] if self.ghost else None
@@ -254,6 +284,26 @@ class ViewportControls:
                 self.on_move(name, [float(v) for v in offset])
 
     def mouseMoveEvent(self, e):
+        if self._handle_drag is not None:
+            drag, _ = self._handle_drag
+            args = drag.args(self._ray(e.position()), (e.position().x(), e.position().y()))
+            if args is not None:
+                self._handle_drag = (drag, args)
+                if self.on_handle:
+                    self.on_handle(drag.g, drag.part, args, False)
+            self.update()
+            return
+        if not e.buttons() and self.handles:  # hover: light up the part under the mouse
+            hit = self._handle_at(e.position())
+            hot = (hit[0], hit[1]) if hit else (None, None)
+            changed = False
+            for g in self.handles:
+                want = hot[1] if g is hot[0] else None
+                if g.hot != want:
+                    g.hot, changed = want, True
+            if changed:
+                self.setCursor(Qt.PointingHandCursor if hit else Qt.ArrowCursor)
+                self.update()
         if self._tool_drag is not None:
             self._tool_move(e)
             return
@@ -394,8 +444,24 @@ class Viewport(ViewportControls, QWidget):
             self._segments(p, m.edges, w, h, QColor(TOKENS["geo.display"]), 1.0)
             self._segments(p, O.crosses(m.crosses, cross), w, h, QColor(TOKENS["geo.points"]), 1.5)
             self._segments(p, m.boxes, w, h, QColor(TOKENS["geo.points"]), 1.5)
-        for hd in self.handles:  # parameter handles, on top of everything
-            hd.paint_qt(self, p, w, h)
+        self._draw_handles(p, w, h)
+
+    def _draw_handles(self, p, w, h) -> None:
+        """Parameter handles, on top of everything (the software viewport draws in logical pixels)."""
+        for g in self.handles:
+            for s in g.shapes(self.camera, h):
+                c = QColor(TOKENS[s.token])
+                c.setAlphaF(s.alpha)
+                if len(s.lines):
+                    self._segments(p, s.lines, w, h, c, s.width)
+                if len(s.dots):
+                    pts, z = self.camera.project(s.dots, w, h)
+                    p.setPen(Qt.NoPen)
+                    p.setBrush(c)
+                    for q, zz in zip(pts, z, strict=True):
+                        if zz > 1e-3:
+                            p.drawRect(QRectF(q[0] - s.dot / 2, q[1] - s.dot / 2, s.dot, s.dot))
+                    p.setBrush(Qt.NoBrush)
 
     def _line(self, p, a, b, w, h):
         pts, z = self.camera.project(np.array([a, b]), w, h)

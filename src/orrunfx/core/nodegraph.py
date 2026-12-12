@@ -607,6 +607,38 @@ class Graph:
         if not n.get("expr"):
             n.pop("expr", None)
 
+    def set_values_at(self, node_id: str, values: dict, frame: float = 0.0, fps: float = 24.0) -> list[str]:
+        """Set parameters the way a drag in the viewport does: a component with keyframes gets a key at
+        ``frame``, a plain one is set, and one driven by an expression is refused (edit the expression).
+        Returns the channels that were keyed."""
+        n = self._node(node_id)
+        t = self.type_of(node_id)
+        keyed = []
+        for param, value in values.items():
+            spec = t.params.get(param)
+            if spec is None:
+                raise GraphError(f"{t.label} has no parameter {param!r}")
+            comps = list(enumerate(value)) if spec.vector else [(None, value)]
+            now = self.params_at(node_id, frame, fps)[param]
+            plain = list(n["params"][param]) if spec.vector else n["params"][param]
+            for i, v in comps:
+                chan = A.channel_name(param, i)
+                old = now[i] if spec.vector else now
+                if math.isclose(float(v), float(old), rel_tol=0, abs_tol=1e-12):
+                    continue
+                if chan in n.get("expr", {}):
+                    raise GraphError(f"{node_id}.{chan} follows the expression {n['expr'][chan]!r}; "
+                                     "edit or clear the expression to move it")
+                if chan in n.get("anim", {}):
+                    self.set_keyframe(node_id, chan, frame, float(v))
+                    keyed.append(chan)
+                elif spec.vector:
+                    plain[i] = v
+                else:
+                    plain = v
+            self.set_param(node_id, param, plain)
+        return keyed
+
     def animated(self, node_id: str) -> bool:
         n = self._node(node_id)
         return bool(n.get("anim") or n.get("expr"))

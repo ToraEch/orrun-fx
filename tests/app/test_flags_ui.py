@@ -8,13 +8,13 @@ import pytest
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
-from PySide6.QtCore import QPointF, Qt  # noqa: E402
-from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtCore import QPointF, Qt
+from PySide6.QtTest import QTest
+from PySide6.QtWidgets import QApplication
 
-from orrunfx.app.main_window import MainWindow  # noqa: E402
-from orrunfx.app.node_editor import FLAG_W, NODE_W  # noqa: E402
-from orrunfx.core.commands import Engine  # noqa: E402
+from orrunfx.app.main_window import MainWindow
+from orrunfx.app.node_editor import FLAG_W, NODE_W
+from orrunfx.core.commands import Engine
 
 
 @pytest.fixture(scope="module")

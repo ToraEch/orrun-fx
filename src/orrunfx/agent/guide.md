@@ -40,6 +40,7 @@ Two ways to build, and you can mix them:
 1. **Object tools** (quick): `new_scene`, `set_tank`, `create_object`, `set_param`, `translate_object`, `set_coupling`. These edit the matching nodes and wire new objects to their solver for you.
 2. **Node tools** (procedural): `describe_node_types`, `create_node`, `connect`, `disconnect`, `set_node_param`, `delete_node`, `describe_graph`.
 3. **Geometry tools** (attributes and groups): geometry nodes (Grid, Box, Sphere, Line, Scatter, Attribute Create/Randomize/Promote/Delete, Group Create, Blast, Transform Geometry, Merge Geometry, Objects to Points, Copy to Points), read back with `describe_geometry` and `get_geometry`.
+4. **Viewport tools**: `set_node_flag` (display, bypass, template), `get_node_status` (which node is broken, which change over time), `get_handles` and `move_handle` (drag a gizmo as an artist would; animated values get a keyframe).
 
 ## Rules that save time
 
@@ -153,6 +154,19 @@ Expressions know F (frame), T (seconds), FPS, value (the keyed value), pi, e, ma
 (clamp, lerp, fit, smoothstep, noise, rand) and ch("node.param[.x]"). Nothing else runs, so ask for a function
 that is missing instead of trying to import one. Simulations start from the values at frame 0; geometry nodes
 (and get_geometry with frame=) follow the frame.
+
+### Flags, status and handles
+
+```
+set_node_flag(node="crate", flag="display")             # the viewport shows this node
+get_node_status(frame=0)                                # errors, nodes waiting on them, time-dependent nodes
+get_handles(node="crate")                               # the gizmos: kind, parts, where they sit
+move_handle(node="crate", handle="position", part="z", by=[0, 0, 0.1])
+move_handle(node="crate", handle="size", part="+x", to=[0.3, 0, 0])
+```
+
+A handle drag sets the parameters it drives in one undo step; a keyed channel gets a key at `frame`, a channel
+with an expression is refused.
 
 ### Change how two solvers interact
 

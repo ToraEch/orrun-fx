@@ -1045,14 +1045,58 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
             raise CommandError(str(e)) from None
         return out
 
+    # -- viewport handles ----------------------------------------------------------------------------
+    @_guarded(mutates=False)
+    def get_handles(self, node: str, frame: float = 0.0) -> dict:
+        """The viewport handles of a node (the gizmos an artist drags): for each, its kind (move, box, radius,
+        scale, rotate, vector), the parameters it drives, where it sits in the world at the frame, and its
+        parts (x, y, z, xy, center, -x ... +z faces, uniform, tip). Drive one with move_handle."""
+        from . import handles as H
+
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+        g = G.Graph(self.scene.graph)
+        try:
+            t = g.type_of(node)
+            p = g.params_at(node, frame, self.scene.settings.fps)
+        except G.GraphError as e:
+            raise CommandError(str(e)) from None
+        return {"node": node, "type": t.name, "handles": [H.describe(s, p) for s in H.specs(t.name)]}
+
+    @_guarded(mutates=True)
+    def move_handle(self, node: str, handle: str, part: str, to: list[float] | None = None,
+                    by: list[float] | float | None = None, frame: float = 0.0) -> dict:
+        """Drag a viewport handle, as an artist would: move one part of it to the world point ``to``, or
+        ``by`` an offset (for a rotate ring, ``by`` is degrees). An animated parameter gets a keyframe at
+        ``frame``; one driven by an expression is refused. One undo step. Returns the new parameter values
+        and any channels that were keyed."""
+        from . import handles as H
+
+        _check(V.check_number, frame, "frame", -1e6, 1e6)
+        g0 = G.Graph(self.scene.graph)
+        try:
+            t = g0.type_of(node)
+            spec = H.spec(t.name, handle)
+            values = H.drag(spec, g0.params_at(node, frame, self.scene.settings.fps), part, to=to, by=by)
+        except (G.GraphError, H.HandleError) as e:
+            raise CommandError(str(e)) from None
+        keyed: list[str] = []
+
+        def change(g):
+            keyed[:] = g.set_values_at(node, values, frame, self.scene.settings.fps)
+
+        self._edit(f"drag {node} {handle}", change)
+        return {"node": node, "values": values, "keyed": keyed}
+
     # -- geometry (attributes, groups, spreadsheet) ------------------------------------------------
-    def geometry(self, node: str, output: str | None = None, frame: float = 0.0):
+    def geometry(self, node: str, output: str | None = None, frame: float = 0.0, graph: dict | None = None):
         """The Geometry a node outputs (objects wires are shown as points with attributes). For the UI and
-        scripts; agents use get_geometry. Safe to call from another thread than the command worker."""
+        scripts; agents use get_geometry. Safe to call from another thread than the command worker. ``graph``
+        cooks a changed copy of the scene's graph instead (a live preview while a handle is dragged)."""
         from .geo_nodes import bundle_to_geometry
         from .geometry import Geometry
 
-        graph = self.scene.graph  # one consistent snapshot: edits publish a new scene object
+        if graph is None:
+            graph = self.scene.graph  # one consistent snapshot: edits publish a new scene object
         if node not in graph["nodes"]:
             raise CommandError(f"no node {node!r}; nodes are {sorted(graph['nodes'])}")
         g = G.Graph(graph)
@@ -1366,7 +1410,7 @@ COMMANDS = [
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout", "describe_geometry", "get_geometry",
     "set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation", "get_animation",
-    "evaluate_param", "sample_channel", "set_node_flag", "get_node_status",
+    "evaluate_param", "sample_channel", "set_node_flag", "get_node_status", "get_handles", "move_handle",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
     *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
 ]  # fmt: skip

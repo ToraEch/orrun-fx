@@ -449,6 +449,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             self._draw_selection(vp)
         self._vp, self._view_px = vp, (pw, ph)
         self._draw_overlay_lines(vp)  # display/template wires and handles, on top of the film image
+        self._draw_handles()
         GL.glDisable(GL.GL_BLEND)
 
     def _paint_view(self, w, h, what):
@@ -497,6 +498,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         if self.show_bodies:
             self._draw_selection(vp)
         self._draw_overlay_lines(vp)
+        self._draw_handles()
         GL.glDisable(GL.GL_BLEND)
 
     def _draw_characters(self, vp, eye, light, what, prog=None, surfels=True):
@@ -627,6 +629,16 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         r, g, b = _rgb("geo.points")
         self._thick(O.crosses(m.crosses, cross), (r, g, b, 1.0), 1.5)
         self._thick(m.boxes, (r, g, b, 0.95), 1.5)
+
+    def _draw_handles(self):
+        """Parameter handles on top of everything: thick lines, and dots as zero-length square-capped lines."""
+        for g in self.handles:
+            for sh in g.shapes(self.camera, max(1, self.height())):
+                rgba = (*_rgb(sh.token), sh.alpha)
+                if len(sh.lines):
+                    self._thick(sh.lines, rgba, sh.width, depth=False)
+                if len(sh.dots):
+                    self._thick(np.repeat(sh.dots, 2, axis=0), rgba, sh.dot, depth=False)
 
     def _draw_tank(self, vp):
         if self.scene is None or self.scene.tank is None:
