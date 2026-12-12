@@ -25,7 +25,7 @@ The main risks are relighting quality under heavy deformation, the lack of a fil
 - `core/` is Python on PyTorch: gsplat for splat fitting and rendering, NVIDIA Warp for simulation, sharing GPU arrays. Testable without any host app.
 - One command API. The UI, a headless CLI and the MCP server all call the same commands, so agents are never second-class.
 - Each character is our own versioned USD package laid out like InsideOut's (body, rig, anatomy, splats, proxy collider), so either project could open the other's files.
-- gsplat gives interactive preview and turntables; a Blender viewer add-on shows splat characters inside Blender.
+- gsplat gives interactive preview and turntables; a Blender add-on shows splat characters inside Blender and lets artists sculpt the anatomy field (see [docs/research/blender-sculpting.md](research/blender-sculpting.md)).
 
 **Design decisions**
 
