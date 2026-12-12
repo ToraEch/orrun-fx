@@ -441,3 +441,23 @@ def test_reads_the_sound_engines_event_lists(tmp_path):
     assert cues[0].objects == ("pipe", "ground")
     assert "wood slide on stone, fast" in cues[1].prompt and cues[1].duration == pytest.approx(0.8)
     assert "water splash" in cues[2].prompt
+
+
+def test_cache_key_changes_with_the_cache_version(tmp_path, monkeypatch):
+    """Clips cached before a generator fix must not come back after it."""
+    calls = []
+
+    class G:
+        name = "g"
+
+        def generate(self, prompt, duration, seed):
+            calls.append(1)
+            return SR, np.ones((1, 100), np.float32)
+
+    c = spotting.Cue("c1", 0.0, 0.5, "impact", "p", 0.0, 1, ("a", "b"), ("x", "y"), (0, 0, 0))
+    render._cached(G(), c, tmp_path)
+    render._cached(G(), c, tmp_path)
+    assert len(calls) == 1
+    monkeypatch.setattr(render, "CACHE_VERSION", render.CACHE_VERSION + 1)
+    render._cached(G(), c, tmp_path)
+    assert len(calls) == 2

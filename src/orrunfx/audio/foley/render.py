@@ -143,12 +143,16 @@ def _stereo(x: np.ndarray) -> np.ndarray:
     return x[:2]
 
 
+CACHE_VERSION = 2  # bump whenever a generator's output for the same request changes (2: SA3 whole-second fix)
+
+
 def _cached(gen: Generator, c: Cue, cache_dir) -> tuple[int, np.ndarray]:
     if not cache_dir:
         return gen.generate(c.prompt, max(c.duration, 0.1) + 0.25, c.seed)
     d = Path(cache_dir)
     d.mkdir(parents=True, exist_ok=True)
-    key = hashlib.sha1(f"{gen.name}|{c.prompt}|{c.duration:.4f}|{c.seed}".encode()).hexdigest()[:16]
+    gv = getattr(gen, "version", "")
+    key = hashlib.sha1(f"v{CACHE_VERSION}|{gen.name}|{gv}|{c.prompt}|{c.duration:.4f}|{c.seed}".encode()).hexdigest()[:16]
     f = d / f"{key}.npz"
     if f.is_file():
         with np.load(f) as z:
