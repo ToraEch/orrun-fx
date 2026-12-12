@@ -483,8 +483,9 @@ def load_captures(folder: str | Path, character=None) -> list[Capture]:
          "captures": [{"image": "front.png", "camera": {...}, "lighting": "flat" | {...} | null,
                        "mask": "front_mask.png" | null, "pose": {"lowerarm01.L": [0, -90, 0]} | null}]}
 
-    Lighting null means unknown (estimated). A pose needs the character to pose the body."""
-    from .render import pose_points
+    Lighting null means unknown (estimated). A pose needs the character to pose its skin:
+    field-riding (sheet) skin goes through the flesh solver, once per distinct pose."""
+    from .bindings import posed_nodes
 
     folder = Path(folder)
     data = json.loads((folder / "captures.json").read_text(encoding="utf-8"))
@@ -492,6 +493,7 @@ def load_captures(folder: str | Path, character=None) -> list[Capture]:
     if cs is not None and cs not in COLORSPACES:
         raise ValueError(f"unknown colour space {cs!r}")
     out = []
+    poses: dict[str, tuple] = {}
     for i, c in enumerate(data["captures"]):
         img = read_image(folder / c["image"], c.get("colorspace", cs))
         mask = None
@@ -500,11 +502,14 @@ def load_captures(folder: str | Path, character=None) -> list[Capture]:
 
             mask = np.asarray(Image.open(folder / c["mask"]).convert("L"), np.float64) / 255.0
         lt = None if c.get("lighting") is None else Lighting.from_spec(c["lighting"], folder)
-        posed = None
+        posed = posed_n = None
         if c.get("pose"):
             if character is None:
                 raise ValueError("a capture has a pose: pass the character to pose its body")
-            posed = pose_points(character, c["pose"])
+            key = json.dumps(c["pose"], sort_keys=True)
+            if key not in poses:
+                poses[key] = posed_nodes(character, c["pose"])
+            posed, posed_n = poses[key]
         out.append(
             Capture(
                 img,
@@ -514,6 +519,7 @@ def load_captures(folder: str | Path, character=None) -> list[Capture]:
                 np.asarray(c.get("background", data.get("background", [0, 0, 0])), np.float64),
                 posed,
                 c.get("name", Path(c["image"]).stem or str(i)),
+                posed_n,
             )
         )
     return out

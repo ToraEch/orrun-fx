@@ -21,13 +21,6 @@ def _json(value, default):
     return json.loads(value) if isinstance(value, str) else value
 
 
-def _no_sheet_pose(ch, pose) -> None:
-    from ..sheet import SheetSplats
-
-    if pose and isinstance(ch.splats, SheetSplats):
-        raise ValueError("posing sheet-bound skin needs the flesh solver (phase 3); render the rest pose")
-
-
 def _char_root(path: str) -> Path:
     """The folder that holds the character folder: <root>/<Name>/<version>/<name>.usda."""
     return Path(path).resolve().parent.parent.parent
@@ -46,24 +39,24 @@ def render_character(
     """Render the character's skin splats relit, posed, from one view to a PNG.
 
     lighting: a preset (flat, studio, sunset, overcast), an .hdr file, or JSON like
-    {"preset": "sunset", "rotate_deg": 90}. pose: JSON {joint: [x, y, z] degrees}."""
+    {"preset": "sunset", "rotate_deg": 90}. pose: JSON {joint: [x, y, z] degrees};
+    field-riding (sheet) skin is posed by the flesh solver, so it slides and sags."""
     from ..package import read_character
-    from .bindings import make_view_fn, rest_points_of
+    from .bindings import make_view_fn, posed_nodes, rest_points_of
     from .camera import frame_points
     from .color import write_png
     from .lighting import Lighting
-    from .render import pose_points, render
+    from .render import render
 
     ch = read_character(path)
     if ch.splats is None:
         raise ValueError("this package has no skin splats")
     lt_spec = lighting if not lighting.strip().startswith("{") else json.loads(lighting)
     lt = Lighting.from_spec(lt_spec)
-    _no_sheet_pose(ch, pose)
-    posed = pose_points(ch, _json(pose, {}))
-    pts = ch.body.points if posed is None else posed
+    posed, posed_n = posed_nodes(ch, _json(pose, {}))
+    pts = rest_points_of(ch) if posed is None else posed
     cam = frame_points(pts, float(azimuth), float(elevation), int(size), int(size))
-    view = make_view_fn(rest_points_of(ch), ch.sheet, fitting=False)(posed, None, ch.splats)
+    view = make_view_fn(rest_points_of(ch), ch.sheet, fitting=False)(posed, posed_n, ch.splats)
     img, alpha = render(cam, view, ch.splats, lt)
     write_png(out_png, img, alpha=alpha)
     return {"image": str(out_png), "lighting": lt.name, "size": int(size), "coverage": float((alpha > 0.5).mean())}
@@ -78,12 +71,14 @@ def render_captures(
     lighting: str = "flat",
     light_stage: int = 0,
     size: int = 256,
+    pose: str = "",
 ) -> dict:
     """Render a capture set of the character (synthetic capture): images, cameras and lighting
     in a captures.json folder that fit_appearance reads. light_stage > 0 adds that many
-    single-light frames per camera, for fitting roughness, specular and normals."""
+    single-light frames per camera, for fitting roughness, specular and normals. pose:
+    JSON {joint: [x, y, z] degrees} to capture the character posed (recorded per capture)."""
     from ..package import read_character
-    from .bindings import make_view_fn, rest_points_of
+    from .bindings import make_view_fn, posed_nodes, rest_points_of
     from .camera import orbit
     from .color import write_png
     from .lighting import Lighting
@@ -93,8 +88,10 @@ def render_captures(
     ch = read_character(path)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    pts = ch.body.points
-    sv = make_view_fn(rest_points_of(ch), ch.sheet, fitting=False)(None, None, ch.splats)
+    pose_spec = _json(pose, {})
+    posed, posed_n = posed_nodes(ch, pose_spec)
+    pts = rest_points_of(ch) if posed is None else posed
+    sv = make_view_fn(rest_points_of(ch), ch.sheet, fitting=False)(posed, posed_n, ch.splats)
     rng = np.random.default_rng(0)
     entries = []
     for i, cam in enumerate(orbit(pts, int(views), int(size), int(size), elevations=tuple(_json(elevations, [10])))):
@@ -109,7 +106,10 @@ def render_captures(
             img, _ = render(cam, sv, ch.splats, lt)
             name = f"cam{i:02d}_{tag}"
             np.save(out / f"{name}.npy", img.astype(np.float32))
-            entries.append({"name": name, "image": f"{name}.npy", "camera": cam.to_json(), "lighting": lt.to_json()})
+            entry = {"name": name, "image": f"{name}.npy", "camera": cam.to_json(), "lighting": lt.to_json()}
+            if pose_spec:
+                entry["pose"] = pose_spec
+            entries.append(entry)
     (out / "captures.json").write_text(
         json.dumps({"colorspace": "acescg", "background": [0, 0, 0], "captures": entries}, indent=1), encoding="utf-8"
     )
@@ -136,7 +136,6 @@ def fit_appearance(
     views, casual photos). albedo_reference: JSON [r, g, b], the expected mean
     albedo in linear ACEScg, which fixes brightness and tint when lighting is unknown."""
     from ..package import publish, read_character
-    from ..splats import SplatSet
     from .bindings import rest_points_of
     from .fit import FitOptions, load_captures
     from .fit import fit_appearance as fit
@@ -154,11 +153,6 @@ def fit_appearance(
         fit_normals=bool(fit_normals),
         albedo_reference=None if ref is None else np.asarray(ref, np.float64),
     )
-    for c in caps:
-        if c.posed_points is not None and ch.sheet is not None and not isinstance(ch.splats, SplatSet):
-            raise ValueError(
-                "posed captures of sheet-bound skin need the flesh solver's particle poses; use rest-pose captures"
-            )
     ch.splats, report = fit(rest_points_of(ch), ch.splats, caps, opts, sheet=ch.sheet)
     ch.source = f"{ch.source}; appearance fitted from {Path(captures).name}".strip("; ")
     pub = publish(ch, out_dir or _char_root(path), note=note or f"appearance from {Path(captures).name}")

@@ -79,7 +79,59 @@ def test_sheet_normals_round_trip_and_commands(sheet_arm, tmp_path):
     )
     fit = run("fit_appearance", path=str(pub.path), captures=caps["folder"], iterations=1, fit_normals=False)
     assert run("validate", path=fit["path"])["ok"]
-    gate = run("relight_check", path=fit["path"], out_dir=str(tmp_path / "gate"), size=64)
-    assert gate["layout"]["rows"] == ["rest"] and gate["note"]
-    with pytest.raises(ValueError, match="flesh solver"):
-        run("render_character", path=fit["path"], out_png=str(tmp_path / "x.png"), pose='{"lowerarm01.L": [0, -90, 0]}')
+
+
+ELBOW = '{"lowerarm01.L": [0, -90, 0]}'
+
+
+def test_posed_sheet_skin_renders_fits_and_gates(sheet_arm, tmp_path):
+    """Field-riding skin posed by the flesh solver: render, posed captures, posed gate."""
+    pytest.importorskip("warp")
+    from splatchar.appearance.bindings import posed_nodes
+    from splatchar.appearance.fit import load_captures
+
+    ch, sheet, s, gt = sheet_arm
+    gt.normal = None
+    pub = publish(ch, tmp_path / "pk")
+    pts, nrm = posed_nodes(read_character(pub.path), {"lowerarm01.L": [0, -90, 0]})
+    assert pts.shape == sheet.rest.shape and nrm.shape == sheet.rest.shape
+    assert np.abs(pts - sheet.rest).max() > 0.05  # the forearm moved
+
+    out = run("render_character", path=str(pub.path), out_png=str(tmp_path / "bent.png"), pose=ELBOW, size=64)
+    assert out["coverage"] > 0.02
+
+    caps = run("render_captures", path=str(pub.path), out_dir=str(tmp_path / "caps"), views=4, size=64, pose=ELBOW)
+    loaded = load_captures(caps["folder"], read_character(pub.path))
+    assert all(c.posed_points is not None and c.posed_normals is not None for c in loaded)
+    assert loaded[0].posed_points is loaded[-1].posed_points  # one solve per distinct pose
+    folder = caps["folder"]
+    fit = run(
+        "fit_appearance", path=str(pub.path), captures=folder, iterations=1, fit_material=False, fit_normals=False
+    )
+    fitted = read_character(fit["path"]).splats
+    assert min(fit["psnr_db"]) > 25
+    assert np.abs(fitted.albedo - gt.albedo).mean() < 0.05
+
+    gate = run("relight_check", path=str(pub.path), out_dir=str(tmp_path / "gate"), size=64)
+    assert gate["layout"]["rows"] == ["rest", "elbow_flexed_120", "arm_raised_elbow_60"]
+    assert "flesh solver" in gate["note"] and gate["worst_holes"] < 0.2
+
+
+def test_full_body_gate_poses_bend_the_right_way():
+    full_body = pytest.importorskip("splatchar.full_body")
+    from splatchar.appearance.gate import default_poses
+    from splatchar.appearance.render import pose_points
+
+    ch = full_body.zanatomy_body()
+    poses = default_poses(ch)
+    assert list(poses) == ["rest", "elbow_flexed_120", "arm_raised_elbow_60", "hip_90_knee_110"]
+    sk, P = ch.skeleton, ch.body.points
+
+    def moved(pose, joint):
+        near = np.linalg.norm(P - sk.bind[sk.index(joint)][:3, 3], axis=1) < 0.04
+        return (pose_points(ch, poses[pose])[near] - P[near]).mean(0)
+
+    assert moved("elbow_flexed_120", "l_wrist")[2] > 0.2  # the hand comes up
+    assert moved("arm_raised_elbow_60", "l_lowarm")[2] > 0.15  # the elbow goes up
+    foot = moved("hip_90_knee_110", "l_foot")
+    assert foot[2] > 0.2 and foot[1] < -0.1  # the foot comes up and forward (-Y is front)

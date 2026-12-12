@@ -81,3 +81,43 @@ def rest_points_of(ch) -> np.ndarray:
     if isinstance(ch.splats, SheetSplats):
         return ch.sheet.rest
     return ch.body.points
+
+
+def is_sheet_bound(ch) -> bool:
+    return isinstance(ch.splats, SheetSplats) and ch.sheet is not None
+
+
+def posed_nodes(ch, pose: dict | None, device: str | None = None) -> tuple[np.ndarray | None, np.ndarray | None]:
+    """(points, normals) of the nodes the skin splats hang from at ``pose``
+    (``{joint: [x, y, z] degrees}``); (None, None) at rest.
+
+    Sheet-bound skin is posed by the flesh solver (:func:`splatchar.flesh.pose.pose_skin`:
+    settled skin, slide and fat sag included, no jiggle), so it needs Warp. Triangle-bound
+    splats follow the body's linear blend skinning, as before; normals then come from
+    the posed triangles."""
+    if not pose:
+        return None, None
+    if is_sheet_bound(ch):
+        from ..flesh.pose import pose_skin
+
+        skin = pose_skin(ch, pose, device=device)
+        return skin.points, skin.normals
+    from .render import pose_points
+
+    return pose_points(ch, pose), None
+
+
+def body_points_from_sheet(ch, posed_sheet: np.ndarray | None, k: int = 4) -> np.ndarray:
+    """Body mesh points carried along by the posed skin sheet: each vertex moves with the
+    distance-weighted mean displacement of its k nearest rest particles. Good enough for
+    coverage masks and camera framing; the sheet, not this mesh, is what renders."""
+    rest = np.asarray(ch.body.points, np.float64)
+    if posed_sheet is None:
+        return rest
+    from scipy.spatial import cKDTree
+
+    d, ids = cKDTree(ch.sheet.rest).query(rest, k)
+    w = 1.0 / np.maximum(d, 1e-6)
+    w /= w.sum(1, keepdims=True)
+    disp = np.asarray(posed_sheet, np.float64) - ch.sheet.rest
+    return rest + np.einsum("nk,nki->ni", w, disp[ids])

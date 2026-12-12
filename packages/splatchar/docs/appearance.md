@@ -17,7 +17,7 @@ Fitting and rendering only need each splat's posed placement, shape and local fr
 - **Triangle binding** (`SplatSet`): splats ride body-mesh triangles; neighbours share body points; shading normals live in the triangle frame.
 - **Sheet binding** (`SheetSplats`, field-riding skin, the main path): splats ride skin-sheet particles; neighbours share particles; shading normals live in the surfel's own frame (`splatchar:normal` is written for both).
 
-Fitting, rendering, captures and the gate work on sheet-bound skin at rest. Posed sheet captures and gate poses need posed particles and normals from the flesh solver (`Capture.posed_points`, `posed_normals`); until that is wired in, the commands refuse to pose sheet skin rather than guess. `densify_for_stretch` and compression wrinkles are triangle-binding only for now.
+Fitting, rendering, captures and the gate work on sheet-bound skin at rest and posed. A pose on sheet skin goes through the flesh solver (`bindings.posed_nodes`, which calls `splatchar.flesh.pose.pose_skin`): the skin eases into the pose and settles, so slide and fat sag are in the render but jiggle is not. That needs Warp (CPU works, CUDA is fast). `load_captures` solves each distinct pose once and fills `Capture.posed_points` and `posed_normals`; `render_captures` takes a `pose` and records it per capture. Triangle-bound splats still follow linear blend skinning. `densify_for_stretch` and compression wrinkles are triangle-binding only for now.
 
 ## Getting texture onto the splats
 
@@ -65,6 +65,8 @@ Polygon characters with a UV texture (for example InsideOut's) skip all of this:
 
 `relight_check` renders the character under three lightings (studio, sunset, overcast by default; pass `.hdr` files for real HDRIs) in extreme poses from two views, writes a contact sheet, and reports holes inside the posed body's silhouette (alpha under 0.9, open borders excluded), lighting baked into the albedo (`shading_leak`, correlation of albedo with the light direction) and the stretch range. It passes with holes at most 0.5% and leak at most 0.3.
 
+Default poses: the stub arm's elbow and shoulder; on a human with MHR joints, elbow flexion 120 degrees, shoulder abduction 60 with elbow 60, and hip flexion 90 with knee 110, built from the joint specs' anatomical DOF axes (`gate.dof_euler`). Sheet skin is posed by the flesh solver and the coverage mask follows the posed sheet. `renderer="gsplat"` renders the gate on the GPU. `scripts/appearance_full_body.py` runs the gate and a posed-capture fit on the full body (`gpu-appearance` workflow, task `full-body`).
+
 ## Commands (CLI and MCP)
 
 `render_captures`, `fit_appearance`, `make_concept_kit`, `densify_for_stretch`, `render_character`, `relight_check`. Fitting and densifying publish a new package version. Structured arguments (poses, lighting) are JSON strings.
@@ -102,6 +104,18 @@ The gate on the fitted stub: no lighting leak (0.06), but holes of 0.55% at the 
 - Unknown overcast light on the CPU: albedo error 0.046.
 
 The GPU fit is 20 times faster and a little less accurate, because it fits every parameter at once from a cold start. The next step is to start it from a short CPU solve, or to add the CPU's closed-form albedo step on the GPU.
+
+## Posed full body on an RTX 4090 (12 December 2026)
+
+`gpu-appearance` task `full-body` (run 48926796356, prebuilt image, pod up in about 4 minutes, job 5.5 minutes, pod terminated by the cleanup job). Z-Anatomy-on-MHR full body, 150,000 surfels on a 28,827-particle skin sheet, posed by the flesh solver.
+
+| | Result |
+|---|---|
+| Relight check (4 poses x 2 views x 3 lightings, 384 px, gsplat) | passes: holes 0.0% in every pose, shading leak 0.020, 51.5 s |
+| `pose_skin` per pose (ease-in plus settle) | elbow 120: 8.4 s (includes Warp kernel load), shoulder: 2.1 s, hip and knee: 3.0 s |
+| Posed fit (gsplat, 48 flat-light captures: rest, elbow 120, hip and knee) | albedo error 0.0084 mean, 0.0043 median, 0.032 p95, in 200 s |
+
+The stretch range reaches 3.2 at the elbow and knee creases and down to near 0 where the sheet folds; posed sheet skin needs stretch-aware density (`densify_for_stretch` is triangle-only so far) before close-ups of bent joints.
 
 ## Limits and next steps
 
