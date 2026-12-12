@@ -307,3 +307,12 @@ def test_light_metrics_name_wet_and_glassy():
     a, b = IM.light_metrics(broad, diffuse, mask), IM.light_metrics(glints, diffuse, mask)
     assert b["wet"] > 5 * a["wet"] and b["highlight_peak"] > 3 * a["highlight_peak"]
     assert abs(a["spec_share"] - 0.05 / 0.55) < 0.01
+
+
+def test_multi_bounce_returns_light_to_occluded_skin():
+    import torch
+
+    v = torch.linspace(0, 1, 11)[:, None].expand(11, 3)
+    out = FM.multi_bounce(v, torch.full((11, 3), 0.45))
+    assert (out >= v - 1e-6).all() and torch.allclose(out[-1], torch.ones(3))
+    assert out[8, 0] > v[8, 0] + 0.03  # 0.8 visible on skin-coloured surroundings gains light

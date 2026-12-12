@@ -90,6 +90,7 @@ class FilmSettings:
     # sparkling or vanishing (Toksvig 2005; Kaplanyan et al. 2016; Tokuyoshi and Kaplanyan 2019)
     specular_aa: bool = True
     specular_aa_max: float = 0.18  # cap on the added GGX alpha^2
+    multi_bounce: bool = True  # occlusion keeps the light that bounces between nearby skin
     pores: bool = True
     pore_cell_m: float = 0.0007  # mean pore spacing
     pore_depth_m: float = 0.00004
@@ -559,6 +560,18 @@ def normal_variance(N, nlen, ssaa: int):
     return toksvig + 2.0 * deriv
 
 
+def multi_bounce(visibility, albedo):
+    """Ambient visibility with interreflections from surfaces of this albedo put back
+    (Jimenez et al. 2016's fit to path-traced references); visibility (..., 1 or 3)."""
+    import torch
+
+    a = 2.0404 * albedo - 0.3324
+    b = -4.7951 * albedo + 0.6417
+    c = 2.7552 * albedo + 0.6903
+    v = visibility
+    return torch.maximum(v, ((a * v + b) * v + c) * v)
+
+
 def widen(rough, extra):
     """Perceptual roughness with extra GGX alpha^2 added."""
     a = rough.clamp_min(0.0) ** 2
@@ -796,6 +809,11 @@ def shade_gbuffer(gb: GBuffer, lighting: Lighting, shadows: ShadowSet | None, st
             sden = sden + ws
         ao_d = torch.where(den > 1e-8, num / den.clamp_min(1e-8), torch.ones_like(num))
         ao_s = torch.where(sden > 1e-8, snum / sden.clamp_min(1e-8), torch.ones_like(snum))
+        if st.multi_bounce:
+            # occluded directions see more skin, which is lit too: light bounces back in
+            # (Jimenez et al. 2016, "Practical real-time strategies for accurate indirect occlusion")
+            ao_d = multi_bounce(ao_d, albedo)
+            ao_s = multi_bounce(ao_s[..., None], f0[..., None].expand(*f0.shape, 1))[..., 0]
     E = E_env * ao_d
     aa = torch.where(hit, aa.clamp(0, st.specular_aa_max), torch.zeros_like(aa))
     bufs["spec_aa"] = aa

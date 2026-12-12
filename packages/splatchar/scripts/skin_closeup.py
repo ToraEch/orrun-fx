@@ -45,6 +45,7 @@ BEFORE = dict(  # the go/no-go (PR 33) film settings
     skin_roughness=(0.42, 0.75),
     wrinkle_depth_m=0.00003,
     specular_aa=False,
+    multi_bounce=False,
 )
 ROUGH_BEFORE, ROUGH_AFTER = 0.5, 0.6  # perceptual skin roughness (after: Weyrich et al. 2006, m 0.3-0.45)
 
@@ -294,6 +295,10 @@ def main() -> None:
                 imgs["cycles"], alphas["cycles"] = ref, cr["alpha"]
                 if "passes" in cr:
                     bufs["cycles"] = cr["passes"]
+                    if a.dump_buffers:
+                        np.savez_compressed(
+                            out / f"cycles_{stem}_buffers.npz", alpha=cr["alpha"], image=cr["image"], **cr["passes"]
+                        )
                 entry["cycles"] = {"seconds": cr["seconds"], "log": cr["log"]}
             else:
                 entry["cycles"] = {k: v for k, v in cr.items() if k != "image"}

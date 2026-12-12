@@ -184,27 +184,31 @@ The go/no-go said NOT YET for splats as the hero look up close: speckle, glassy 
 4. **Denser surfels where the skin curves.** `surfels.detail_density` gives triangles whose radius of curvature is under four surfel widths up to 16 times the surfels (a quarter of the size); the total stays the same.
 5. **Shadow specks on the CPU path.** The numpy G-buffer now drops splats behind the first surface like the gsplat one, which removed self-shadowing specks beside the nose.
 
-**First results (CPU, 480 x 270, 600k surfels, Cycles at 64 spp, MHR LOD 1 at rest).** The GPU run at 1080p replaces these.
+**Results on an RTX 4090 (gpu-hero run 48949068818, 1080p, 2x2 supersampled, 600k surfels, Cycles 256 spp OptiX).** Images: `images/closeup/compare_*.jpg` (before, after, polygon twin, Cycles); the CPU run at 480 x 270 is in `images/closeup/cpu/` and agrees.
 
 | Shot | Row | Before | After | Polygon twin | Cycles |
 | --- | --- | --- | --- | --- | --- |
-| Close-up, studio | PSNR / SSIM vs Cycles | 27.4 dB / 0.880 | 30.9 dB / 0.947 | 30.5 dB / 0.958 | ref |
-| | wet | 0.016 | 0.0045 | | 0.0055 |
-| | glassy (spec share) | 0.075 | 0.057 | | 0.063 |
-| | highlight peak | 0.92 | 0.28 | | 0.28 |
-| | speckle | 0.0083 | 0.0093 | | 0.0121 |
-| Close-up, sunset | PSNR / SSIM vs Cycles | 24.5 dB / 0.895 | 24.4 dB / 0.941 | 24.3 dB / 0.947 | ref |
-| | wet | 0.053 | 0.013 | | 0.016 |
-| | glassy (spec share) | 0.150 | 0.106 | | 0.127 |
-| | highlight peak | 2.93 | 0.99 | | 1.11 |
-| Face, studio | PSNR / SSIM vs Cycles | 27.5 dB / 0.897 | 29.2 dB / 0.951 | 28.9 dB / 0.960 | ref |
-| | wet | 0.026 | 0.0070 | | 0.0083 |
+| Close-up, studio | PSNR / SSIM vs Cycles | 27.3 dB / 0.937 | 30.5 dB / 0.967 | 30.1 dB / 0.969 | ref |
+| | wet | 0.0126 | 0.0028 | | 0.0034 |
+| | glassy (spec share) | 0.073 | 0.056 | | 0.063 |
+| | highlight peak | 0.94 | 0.29 | | 0.29 |
+| | speckle | 0.0052 | 0.0028 | | 0.0037 |
+| Close-up, sunset | PSNR / SSIM vs Cycles | 24.8 dB / 0.935 | 24.7 dB / 0.955 | 24.6 dB / 0.955 | ref |
+| | wet | 0.032 | 0.0068 | | 0.0084 |
+| | glassy (spec share) | 0.147 | 0.106 | | 0.128 |
+| | highlight peak | 2.86 | 0.99 | | 1.12 |
+| Face, studio | PSNR / SSIM vs Cycles | 27.5 dB / 0.932 | 29.1 dB / 0.960 | 28.8 dB / 0.966 | ref |
+| | wet | 0.030 | 0.0063 | | 0.0056 |
 
-What it shows: wet and glassy are gone. The S1 skin's highlights are a little softer than Cycles' (wet, peak and sheen all slightly lower, where before they were 3 to 4 times higher), and with the creases back the splats match the polygon twin against Cycles on PSNR and come within 0.01 on SSIM, where the go/no-go had them 2.3 dB behind. Images: `images/closeup/cpu/compare_*.jpg` (before, after, polygon, Cycles).
+Film render of a 1080p close-up: 1.9 to 2.4 s with shadow maps (Cycles: 7 to 10 s at 256 spp on the same 4090).
+
+What it shows: wet and glassy are gone. Highlights went from 3 to 4 times Cycles' to within about 20% of it (a little softer), speckle is now at or under the reference, and with the creases back the splats match the polygon twin against Cycles (PSNR equal or better, SSIM within 0.006), where the go/no-go had them 2.3 dB behind.
+
+**Bounce light.** The remaining gap was light level: under sky light the film renderer was 16% darker than Cycles in diffuse (studio 3%, sunset 20%), because ambient occlusion removed the light that bounces between nearby skin. Multi-bounce occlusion (Jimenez et al. 2016) puts it back: on the CPU close-ups, overcast went from 0.84 to 0.90 of Cycles' diffuse and the sunset close-up from 24.5 to 26.0 dB (polygon twin 26.3).
 
 **Still short of film, honestly:**
 
-- Under the low sun both our renderers are darker and harder than Cycles (24 dB for splats and polygons alike): Cycles carries more light through the skin and bounces more. That is the film shader's SSS and indirect light, not splats. It is the next S1 item.
+- Under the low sun both our renderers are still darker than Cycles (diffuse 0.83 of it after multi-bounce occlusion), and environment reflections are 0.64 to 0.71 of Cycles': Cycles carries light across the shadow edge and through thin parts (nose, ears) with random-walk SSS, and its environment specular is exact where ours is a split-sum on spherical harmonics. That is the film shader, not splats (the polygon twin shares it).
 - Speckle is a little under Cycles: the Cycles reference's per-vertex colour and Perlin wrinkles are not pixel-identical to ours, so the speckle row is a sanity check, not a target.
 - Eyes, hair, peach fuzz, thin-part transmission (ears) and motion stability are untested, as before. The AI colour source is the painter thread's.
 
