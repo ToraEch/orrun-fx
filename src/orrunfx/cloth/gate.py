@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Phase-2 cloth gate, built and run through MCP calls only.
 
-    python -m orrunfx.cloth.gate [--seconds 3.5] [--device cuda:0] [--resolution 0.03] [--backend zozo]
+    python -m orrunfx.cloth.gate [--seconds 5] [--device cuda:0] [--resolution 0.03] [--backend zozo]
 
 A two-panel tunic is sewn from flat patterns onto a torso stand-in that then
 sways and turns; two leather straps riveted to the torso carry a brass
@@ -21,7 +21,7 @@ import numpy as np
 from ..gate import _call, _rotate_inv
 
 
-async def run_gate(seconds: float = 3.5, device: str | None = None, resolution: float = 0.03, motion: bool = True,
+async def run_gate(seconds: float = 5.0, device: str | None = None, resolution: float = 0.03, motion: bool = True,
                    backend: str | None = None):  # fmt: skip
     from ..mcp.server import create_server
 
@@ -102,6 +102,8 @@ def check(engine, stats, track) -> list[tuple[str, bool, str]]:
                 f"mean tension brass {tr:.2f} N (weight {wr:.2f} N), plastic {tl_:.2f} N (weight {wl:.2f} N), last 1 s"))  # fmt: skip
     zr, zl = float(last[:, 2].mean()), float(last[:, 3].mean())
     root = engine.scene.straps[0].start[2] + (tq[2] - torso.keys[0].position[2])
+    # The body stops at 2.3 s; the gate runs 5 s so the last second is measured once the swing has died
+    # down (at 3.5 s the brass buckle was still swinging, and read 0.79 to 0.93 m between GPU runs).
     # The heavy brass buckle must settle well below its strap root. The light plastic one
     # keeps whipping around after the body stops (stiff leather is under-converged, see
     # docs/CLOTH.md), and where it is at a given moment differs between machines, so it
@@ -124,7 +126,7 @@ def _stretch_percentile(cloth, name: str, q: float) -> float:
 
 def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--seconds", type=float, default=3.5)
+    ap.add_argument("--seconds", type=float, default=5.0)
     ap.add_argument("--device", default=None)
     ap.add_argument("--resolution", type=float, default=0.03)
     ap.add_argument("--backend", default=None, help="cloth backend: auto (default), zozo or vbd")

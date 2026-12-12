@@ -32,6 +32,10 @@ CUTOFF_SIGMA = 3.0
 class Material:
     albedo: tuple[float, float, float] = (0.8, 0.8, 0.8)
     emission: tuple[float, float, float] = (0.0, 0.0, 0.0)
+    # Spectral renders only (R2): a blackbody emitter of this temperature in kelvin (e.g. 2856 = CIE
+    # illuminant A, tungsten), normalised to luminance max(emission). 0 = the RGB emission as a spectrum
+    # (D65 white). RGB renders (and Cycles) use the RGB of that blackbody instead.
+    blackbody_k: float = 0.0
 
     @property
     def is_emissive(self) -> bool:
@@ -150,8 +154,9 @@ class Scene:
     environment: tuple[float, float, float] = (0.0, 0.0, 0.0)  # constant background radiance
     max_bounces: int = 8
 
-    def add_material(self, albedo=(0.8, 0.8, 0.8), emission=(0.0, 0.0, 0.0)) -> int:
-        self.materials.append(Material(tuple(map(float, albedo)), tuple(map(float, emission))))
+    def add_material(self, albedo=(0.8, 0.8, 0.8), emission=(0.0, 0.0, 0.0), blackbody_k: float = 0.0) -> int:
+        """A blackbody emitter: ``emission=(L, L, L)`` sets its luminance, ``blackbody_k`` its temperature."""
+        self.materials.append(Material(tuple(map(float, albedo)), tuple(map(float, emission)), float(blackbody_k)))
         return len(self.materials) - 1
 
     def add_mesh(self, name: str, vertices, triangles, material: int = 0) -> Mesh:
@@ -209,7 +214,8 @@ class Scene:
         cam = meta["camera"]
         scene = Scene(
             camera=Camera(**{k: tuple(v) if isinstance(v, list) else v for k, v in cam.items()}),
-            materials=[Material(tuple(m["albedo"]), tuple(m["emission"])) for m in meta["materials"]],
+            materials=[Material(tuple(m["albedo"]), tuple(m["emission"]), float(m.get("blackbody_k", 0.0)))
+                       for m in meta["materials"]],
             environment=tuple(meta["environment"]),
             max_bounces=int(meta["max_bounces"]),
         )

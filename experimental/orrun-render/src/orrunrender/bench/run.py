@@ -13,6 +13,11 @@ For each scene it renders:
 3. throughput (samples per pixel per second) for both.
 The furnace scenes are scored against their exact answer: target 1.
 
+Spectral (R2), against Mitsuba 3's spectral renderer as ground truth (target 7):
+- the colour chart under daylight (D65) and under tungsten (a 2856 K blackbody): mean and worst
+  CIEDE2000 over the 24 patches for Orrun Render's spectral mode, its RGB mode and Cycles (both RGB);
+- the Cornell box in spectral mode: FLIP and brightness against Mitsuba.
+
 Writes ``report.json``, ``report.md``, float images (.npy) and side-by-side PNGs to ``--out``.
 """
 
@@ -32,6 +37,7 @@ from ..render import Renderer
 from . import scenes as S
 
 # target bars from the design page
+SPECTRAL_MAX_MEAN_DE = 1.0
 FURNACE_MAX_ERR = 0.005
 AGREE_MAX_FLIP = 0.03
 NOISE_MAX_RATIO = 2.0 / 3.0
@@ -96,6 +102,46 @@ def compare_case(name: str, res: int, ref_spp: int, seconds: float, device: str 
     return row
 
 
+def chart_delta_e(img: np.ndarray, ref: np.ndarray, scene) -> np.ndarray:
+    """CIEDE2000 per patch; both images take their white level from the reference's white patch."""
+    centres = S.chart_patch_centres(scene)
+    a, b = M.patch_means(img, centres, 2), M.patch_means(ref, centres, 2)
+    white_y = float(b[18] @ [0.2126, 0.7152, 0.0722]) / 0.9  # patch 19 is ~90% white
+    return M.delta_e2000(M.srgb_to_lab(a, white_y), M.srgb_to_lab(b, white_y))
+
+
+def spectral_cases(res: int, spp: int, device: str | None, with_cycles: bool, out: Path) -> list[dict]:
+    from . import mitsuba as MB  # noqa: PLC0415
+
+    rows = []
+    for light in ("d65", "a"):
+        scene = S.chart(width=res * 3 // 2, height=res, light=light)
+        ref = MB.render(scene, spp=spp, seed=1)
+        rs = Renderer(scene, device=device, spectral=True)
+        ours = rs.render(spp, seed=1)
+        rgb = Renderer(scene, device=device).render(spp, seed=1)
+        row = {"scene": f"chart_{light}", "spp": spp, "mitsuba_variant": ref.variant,
+               "orrun_spectral_seconds": rs.stats.seconds, "mitsuba_seconds": ref.seconds}
+        for name, img in (("orrun_spectral", ours), ("orrun_rgb", rgb)):
+            de = chart_delta_e(img, ref.image, scene)
+            row[f"{name}_mean_de"], row[f"{name}_max_de"] = float(de.mean()), float(de.max())
+        if with_cycles:
+            from . import cycles  # noqa: PLC0415
+
+            cy = cycles.render(scene, spp=spp, seed=1).image
+            de = chart_delta_e(cy, ref.image, scene)
+            row["cycles_mean_de"], row["cycles_max_de"] = float(de.mean()), float(de.max())
+        row["pass"] = row["orrun_spectral_mean_de"] <= SPECTRAL_MAX_MEAN_DE
+        M.write_png(out / f"chart_{light}_orrun_vs_mitsuba.png", M.to_srgb8(np.concatenate([ours, ref.image], axis=1)))
+        rows.append(row)
+    scene = S.cornell(width=res, height=res)
+    ref = MB.render(scene, spp=spp, seed=1)
+    ours = Renderer(scene, device=device, spectral=True).render(spp, seed=1)
+    rows.append({"scene": "cornell_spectral", "spp": spp, "mitsuba_variant": ref.variant,
+                 "flip": M.flip(ours, ref.image), "brightness_diff": M.mean_abs_rel(ours, ref.image)})
+    return rows
+
+
 def report_md(report: dict) -> str:
     lines = ["# Orrun Render vs Cycles", "", f"Machine: {report['machine']}", ""]
     lines += ["| Scene | FLIP (target <= 0.03) | Brightness diff | Ours spp/s | Cycles spp/s | Equal-time noise, ours / Cycles (target <= 0.67) |",
@@ -105,6 +151,17 @@ def report_md(report: dict) -> str:
         nr = f"{r['noise_ratio']:.2f}" if "noise_ratio" in r else "not run"
         lines.append(f"| {r['scene']} | {flip} | {100 * r['brightness_diff']:.2f}% | {r['orrun_spp_per_s']:.1f} | "
                      f"{r['cycles_spp_per_s']:.1f} | {nr} |")
+    if report.get("spectral"):
+        lines += ["", "Spectral, against Mitsuba 3 (CIEDE2000 over the 24 chart patches, mean / worst; target mean <= 1):", "",
+                  "| Scene | Orrun spectral | Orrun RGB | Cycles (RGB) |", "| --- | --- | --- | --- |"]
+        for r in report["spectral"]:
+            if r["scene"].startswith("chart"):
+                cyc = f"{r['cycles_mean_de']:.2f} / {r['cycles_max_de']:.2f}" if "cycles_mean_de" in r else "not run"
+                lines.append(f"| {r['scene']} | {r['orrun_spectral_mean_de']:.2f} / {r['orrun_spectral_max_de']:.2f} | "
+                             f"{r['orrun_rgb_mean_de']:.2f} / {r['orrun_rgb_max_de']:.2f} | {cyc} |")
+            else:
+                flip = "n/a" if r["flip"] is None else f"{r['flip']:.4f}"
+                lines.append(f"| {r['scene']} (FLIP, brightness) | {flip}, {100 * r['brightness_diff']:.2f}% | | |")
     lines += ["", "| Furnace | Error (target <= 0.5%) |", "| --- | --- |"]
     for f in report["furnace"]:
         lines.append(f"| {f['scene']} | {100 * f['error']:.3f}% {'pass' if f['pass'] else 'FAIL'} |")
@@ -120,13 +177,16 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--furnace-spp", type=int, default=256)
     ap.add_argument("--device", default=None, help="Warp device for Orrun Render (cpu, cuda:0); default: best")
     ap.add_argument("--cycles-device", default="GPU", help="GPU (OptiX first) or CPU")
-    ap.add_argument("--no-cycles", action="store_true", help="only the furnace tests")
+    ap.add_argument("--no-cycles", action="store_true", help="skip everything that needs Cycles")
+    ap.add_argument("--no-spectral", action="store_true", help="skip the Mitsuba 3 spectral checks")
+    ap.add_argument("--spectral-spp", type=int, default=4096)
     ap.add_argument("--out", default="bench-out")
     a = ap.parse_args(argv)
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
     report = {"machine": f"{platform.node()} {platform.platform()} py{sys.version.split()[0]}",
-              "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "compare": [], "furnace": []}
+              "started": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "compare": [], "furnace": [],
+              "spectral": []}
     for kind, alb in (("mesh", 0.8), ("mesh", 1.0), ("gaussian", 0.8), ("gaussian", 1.0), ("surfel", 1.0)):
         report["furnace"].append(furnace_case(kind, alb, 64, a.furnace_spp, a.device))
         print(report["furnace"][-1], flush=True)
@@ -134,6 +194,10 @@ def main(argv: list[str] | None = None) -> int:
         for name in a.scenes:
             report["compare"].append(compare_case(name, a.res, a.ref_spp, a.seconds, a.device, a.cycles_device, out))
             print(report["compare"][-1], flush=True)
+    if not a.no_spectral:
+        report["spectral"] = spectral_cases(a.res // 2, a.spectral_spp, a.device, not a.no_cycles, out)
+        for r in report["spectral"]:
+            print(r, flush=True)
     (out / "report.json").write_text(json.dumps(report, indent=1))
     (out / "report.md").write_text(report_md(report))
     print(report_md(report))

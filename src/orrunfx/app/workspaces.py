@@ -46,20 +46,23 @@ class Workspace:
 WORKSPACES: tuple[Workspace, ...] = (
     Workspace("Layout", "view3d", "Build and simulate the scene: objects, nodes and the timeline",
               ("Outliner", "Properties", "Activity", "Agent", "Node Editor"), shortcut="Ctrl+1"),
+    Workspace("Character", "outliner_ob_armature",
+              "Make characters: shape the body and face, pick hero or background, make background batches",
+              ("Outliner", "Character", "Create"), group="character", shortcut="Ctrl+2"),
     Workspace("Poly", "outliner_ob_mesh",
               "Characters as polygon meshes: the posed mesh for Cycles finals, Substance and cloth colliders",
               ("Outliner", "Character", "Properties"), group="character", pipeline="poly", show="mesh",
-              shortcut="Ctrl+2"),
+              shortcut="Ctrl+3"),
     Workspace("Splat", "outliner_ob_pointcloud",
               "Characters as splats: the posed surfels for the splat renderer, the painter and field modeling",
               ("Outliner", "Character", "Properties"), group="character", pipeline="splat", show="surfels",
-              shortcut="Ctrl+3"),
+              shortcut="Ctrl+4"),
     Workspace("Cloth", "mod_cloth", "Cloth workspace arrives with cloth in the viewport", (), group="shot",
               enabled=False),
     Workspace("FX", "mod_physics", "Effects: the node network and its parameters",
-              ("Outliner", "Properties", "Agent", "Node Editor"), group="shot", shortcut="Ctrl+4"),
+              ("Outliner", "Properties", "Agent", "Node Editor"), group="shot", shortcut="Ctrl+5"),
     Workspace("Review", "render_animation", "Watch the shot: the viewport and timeline only", (), group="shot",
-              shortcut="Ctrl+5"),
+              shortcut="Ctrl+6"),
 )
 
 BY_NAME = {w.name: w for w in WORKSPACES}

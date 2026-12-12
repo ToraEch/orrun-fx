@@ -48,6 +48,7 @@ from ..core.commands import PRESETS, CommandError, Engine
 from . import workspaces as WS
 from .agent_panel import AgentLink, AgentPanel, changes_scene
 from .character_panel import CharacterPanel
+from .create_panel import CreatePanel, NewCharacterDialog
 from .icons import icon
 from .node_editor import NodeView
 from .palette import CommandPalette, Entry
@@ -82,7 +83,12 @@ def make_viewport():
 WORKSPACES = tuple(w.name for w in WS.WORKSPACES)  # table and docs: workspaces.py, docs/WORKSPACES.md
 # Panels each workspace shows until the user rearranges it (then their layout is kept).
 WORKSPACE_DOCKS = {w.name: w.docks for w in WS.enabled()}
-LAYOUT_VERSION = 2  # bump when the set of docks changes, so layouts saved by older builds are not restored
+# character creation commands of the shared character core (docs/WORKSPACES.md "Creating characters")
+CREATE_READS = ("character_sliders", "character_presets", "character_tiers")
+CREATE_EDITS = ("new_character", "set_character_sliders", "apply_character_preset", "set_character_outputs",
+                "create_character_batch", "reroll_character", "promote_character", "publish_character")
+CREATE_COMMANDS = CREATE_READS + CREATE_EDITS
+LAYOUT_VERSION = 3  # bump when the set of docks changes, so layouts saved by older builds are not restored
 VIEWS = (("persp", "view_perspective", "Perspective"), ("front", "axis_front", "Front"),
          ("side", "axis_side", "Side"), ("top", "axis_top", "Top"))  # fmt: skip
 DISPLAY = (("grid", "grid", "Grid"), ("tank", "shading_bbox", "Tank"), ("particles", "particles", "Particles"),
@@ -181,10 +187,21 @@ class MainWindow(QMainWindow):
         self.settings = settings
         self.character_show = "mesh"  # how characters show in the viewport: mesh, surfels or compare
         self.character_info: dict[str, dict] = {}  # what import_character told us, by character name
+        # character creation (W3) needs the creation commands of the shared character core
+        self.can_create = all(hasattr(self.engine, c) for c in CREATE_COMMANDS)
+        self.create_name: str | None = None  # the character the Create area shapes
+        self._live_values: dict[str, float] = {}  # slider moves not yet sent (one send per frame while dragging)
+        self._batch: list[dict] = []
+        self._slider_sends: list[bool] = []  # final flag of each set_character_sliders not yet answered
         self.cook_id = 0
         self.cooking: dict | None = None  # {"id", "target"} while a cook runs
         self.prop_tab = "object"
         self._play_times: list[float] = []
+
+        self._live_timer = QTimer(self)
+        self._live_timer.setSingleShot(True)
+        self._live_timer.setInterval(30)
+        self._live_timer.timeout.connect(self._flush_live)
 
         self.thread = QThread(self)
         self.worker = SimWorker(self.engine)
@@ -220,6 +237,7 @@ class MainWindow(QMainWindow):
         self.palette = CommandPalette(self, self.palette_entries)
         self._update_undo_buttons()
         self._show_pipeline()
+        self._fill_create()
         self._restore_settings()
 
     # -- actions (menus, shortcuts and the palette share them) ------------------------------
@@ -279,6 +297,9 @@ class MainWindow(QMainWindow):
         A("Delete", self.delete_selected, QKeySequence.Delete)
         self.act_import_character = A("Import Character…", self.import_character, "Ctrl+I", "import",
                                       tip="Import a character package: both its outputs come from the same body")
+        self.act_new_character = A("New Character…", self.new_character, "Ctrl+Shift+N", "outliner_ob_armature",
+                                   tip="Make a character from the base body: shape it, then use it as Poly or Splat")
+        self.act_new_character.setEnabled(self.can_create)
         A("Next Workspace", lambda: self.set_workspace(WS.neighbour(self.workspace, 1)), "Ctrl+PgDown")
         A("Previous Workspace", lambda: self.set_workspace(WS.neighbour(self.workspace, -1)), "Ctrl+PgUp")
         for w in WS.enabled():
@@ -314,8 +335,8 @@ class MainWindow(QMainWindow):
             h.addWidget(b)
             return m
 
-        menu("File", [self.act_new, self.act_open, self.act_save, None, self.act_import_character, None,
-                      self.act_quit])
+        menu("File", [self.act_new, self.act_open, self.act_save, None, self.act_new_character,
+                      self.act_import_character, None, self.act_quit])
         menu("Edit", [self.act_undo, self.act_redo, None, self.act_search])
         self.preset_actions: dict[str, QAction] = {}
         group = QActionGroup(self)
@@ -489,6 +510,22 @@ class MainWindow(QMainWindow):
                                          Qt.RightDockWidgetArea)
         self.splitDockWidget(self.outliner_dock, self.character_dock, Qt.Vertical)
         self.character_dock.hide()  # the Layout workspace does not show it
+
+        # create: shape a character's body and face, its tier, background batches (Character workspace)
+        self.create_panel = CreatePanel()
+        self.create_panel.newRequested.connect(lambda: self.new_character() if self.can_create
+                                               else self.import_character())
+        self.create_panel.slidersEdited.connect(self.edit_sliders)
+        self.create_panel.presetApplied.connect(
+            lambda n, pid, amount: self._send_create("apply_character_preset", name=n, preset=pid, amount=amount))
+        self.create_panel.tierPicked.connect(lambda n, t: self._send_create("set_character_outputs", name=n, tier=t))
+        self.create_panel.batchRequested.connect(lambda args: self.make_batch(**args))
+        self.create_panel.rerollRequested.connect(lambda n: self._send_create("reroll_character", name=n))
+        self.create_panel.promoteRequested.connect(lambda n: self._send_create("promote_character", name=n))
+        self.create_panel.publishRequested.connect(lambda n: self._send_create("publish_character", name=n))
+        self.create_dock = self._dock("Create", "sculptmode_hlt", self.create_panel, Qt.LeftDockWidgetArea)
+        self.create_dock.setMinimumWidth(340)
+        self.create_dock.hide()
 
         # activity: every command from the UI and agents (Blender's Info editor)
         self.log = QListWidget()
@@ -1086,7 +1123,7 @@ class MainWindow(QMainWindow):
 
     def docks(self) -> tuple:
         return (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock, self.character_dock,
-                self.agent_dock)
+                self.create_dock, self.agent_dock)
 
     def area_under_cursor(self):
         """The dock the mouse is over, or None (the viewport, timeline or outside the window)."""
@@ -1158,6 +1195,8 @@ class MainWindow(QMainWindow):
             if "Character" in WORKSPACE_DOCKS[name]:  # outliner, character and properties share the column
                 self.resizeDocks([self.outliner_dock, self.character_dock, self.params_dock], [230, 330, 300],
                                  Qt.Vertical)
+            if "Create" in WORKSPACE_DOCKS[name]:
+                self.resizeDocks([self.create_dock], [380], Qt.Horizontal)
         for dock in self.pinned_docks():  # pinned areas stay open in every workspace
             dock.show()
         ws = WS.BY_NAME[name]
@@ -1237,6 +1276,85 @@ class MainWindow(QMainWindow):
     def _on_character_picked(self, name: str) -> None:
         if name in self.engine.scene.object_names() and name != self.selected:
             self.select(name)
+        self._fill_create(name)
+
+    # -- character creation (W3) -----------------------------------------------------------------
+    def _core_names(self) -> list[str]:
+        return [c.name for c in getattr(self.engine.scene, "characters", []) or []]
+
+    def _fill_create(self, name: str | None = None) -> None:
+        """Point the Create area at a core character (the picked one, else the first), or its empty state."""
+        cores = self._core_names() if self.can_create else []
+        name = name if name in cores else self.create_name if self.create_name in cores else (cores or [None])[0]
+        self.create_name = name
+        if name is None:
+            self.create_panel.set_character(None, {}, [], {})
+        else:
+            try:
+                data = self.engine.character_sliders(name)
+                presets = self.engine.character_presets().get("presets", [])
+                tiers = self.engine.character_tiers(name)
+            except Exception as e:  # never let a read take the window down
+                self.status_left.setText(f"⚠ character_sliders: {e}")
+                data, presets, tiers = {}, [], {}
+            self.create_panel.set_character(name, data, presets, tiers)
+        if not self.can_create:  # until then the way in is a character package
+            self.create_panel.new_btn.setText("Import character…   Ctrl I")
+            self.create_panel.empty_text.setText(
+                "Character creation arrives with the shared character core. Until then, import a character "
+                "package (Ctrl+I); it shows in the Poly and Splat workspaces.")
+
+    def _send_create(self, command: str, **args) -> None:
+        if self.can_create:
+            self.send(command, **args)
+
+    def new_character(self, name: str | None = None, **options) -> None:
+        """Make a character from the base body (asks for name, tier, start point and output when name is None)."""
+        if not self.can_create:
+            self.notice("Character creation arrives with the shared character core")
+            return
+        if name is None:
+            taken = set(self.engine.scene.object_names())
+            n = 1
+            while f"character{n}" in taken:
+                n += 1
+            try:
+                presets = self.engine.character_presets().get("presets", [])
+            except Exception:
+                presets = []
+            dlg = NewCharacterDialog(self, f"character{n}", presets, taken)
+            if dlg.exec() != NewCharacterDialog.Accepted:
+                return
+            name, options = dlg.values()
+        self.send("new_character", name=name, **options)
+
+    def edit_sliders(self, name: str, values: dict, final: bool) -> None:
+        """Slider moves from the Create area. While dragging, moves are sent at most once a frame with
+        final=False (the solver shows the shape, no undo step); the release sends final=True (one undo step)."""
+        if not final:
+            self._live_values.update(values)
+            if not self._live_timer.isActive():
+                self._live_timer.start()
+            return
+        self._live_timer.stop()
+        values = {**self._live_values, **values}
+        self._live_values.clear()
+        if self.can_create:
+            self._slider_sends.append(True)
+        self._send_create("set_character_sliders", name=name, values=values, final=True)
+
+    def _flush_live(self) -> None:
+        if self._live_values and self.create_name:
+            if self.pending > 2:  # the worker is behind: wait, so drags never queue up
+                self._live_timer.start()
+                return
+            values, self._live_values = dict(self._live_values), {}
+            self._slider_sends.append(False)
+            self._send_create("set_character_sliders", name=self.create_name, values=values, final=False)
+
+    def make_batch(self, **args) -> None:
+        """Background characters drawn from slider ranges (create_character_batch), one undo step."""
+        self._send_create("create_character_batch", **args)
 
     def _mark_outliner_outputs(self) -> None:
         """In the outliner, each character lists both outputs; the one you are looking at is lit."""
@@ -1387,6 +1505,9 @@ class MainWindow(QMainWindow):
                     hint=tip) for key, _, label, tip in WS.SHOW_MODES if key != self.character_show]
         e.append(Entry("Import character…", "File", self.import_character, "Ctrl+I",
                        hint="A character package: both the Poly and the Splat output come from its body"))
+        e.append(Entry("New character…", "File", lambda: self.new_character(), "Ctrl+Shift+N", enabled=self.can_create,
+                       hint="Make a character from the base body and shape it in the Character workspace"
+                       if self.can_create else "Arrives with the shared character core"))
         e += [Entry(f"Load preset: {p.label}", "Preset", lambda n=n: self.load_preset(n, spacing=self.preset_spacing),
                     hint=p.description) for n, p in PRESETS.items()]
         e += [Entry(f"Select {n}", "Object", lambda n=n: self.select(n)) for n in self.engine.scene.object_names()]
@@ -1553,11 +1674,35 @@ class MainWindow(QMainWindow):
             frames = result["frames"]
             self.notice(f"Imported {result['name']}: {result['triangles']:,} triangles, "
                         + (f"{frames} frames" if frames > 1 else "rest pose"))
+        if name in CREATE_EDITS:
+            self._on_create_done(name, result)
         if name == "step" and self.cooking is not None and not (result or {}).get("cancelled"):
             self._end_cook()
 
+    def _on_create_done(self, name: str, result) -> None:
+        if name == "set_character_sliders" and self._slider_sends and not self._slider_sends.pop(0):
+            return  # a live move: the worker already sent the reshaped frame
+        character = result.get("name") if isinstance(result, dict) else None
+        if name == "create_character_batch":
+            self._batch = list((result or {}).get("summaries", []))
+            self.create_panel.set_batch(self._batch)
+            self.notice(f"Made {len(self._batch)} background characters")
+        elif name == "new_character" and character:
+            self.create_name = character
+            self.notice(f"Made {character}: shape it in the Create area")
+        elif name in ("promote_character", "publish_character") and isinstance(result, dict):
+            self.notice(f"Published {character or ''} to {result.get('package', result.get('path', ''))}".strip())
+        self._refresh_scene()
+        self._refresh_markers()
+        self._update_undo_buttons()
+        if name != "publish_character":
+            self._scene_changed(self.slider.value())  # rebuild, so cached frames carry the new shape
+        self._fill_create(character or self.create_name)
+
     def _on_failed(self, message: str) -> None:
         self.pending = max(0, self.pending - 1)
+        if message.startswith("set_character_sliders:") and self._slider_sends:
+            self._slider_sends.pop(0)
         self.stop()
         if self.cooking is not None:
             self._end_cook()
@@ -1701,6 +1846,7 @@ class MainWindow(QMainWindow):
             self.selected = None
             self.viewport.selected = None
         self.character_panel.set_characters(chars)
+        self._fill_create(self.create_name)
         self._show_pipeline()
         self._fill_props()
 
