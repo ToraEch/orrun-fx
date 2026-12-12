@@ -52,6 +52,7 @@ class TimelineWidget(QWidget):
         self.cooking_to: int | None = None
         self.lanes: list[tuple[str, str]] = []  # (label, colour token) per solver
         self.markers: list[dict] = []  # {"frame", "name", "note"}
+        self.keyframes: list[float] = []  # keys of the node being looked at, drawn as diamonds
         self.fps = 24.0
         self._drag: str | None = None  # "playhead", "in", "out"
 
@@ -173,6 +174,17 @@ class TimelineWidget(QWidget):
             p.setPen(Qt.NoPen)
             p.setBrush(c)
             p.drawPolygon(QPolygonF([QPointF(x, 2), QPointF(x + 7, 5), QPointF(x, 8)]))
+
+        # keyframes of the selected node: diamonds along the bottom of the ruler (Blender's timeline keys)
+        if self.keyframes:
+            p.setPen(QPen(QColor(0, 0, 0, 200), 1))
+            r = 5.0
+            yk = RULER_H - r - 1
+            for f in self.keyframes:
+                xk = self.x_of(f)
+                p.setBrush(QColor("#ffbe33") if f == self._value else QColor(t["text"]))
+                p.drawPolygon(QPolygonF([QPointF(xk, yk - r), QPointF(xk + r, yk), QPointF(xk, yk + r),
+                                         QPointF(xk - r, yk)]))
 
         # playhead
         x = self.x_of(self._value)

@@ -135,6 +135,10 @@ def slider_specs(path: str | Path | None = None) -> list[dict]:
     ids = [s["id"] for s in specs]
     if len(set(ids)) != len(ids):
         raise ValueError("slider ids must be unique")
+    for s in specs:
+        bad = set(s.get("frees", ())) - set(ids)
+        if bad:
+            raise ValueError(f"slider {s['id']} frees unknown sliders {sorted(bad)}")
     return specs
 
 
@@ -212,6 +216,26 @@ class SliderSet:
         v = (self.measure(steps) - self.mean) / self.sd
         return ((v[: len(cols)] - v[len(cols) :]) / (2 * h)).T
 
+    @staticmethod
+    def _step(J, r, weight, tidx, c, lam: float = 1e-4, mu: float = 1e-3) -> np.ndarray:
+        """One Gauss-Newton step: the targets are hard constraints (reached whenever the shape space
+        can), the held sliders are least squares inside what is left, and a little damping plus a weak
+        pull to 0 keeps the step small and the body plausible."""
+        Jt, rt = J[tidx], r[tidx]
+        U, sv, Vt = np.linalg.svd(Jt, full_matrices=True)
+        rank = int((sv > 1e-6 * max(sv.max(), 1e-12)).sum())
+        d0 = Vt[:rank].T @ ((U[:, :rank].T @ rt) / sv[:rank])  # min-norm step that reaches the targets
+        N = Vt[rank:].T  # moves that leave the targets where they are
+        if N.shape[1] == 0:
+            return d0
+        hold = np.flatnonzero(weight > 0)
+        hold = hold[~np.isin(hold, tidx)]
+        w = weight[hold][:, None]
+        A = np.concatenate([w * (J[hold] @ N), np.sqrt(lam + mu) * N])
+        b = np.concatenate([w[:, 0] * (r[hold] - J[hold] @ d0), -np.sqrt(lam) * d0 - mu / np.sqrt(lam + mu) * (c + d0)])
+        z = np.linalg.lstsq(A, b, rcond=None)[0]
+        return d0 + N @ z
+
     def solve(
         self, identity, targets: dict[str, float], hold: bool = True, iterations: int = 4, hold_weight: float = 1.0
     ) -> dict:
@@ -220,6 +244,7 @@ class SliderSet:
         Returns ``identity`` (full list), ``achieved`` (every slider's value) and ``error`` (largest miss
         among the targets, sigmas)."""
         unknown = set(targets) - set(self.ids)
+        targets = dict(targets)
         if unknown:
             raise ValueError(f"unknown sliders {sorted(unknown)}; known: {self.ids}")
         c = self.basis.coefficients(identity)
@@ -233,24 +258,36 @@ class SliderSet:
                 raise ValueError(f"slider {sid}: value must be finite")
             want[k] = float(np.clip(v, lo, hi))
             weight[k] = 10.0
+        for sid in targets:  # sliders that naturally follow a moved one are left free
+            for f in self.specs[self.ids.index(sid)].get("frees", ()):
+                if f in self.ids and f not in targets:
+                    weight[self.ids.index(f)] = 0.0
         if targets:
             cols = np.unique(np.concatenate([self._blocks[self.ids.index(s)] for s in targets]))
         else:
             cols = np.zeros(0, np.int64)
-        if len(cols):
+        tidx = np.array([self.ids.index(t) for t in targets], np.int64)
+        c0, best = c, None
+        # Holding every other slider still can ask for a body outside the shape space (a much bigger
+        # chest with the same waist and hips). Then the holds give way, step by step, until the target
+        # is reached inside the coefficient limits; the closest attempt wins if none reaches it.
+        for relax in (1.0, 0.5, 0.25, 0.1, 0.0) if len(cols) else (1.0,):
+            c = c0.copy()
+            w = weight * relax
+            w[tidx] = weight[tidx]
             for _ in range(iterations):
                 J = self._jacobian(c, cols)
                 r = want - self.values(c)
-                if np.abs(r * (weight > 0)).max() < 1e-5:
+                if np.abs(r * (w > 0)).max() < 1e-5:
                     break
-                A = J * weight[:, None]
-                # small damping keeps the solve well posed; a weak pull to 0 keeps bodies plausible
-                lam, mu = 1e-4, 1e-3
-                M = A.T @ A + (lam + mu) * np.eye(len(cols))
-                d = np.linalg.solve(M, A.T @ (r * weight) - mu * c[cols])
-                c[cols] = np.clip(c[cols] + d, -CLAMP, CLAMP)
-        got = self.values(c)
-        err = max((abs(got[self.ids.index(s)] - want[self.ids.index(s)]) for s in targets), default=0.0)
+                c[cols] = np.clip(c[cols] + self._step(J, r, w, tidx, c[cols]), -CLAMP, CLAMP)
+            got = self.values(c)
+            err = max((abs(got[k] - want[k]) for k in tidx), default=0.0)
+            if best is None or err < best[0] - 1e-6:
+                best = (err, c, got)
+            if err < 0.02:
+                break
+        err, c, got = best
         return {
             "identity": [round(float(x), 6) for x in c],
             "achieved": {i: round(float(v), 4) for i, v in zip(self.ids, got, strict=True)},

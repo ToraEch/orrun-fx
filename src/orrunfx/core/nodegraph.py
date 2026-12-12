@@ -27,12 +27,14 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import random
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from ..scene.scene import FluidBlock, RigidBox, Scene, Tank
+from . import animation as A
 from . import params as P
 from .geometry import GeometryError
 from .params import ParamSpec
@@ -141,6 +143,12 @@ class Ctx:
     """What a cook function may know besides its inputs and parameters."""
 
     node_id: str
+    frame: float = 0.0
+    fps: float = 24.0
+
+    @property
+    def time(self) -> float:
+        return self.frame / self.fps
 
 
 def node(name: str, label: str, category: str, cls: str, *, inputs=(), outputs=(), params=None, defaults=None,
@@ -428,6 +436,8 @@ class Graph:
         self._node(node_id)
         del self.nodes[node_id]
         self.data["links"] = [e for e in self.links if node_id not in (e["from"], e["to"])]
+        if self.data.get("display") == node_id:
+            self.data.pop("display")
 
     def set_param(self, node_id: str, param: str, value: Any) -> None:
         n = self._node(node_id)
@@ -441,6 +451,224 @@ class Graph:
         except (ValueError, TypeError) as e:
             raise GraphError(str(e)) from None
         return value
+
+    # -- flags (display, bypass, template) ---------------------------------------------------------------
+    FLAGS = ("display", "bypass", "template")
+
+    def set_flag(self, node_id: str, flag: str, on: bool = True) -> None:
+        """display: the one node the viewport shows (its geometry or objects); bypass: the node passes its
+        first matching input straight through, as if it were not there; template: shown in the viewport as a
+        faint wireframe for reference (any number of nodes)."""
+        if flag not in self.FLAGS:
+            raise GraphError(f"unknown flag {flag!r}; flags are {', '.join(self.FLAGS)}")
+        if not isinstance(on, bool):
+            raise GraphError("a flag is true or false")
+        n = self._node(node_id)
+        t = self.type_of(node_id)
+        if flag == "display":
+            if on and not any(s.type in ("geometry", "objects") for s in t.outputs):
+                raise GraphError(f"{t.label} has no geometry or objects to display")
+            if on:
+                self.data["display"] = node_id
+            elif self.data.get("display") == node_id:
+                self.data.pop("display")
+            return
+        if flag == "bypass" and on and t.category in ("solver", "output"):
+            raise GraphError(f"a {t.label} cannot be bypassed; disconnect it instead")
+        if flag == "template" and on and not any(s.type in ("geometry", "objects") for s in t.outputs):
+            raise GraphError(f"{t.label} has no geometry or objects to show as a template")
+        f = n.setdefault("flags", {})
+        if on:
+            f[flag] = True
+        else:
+            f.pop(flag, None)
+            if not f:
+                n.pop("flags")
+
+    def flag(self, node_id: str, flag: str) -> bool:
+        if flag == "display":
+            return self.data.get("display") == node_id
+        return bool(self._node(node_id).get("flags", {}).get(flag))
+
+    def display_node(self) -> str | None:
+        d = self.data.get("display")
+        return d if d in self.nodes else None
+
+    def templates(self) -> list[str]:
+        return [k for k, n in self.nodes.items() if n.get("flags", {}).get("template")]
+
+    # -- animation (keyframes and expressions) -----------------------------------------------------------
+    def _channel(self, node_id: str, channel: str) -> tuple[ParamSpec, int | None]:
+        """Check that a channel names an animatable number on the node: (its spec, component)."""
+        t = self.type_of(node_id)
+        try:
+            param, comp = A.split_channel(channel)
+        except A.AnimationError as e:
+            raise GraphError(str(e)) from None
+        if param not in t.params:
+            raise GraphError(f"{t.label} has no parameter {param!r}; it has {sorted(t.params)}")
+        spec = t.params[param]
+        if spec.choices or spec.text or spec.toggle:
+            raise GraphError(f"{node_id}.{param} is not a number, so it cannot be animated")
+        if spec.vector and comp is None:
+            raise GraphError(f"{node_id}.{param} is a vector: animate one component, {param}.x, {param}.y or {param}.z")
+        if not spec.vector and comp is not None:
+            raise GraphError(f"{node_id}.{param} is a single number: use the channel {param!r}")
+        return spec, comp
+
+    def _check_value(self, node_id: str, channel: str, spec: ParamSpec, value: float, frame=None) -> float:
+        at = f" at frame {frame:g}" if frame is not None else ""
+        if not isinstance(value, (int, float)) or isinstance(value, bool) or not math.isfinite(value):
+            raise GraphError(f"{node_id}.{channel}{at}: {value!r} is not a finite number")
+        if not spec.min <= value <= spec.max:
+            raise GraphError(f"{node_id}.{channel} = {value:g}{at} is outside its limits "
+                             f"[{P._fmt(spec.min)}, {P._fmt(spec.max)}] {spec.unit}".rstrip())
+        return int(round(value)) if spec.integer else value
+
+    def set_keyframe(self, node_id: str, channel: str, frame: float, value: float, interp: str = "smooth") -> list:
+        spec, _ = self._channel(node_id, channel)
+        self._check_value(node_id, channel, spec, value, frame)
+        n = self._node(node_id)
+        try:
+            keys = A.set_key(n.get("anim", {}).get(channel, []), frame, value, interp)
+        except A.AnimationError as e:
+            raise GraphError(f"{node_id}.{channel}: {e}") from None
+        n.setdefault("anim", {})[channel] = keys
+        return keys
+
+    def delete_keyframe(self, node_id: str, channel: str, frame: float) -> list:
+        self._channel(node_id, channel)
+        n = self._node(node_id)
+        keys = n.get("anim", {}).get(channel, [])
+        if not any(k[0] == frame for k in keys):
+            raise GraphError(f"{node_id}.{channel} has no keyframe at frame {frame:g}; keys are at "
+                             f"{[k[0] for k in keys] or 'no frames'}")
+        keys = [k for k in keys if k[0] != frame]
+        self._store_keys(n, channel, keys)
+        return keys
+
+    def set_keys(self, node_id: str, channel: str, keys: list) -> list:
+        """Replace a channel's keyframes (the curve editor's drag)."""
+        spec, _ = self._channel(node_id, channel)
+        try:
+            keys = A.check_keys([list(k) for k in keys])
+        except A.AnimationError as e:
+            raise GraphError(f"{node_id}.{channel}: {e}") from None
+        for f, v, _i in keys:
+            self._check_value(node_id, channel, spec, v, f)
+        self._store_keys(self._node(node_id), channel, keys)
+        return keys
+
+    @staticmethod
+    def _store_keys(n: dict, channel: str, keys: list) -> None:
+        if keys:
+            n.setdefault("anim", {})[channel] = keys
+        else:
+            n.get("anim", {}).pop(channel, None)
+            if not n.get("anim"):
+                n.pop("anim", None)
+
+    def set_expression(self, node_id: str, channel: str, text: str) -> None:
+        """Give a channel an expression; empty text removes it. The expression is checked by evaluating it
+        at frame 0, so a typo, an unknown name or a loop of ch() references is refused here."""
+        self._channel(node_id, channel)
+        n = self._node(node_id)
+        if not text or not text.strip():
+            n.get("expr", {}).pop(channel, None)
+            if not n.get("expr"):
+                n.pop("expr", None)
+            return
+        try:
+            A.parse(text)
+        except A.AnimationError as e:
+            raise GraphError(f"{node_id}.{channel}: {e}") from None
+        old = n.get("expr", {}).get(channel)
+        n.setdefault("expr", {})[channel] = text.strip()
+        try:
+            self.params_at(node_id, 0.0)
+        except GraphError:
+            if old is None:
+                n["expr"].pop(channel)
+                if not n["expr"]:
+                    n.pop("expr")
+            else:
+                n["expr"][channel] = old
+            raise
+
+    def clear_animation(self, node_id: str, channel: str | None = None) -> None:
+        n = self._node(node_id)
+        if channel is None:
+            n.pop("anim", None)
+            n.pop("expr", None)
+            return
+        self._channel(node_id, channel)
+        self._store_keys(n, channel, [])
+        n.get("expr", {}).pop(channel, None)
+        if not n.get("expr"):
+            n.pop("expr", None)
+
+    def animated(self, node_id: str) -> bool:
+        n = self._node(node_id)
+        return bool(n.get("anim") or n.get("expr"))
+
+    def channel_value(self, node_id: str, channel: str, frame: float, fps: float = 24.0, _stack=()) -> float:
+        """One channel's value at a frame: keyframes (or the plain value), then the expression on top."""
+        spec, comp = self._channel(node_id, channel)
+        n = self._node(node_id)
+        here = f"{node_id}.{channel}"
+        if here in _stack:
+            raise GraphError(f"expressions refer to each other in a loop: {' -> '.join((*_stack, here))}")
+        param = A.split_channel(channel)[0]
+        keys = n.get("anim", {}).get(channel)
+        if keys:
+            value = A.evaluate_keys(keys, frame)
+        else:
+            plain = n["params"][param]
+            value = plain[comp] if comp is not None else plain
+        text = n.get("expr", {}).get(channel)
+        if text:
+            def ch(ref: str) -> float:
+                try:
+                    node, chan = _split_ref(ref, self)
+                    return self.channel_value(node, chan, frame, fps, (*_stack, here))
+                except GraphError as e:
+                    raise A.RefError(str(e)) from None
+
+            try:
+                value = A.parse(text).evaluate({"F": frame, "T": frame / fps, "FPS": fps, "value": value}, ch)
+            except A.AnimationError as e:
+                raise GraphError(f"{here}: {e}") from None
+            except A.RefError as e:
+                if _stack:
+                    raise
+                raise GraphError(str(e)) from None
+        return self._check_value(node_id, channel, spec, value, frame)
+
+    def params_at(self, node_id: str, frame: float, fps: float = 24.0) -> dict:
+        """A node's parameters at a frame, with keyframes and expressions applied (plain JSON values)."""
+        n = self._node(node_id)
+        params = n["params"]
+        chans = set(n.get("anim", {})) | set(n.get("expr", {}))
+        if not chans:
+            return params
+        out = dict(params)
+        for chan in sorted(chans):
+            param, comp = A.split_channel(chan)
+            v = self.channel_value(node_id, chan, frame, fps)
+            if comp is None:
+                out[param] = v
+            else:
+                vec = list(out[param])
+                vec[comp] = v
+                out[param] = vec
+        return out
+
+    def time_dependent(self, node_id: str) -> bool:
+        """Whether the node's parameters can change with the frame (keys that differ, or an expression)."""
+        n = self._node(node_id)
+        if n.get("expr"):
+            return True
+        return any(len({k[1] for k in keys}) > 1 for keys in n.get("anim", {}).values())
 
     def connect(self, source: str, output: str, target: str, input: str, mode: str | None = None) -> dict:
         out, inp = self.type_of(source).output(output), self.type_of(target).input(input)
@@ -506,8 +734,30 @@ class Graph:
                 raise GraphError(f"node {k!r}: parameters {sorted(n.get('params', {}))} do not match {sorted(t.params)}")
             for p, v in n["params"].items():
                 self._checked(t, p, v)
+            fl = n.get("flags", {})
+            if not isinstance(fl, dict) or any(f not in ("bypass", "template") or v is not True for f, v in fl.items()):
+                raise GraphError(f"node {k!r}: flags must be {{\"bypass\": true, \"template\": true}}")
+            anim, expr = n.get("anim", {}), n.get("expr", {})
+            if not isinstance(anim, dict) or not isinstance(expr, dict):
+                raise GraphError(f"node {k!r}: anim and expr must be {{channel: ...}}")
+            for chan, keys in anim.items():
+                spec, _ = self._channel(k, chan)
+                try:
+                    anim[chan] = A.check_keys(keys)
+                except A.AnimationError as e:
+                    raise GraphError(f"node {k!r}, channel {chan!r}: {e}") from None
+                for f, v, _i in anim[chan]:
+                    self._check_value(k, chan, spec, v, f)
+            for chan, text in expr.items():
+                self._channel(k, chan)
+                try:
+                    A.parse(text)
+                except A.AnimationError as e:
+                    raise GraphError(f"node {k!r}, channel {chan!r}: {e}") from None
         if len(self.of_type("output")) > 1:
             raise GraphError("the graph has more than one Output node")
+        if "display" in self.data and self.data["display"] not in self.nodes:
+            self.data.pop("display")  # a display flag on a node that is gone: drop it, nothing else depends on it
         for e in self.links:
             out, inp = self.type_of(e["from"]).output(e["out"]), self.type_of(e["to"]).input(e["in"])
             if out.type != inp.type:
@@ -541,11 +791,12 @@ class Graph:
         return None
 
     # -- cooking ---------------------------------------------------------------------------------
-    def cook(self, cache: dict | None = None) -> Cooked:
-        """Cook the Output node and assemble the scene. ``cache`` (key -> outputs) is reused and pruned."""
+    def cook(self, cache: dict | None = None, frame: float = 0.0, fps: float = 24.0) -> Cooked:
+        """Cook the Output node at ``frame`` and assemble the scene. ``cache`` (key -> outputs) is reused and
+        pruned. Simulations start from the scene cooked at their start frame."""
         cache = cache if cache is not None else {}
         res = Cooked()
-        run = _Run(self, cache, res)
+        run = _Run(self, cache, res, frame, fps)
         outputs = self.of_type("output")
         if outputs:
             self._assemble(run.value(outputs[0])["solvers"], res)
@@ -556,13 +807,47 @@ class Graph:
             cache[run.keys[node_id]] = v
         return res
 
-    def evaluate(self, node_id: str, cache: dict | None = None) -> dict:
+    def evaluate(self, node_id: str, cache: dict | None = None, frame: float = 0.0, fps: float = 24.0) -> dict:
         """Cook one node (and what feeds it) whether or not it reaches the Output: ``{output name: value}``.
         For inspecting any node (the spreadsheet, the viewport's display flag). ``cache`` is added to, not pruned."""
         self._node(node_id)
         cache = cache if cache is not None else {}
-        run = _Run(self, cache, Cooked())
+        run = _Run(self, cache, Cooked(), frame, fps)
         out = run.value(node_id)
+        for k, v in run.values.items():
+            cache[run.keys[k]] = v
+        return out
+
+    def status(self, cache: dict | None = None, frame: float = 0.0, fps: float = 24.0,
+               limit: int = 2000) -> dict[str, dict]:
+        """Per node: whether it cooks (error message, or an error upstream of it) and whether it changes over
+        time. Every node is tried, wired to the Output or not, in input-first order, so a broken node is named
+        and the nodes after it are marked as waiting on it. ``limit`` caps the work on huge graphs."""
+        cache = cache if cache is not None else {}
+        run = _Run(self, cache, Cooked(), frame, fps)
+        out: dict[str, dict] = {}
+        ups: dict[str, list[str]] = {}
+        for e in self._data_links():
+            ups.setdefault(e["to"], []).append(e["from"])
+        order = _topo(list(self.nodes), ups)
+        for i, k in enumerate(order):
+            st = {"error": None, "upstream_error": None, "time_dependent": False}
+            if i >= limit:
+                out[k] = st
+                continue
+            bad = next((u for u in ups.get(k, []) if out.get(u, {}).get("error") or out.get(u, {}).get("upstream_error")), None)
+            try:
+                st["time_dependent"] = self.time_dependent(k) or any(out.get(u, {}).get("time_dependent") for u in ups.get(k, []))
+            except GraphError:
+                pass
+            if bad is not None:
+                st["upstream_error"] = bad
+            else:
+                try:
+                    run.value(k)
+                except (GraphError, ValueError, TypeError, KeyError) as e:
+                    st["error"] = str(e)
+            out[k] = st
         for k, v in run.values.items():
             cache[run.keys[k]] = v
         return out
@@ -619,20 +904,30 @@ class Graph:
                  "socket_types": {s.name: s.type for s in (*t.inputs, *t.outputs)},
                  "multi": [s.name for s in t.inputs if s.multi],
                  "params": copy.deepcopy(n["params"]), "pos": list(n["pos"]), "help": t.help}  # fmt: skip
+            for extra in ("anim", "expr"):
+                if n.get(extra):
+                    d[extra] = copy.deepcopy(n[extra])
+            d["flags"] = {"display": self.data.get("display") == k, **{f: bool(n.get("flags", {}).get(f))
+                                                                     for f in ("bypass", "template")}}
             if t.makes:
                 d["object"] = k
             if t.solver:
                 d["solver"] = t.solver
             nodes.append(d)
         edges = [{**e, "fixed": False} for e in self.links]
-        return {"nodes": nodes, "edges": edges}
+        out = {"nodes": nodes, "edges": edges}
+        if self.display_node():
+            out["display"] = self.display_node()
+        return out
 
 
 class _Run:
     """One cook pass: content keys and values per node, answered from ``cache`` where possible."""
 
-    def __init__(self, graph: Graph, cache: dict, res: Cooked):
+    def __init__(self, graph: Graph, cache: dict, res: Cooked, frame: float = 0.0, fps: float = 24.0):
         self.g, self.cache, self.res = graph, cache, res
+        self.frame, self.fps = frame, fps
+        self.params: dict[str, dict] = {}
         self.keys: dict[str, str] = {}
         self.values: dict[str, dict] = {}
         self.by_input: dict[tuple[str, str], list[dict]] = {}
@@ -648,9 +943,17 @@ class _Run:
             n = self.g.nodes[node_id]
             ups = [[s.name, [[self.key(e["from"]), e["out"]] for e in self.incoming(node_id, s.name)]]
                    for s in self.g.type_of(node_id).inputs]
-            blob = json.dumps([n["type"], node_id, n["params"], ups], sort_keys=True)
+            bypass = bool(n.get("flags", {}).get("bypass"))
+            blob = json.dumps([n["type"], node_id, self.params_of(node_id), ups, bypass], sort_keys=True)
             keys[node_id] = hashlib.sha1(blob.encode()).hexdigest()
         return keys[node_id]
+
+    def params_of(self, node_id: str) -> dict:
+        """Parameters at this run's frame (keyframes and expressions applied); the key hashes these, so an
+        animated node recooks only when its values actually change."""
+        if node_id not in self.params:
+            self.params[node_id] = self.g.params_at(node_id, self.frame, self.fps)
+        return self.params[node_id]
 
     def value(self, node_id: str) -> dict:
         if node_id in self.values:
@@ -669,14 +972,69 @@ class _Run:
                     continue
                 got = [self.value(e["from"])[e["out"]] for e in self.incoming(node_id, s.name)]
                 inputs[s.name] = got if s.multi else (got[0] if got else None)
-            p = {n: (tuple(v) if isinstance(v, list) else v) for n, v in self.g.nodes[node_id]["params"].items()}
+            p = {n: (tuple(v) if isinstance(v, list) else v) for n, v in self.params_of(node_id).items()}
             try:
-                out = t.cook(Ctx(node_id), inputs, p)
+                if self.g.nodes[node_id].get("flags", {}).get("bypass"):
+                    out = _bypassed(t, inputs)
+                else:
+                    out = t.cook(Ctx(node_id, self.frame, self.fps), inputs, p)
             except GeometryError as e:  # an attribute or group a node needs is missing, etc.
                 raise GraphError(f"node {node_id!r}: {e}") from None
             self.res.cooked.append(node_id)
         self.values[node_id] = out
         return out
+
+
+def _bypassed(t: NodeType, inputs: dict) -> dict:
+    """A bypassed node's outputs: each output takes the first input of the same type, or an empty value."""
+    from .geometry import Geometry
+
+    out = {}
+    for o in t.outputs:
+        val = None
+        for s in t.inputs:
+            if s.type == o.type and s.name in inputs:
+                got = inputs[s.name]
+                if s.multi:
+                    got = (Bundle.merge(got) if o.type == "objects" else Geometry.merge(got)) if got else None
+                if got is not None:
+                    val = got
+                    break
+        if val is None:
+            val = Bundle() if o.type == "objects" else Geometry() if o.type == "geometry" else None
+        out[o.name] = val
+    return out
+
+
+def _topo(nodes: list[str], ups: dict[str, list[str]]) -> list[str]:
+    """Nodes with every input before the node (data wires have no loops)."""
+    order, state = [], {}
+    for root in nodes:
+        stack = [(root, False)]
+        while stack:
+            k, done = stack.pop()
+            if done:
+                state[k] = 2
+                order.append(k)
+                continue
+            if state.get(k):
+                continue
+            state[k] = 1
+            stack.append((k, True))
+            stack += [(u, False) for u in ups.get(k, []) if not state.get(u)]
+    return order
+
+
+def _split_ref(ref: str, g: Graph) -> tuple[str, str]:
+    """``"box1.position.z"`` -> ("box1", "position.z"); node ids may hold dots, so try the longest node first."""
+    if not isinstance(ref, str) or "." not in ref:
+        raise GraphError(f'ch("{ref}"): name a node and a parameter, like ch("box1.density")')
+    parts = ref.split(".")
+    for i in range(len(parts) - 1, 0, -1):
+        node = ".".join(parts[:i])
+        if node in g.nodes:
+            return node, ".".join(parts[i:])
+    raise GraphError(f'ch("{ref}"): no node {parts[0]!r}; nodes are {sorted(g.nodes)}')
 
 
 def _same(a: dict, b: dict) -> bool:
