@@ -190,7 +190,7 @@ def test_narrow_window_folds_menus_then_workspace_tabs(app):
         assert w.ws_menu_btn.isVisible() != w.workspace_buttons["Layout"].isVisible()
         w.set_workspace("FX")
         assert w.ws_menu_btn.text() == "FX"
-        need_width(app, w, 2200, 900)  # room for every menu even with Windows' wider font
+        need_width(app, w, 3000, 900)  # room for every menu with any font (skips where the desktop is smaller)
         assert not w.ws_menu_btn.isVisible() and w.workspace_buttons["FX"].isVisible()
         assert not w.menus_btn.isVisible() and all(b.isVisible() for b in w.top_menus)
     finally:
