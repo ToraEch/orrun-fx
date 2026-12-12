@@ -74,6 +74,31 @@ children inherit the person, not the age or the lifestyle. The numbers are anthr
 a fitted model; they all live in `modifiers.py`. The exported skeleton is refitted to the final body, so a
 five-year-old gets a five-year-old's skeleton.
 
+## Other species
+
+Any species works from a `species.json` file (`family/species.py`, `load_species`); start a family with
+`family_create --species path/to/species.json`. The family stores the path relative to its own folder.
+
+- `mesh`: an OBJ of the species' mean body (metres, Z up, feet on the ground; quads are triangulated), or
+  `"mhr"` for the bundled human topology reshaped by `base_edits`. A species on MHR topology keeps MHR's
+  skeleton, so its members export as character packages; an OBJ species exports meshes only.
+- `regions`: the heritable shape regions, as soft ellipsoids (`mirror` for paired ones) or as painted vertex
+  weights from the species' `weights` npz, each with its heritability, label and crossover sharpness. `rest`
+  names the region that takes whatever the others leave.
+- `groups`: body parts for the proportions layer (ellipsoids); default one part, or MHR's on MHR topology.
+- `height`, and `traits`: numbers, Lab colours, **choices** (a crown shape, an eye-mask pattern) and **seeds**
+  (a skin-plate layout). A child takes a choice or seed from the parent the crossover picked and mutates to a
+  new one with probability `variation * (1 - k)`.
+- `weights` npz may also hold `modes`, an (M, V, 3) array of measured variation modes.
+- `sliders`: only the ones listed exist. `age` maps the species' `adult_age` and `lifespan` onto the human
+  growth and ageing curves and can grow a `head` region like a child's; `sex` shifts height and edits listed
+  regions; `weight`, `fitness` and `frailty` push the body along its normals.
+- `display_colour`: the colour trait the contact sheet uses.
+
+`packages/splatchar/examples/species/crested/species.json` is a worked example: a tall humanoid with a
+bony crest, ear fins and an eye mask, with plate-layout seeds, crown shapes, eye-mask patterns, skin and plate
+colours and bioluminescence as heritable traits, and all five sliders.
+
 ## Files and output
 
 A family is a folder: `family.json` (members, parents, controls, signature) and `values.npz` (founder bodies,
@@ -95,10 +120,9 @@ splatchar family-render --path fam --out-png family.png
 
 ## Phases
 
-1. Inheritance core (this): species, regions, heritability, controls, live links, export, commands.
+1. Inheritance core: species, regions, heritability, controls, live links, export, commands.
 2. Age, sex and health on top (above).
-3. Other species from a species file: any mesh, its regions, choice and seed traits (plate layouts, crown
-   shapes, eye-mask patterns).
+3. Other species from a species file (above).
 
 Research that is reference only: image-based kinship generators (KinshipGAN 2018, DNA-Net 2019, ChildNet
 2023, StyleDiT 2024) work on 2D photos; ours works on 3D parameters. Nothing here uses SMPL, SKEL or FLAME.

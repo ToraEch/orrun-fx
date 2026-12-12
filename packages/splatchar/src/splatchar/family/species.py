@@ -29,6 +29,7 @@ from __future__ import annotations
 import json
 from dataclasses import dataclass, field
 from importlib import resources
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -154,15 +155,18 @@ class Species:
     def sliders(self):
         """Age, sex and health sliders for this species (``modifiers.py``), built once."""
         if self._sliders is None:
-            from .modifiers import HumanModifiers
+            from .modifiers import GenericModifiers, HumanModifiers
 
-            if self.meta.get("topology") != "mhr":
+            if not self.has_sliders():
                 raise ValueError(f"the {self.name} species has no age, sex or health sliders")
-            self._sliders = HumanModifiers(self)
+            if self.meta.get("topology") == "mhr":
+                self._sliders = HumanModifiers(self)
+            else:
+                self._sliders = GenericModifiers(self, self.meta["sliders"])
         return self._sliders
 
     def has_sliders(self) -> bool:
-        return self.meta.get("topology") == "mhr"
+        return self.meta.get("topology") == "mhr" or bool(self.meta.get("sliders"))
 
     def population(self) -> tuple[np.ndarray, np.ndarray]:
         """Variation modes as (detail fields (M, V, 3), proportions (M, G, 3)); a random combination with
@@ -389,4 +393,175 @@ def human_species(model=None) -> Species:
             "joint_indices": np.asarray(ji, np.int64),
             "joint_weights": np.asarray(jw, np.float64),
         },
+    )
+
+
+# --------------------------------------------------------------------------- any species, from a file
+
+SPECIES_FORMAT = "splatchar-species/1"
+
+
+def _read_mesh(path: Path) -> tuple[np.ndarray, np.ndarray]:
+    pts, faces = [], []
+    for line in path.read_text(encoding="utf-8").splitlines():
+        t = line.split()
+        if not t:
+            continue
+        if t[0] == "v":
+            pts.append([float(x) for x in t[1:4]])
+        elif t[0] == "f":
+            idx = [int(x.split("/")[0]) - 1 for x in t[1:]]
+            faces += [[idx[0], idx[k], idx[k + 1]] for k in range(1, len(idx) - 1)]  # fan-triangulate
+    return np.asarray(pts, np.float64), np.asarray(faces, np.int64)
+
+
+def _soft_masks(points: np.ndarray, spec: dict, within: np.ndarray, npz) -> dict[str, np.ndarray]:
+    """Region weights from ellipsoids ({"ellipsoids": [[centre, radii], ...], "mirror": bool}) or from
+    painted vertex weights in the species' npz file ({"weights": "<array name>"})."""
+    out = {}
+    for name, r in spec.items():
+        if "weights" in r:
+            if npz is None:
+                raise ValueError(f"region {name!r} names painted weights but the species file has no 'weights' npz")
+            if r["weights"] not in npz.files:
+                raise ValueError(f"region {name!r}: the weights file has no array {r['weights']!r}")
+            w = np.asarray(npz[r["weights"]], np.float64)
+            if w.shape != (len(points),):
+                raise ValueError(f"region {name!r}: weights must have one value per point")
+            out[name] = np.clip(w, 0.0, 1.0) * within
+        else:
+            m, _ = ellipsoid_masks(points, {name: r["ellipsoids"]}, within, mirror=bool(r.get("mirror", True)))
+            out[name] = m[name]
+    s = sum(out.values()) if out else np.zeros(len(points))
+    over = np.where(s > within, within / np.maximum(s, 1e-12), 1.0)
+    return {k: v * over for k, v in out.items()}
+
+
+def load_species(path: str | Path) -> Species:
+    """A species from a ``species.json`` file. Paths inside it are relative to the file.
+
+    Keys: ``name``; ``mesh`` (OBJ of the species' mean body, metres, Z up, feet on Z = 0, or "mhr" for
+    the bundled human topology, then ``base_edits`` may reshape it); ``weights`` (optional npz with
+    painted region weights and ``modes``, an (M, V, 3) array of variation modes); ``regions``
+    ({name: {ellipsoids | weights, heritability, label, sharpness, mirror}}); ``rest`` (the region
+    that takes whatever the others leave, with its heritability); ``groups`` (body parts for the
+    proportions layer, as ellipsoids, default one part); ``height`` ({mean, sigma, heritability});
+    ``traits`` (a list of {name, kind: scalar | color | choice | seed, heritability, mean, sigma, low,
+    high, options, label, sharpness}); ``display_colour`` (the colour trait the contact sheet uses);
+    ``sliders`` ({"age": {"adult_age": ..., "lifespan": ...}, "sex": {"height": ...}} or omit).
+    """
+    path = Path(path)
+    d = json.loads(path.read_text(encoding="utf-8"))
+    if d.get("format") != SPECIES_FORMAT:
+        raise ValueError(f"{path} is not a {SPECIES_FORMAT} file")
+    rig = None
+    if d["mesh"] == "mhr":
+        h = human_species()
+        base, faces, rig = h.base.copy(), h.faces, h.rig
+        for e in d.get("base_edits", []):
+            from .demo import region_edit
+
+            base = region_edit(h, base, e["region"], e.get("scale", (1, 1, 1)), e.get("offset", (0, 0, 0)))
+        base[:, 2] -= base[:, 2].min()
+    else:
+        base, faces = _read_mesh(path.parent / d["mesh"])
+    npz = np.load(path.parent / d["weights"], allow_pickle=False) if d.get("weights") else None
+    try:
+        V = len(base)
+        ones = np.ones(V)
+        feats = _soft_masks(base, d.get("regions", {}), ones, npz)
+        rest_spec = d.get("rest", {"name": "body", "heritability": 0.4})
+        masks = {**feats, rest_spec["name"]: np.clip(1.0 - sum(feats.values(), np.zeros(V)), 0.0, None)}
+        if d.get("groups"):
+            raw = []
+            names = list(d["groups"])
+            for n in names:
+                m, _ = ellipsoid_masks(
+                    base, {n: d["groups"][n]["ellipsoids"]}, ones, bool(d["groups"][n].get("mirror"))
+                )
+                raw.append(m[n] + 1e-9)
+            groups = np.stack(raw)
+            groups /= groups.sum(0)
+        else:
+            groups, names = np.ones((1, V)), ["all"]
+        if rig is not None and d.get("groups") is None and d["mesh"] == "mhr":
+            groups, names = joint_group_weights(rig["joints"], rig["joint_indices"], rig["joint_weights"], HUMAN_GROUPS)
+        traits: dict[str, TraitSpec] = {}
+        for name, r in d.get("regions", {}).items():
+            traits[name] = TraitSpec(
+                name, "shape", float(r.get("heritability", 0.5)), r.get("label", ""), float(r.get("sharpness", 0.5))
+            )
+        traits[rest_spec["name"]] = TraitSpec(
+            rest_spec["name"],
+            "shape",
+            float(rest_spec.get("heritability", 0.4)),
+            rest_spec.get("label", ""),
+            float(rest_spec.get("sharpness", 0.3)),
+        )
+        p = d.get("proportions", {})
+        traits["proportions"] = TraitSpec(
+            "proportions",
+            "proportions",
+            float(p.get("heritability", 0.7)),
+            "Proportions",
+            float(p.get("sharpness", 0.3)),
+        )
+        hd = d.get("height", {})
+        bh = height_of(base)
+        traits["height"] = TraitSpec(
+            "height",
+            "height",
+            float(hd.get("heritability", 0.8)),
+            "Height",
+            float(hd.get("sharpness", 0.2)),
+            mean=float(hd.get("mean", bh)),
+            sigma=float(hd.get("sigma", 0.05 * bh)),
+            low=0.1 * bh,
+            high=3.0 * bh,
+        )
+        for t in d.get("traits", []):
+            if t["kind"] not in ("scalar", "color", "choice", "seed"):
+                raise ValueError(f"trait {t['name']!r}: kind must be scalar, color, choice or seed")
+            if t["name"] in traits:
+                raise ValueError(f"trait {t['name']!r} is defined twice")
+            traits[t["name"]] = TraitSpec(
+                t["name"],
+                t["kind"],
+                float(t.get("heritability", 0.5)),
+                t.get("label", ""),
+                float(t.get("sharpness", 0.5 if t["kind"] != "choice" else 1.0)),
+                mean=t.get(
+                    "mean", 0.0 if t["kind"] == "scalar" else (50.0, 0.0, 0.0) if t["kind"] == "color" else None
+                ),
+                sigma=t.get("sigma", 1.0),
+                low=t.get("low"),
+                high=t.get("high"),
+                options=tuple(t.get("options", ())),
+            )
+        modes = None
+        if npz is not None and "modes" in npz.files:
+            modes = np.asarray(npz["modes"], np.float64)
+            if modes.shape[1:] != base.shape:
+                raise ValueError("modes must be (M, points, 3)")
+    finally:
+        if npz is not None:
+            npz.close()
+    meta = {
+        "topology": "file",
+        "file": str(path),
+        "sliders": d.get("sliders", {}),
+        "display_colour": d.get("display_colour", ""),
+    }
+    return Species(
+        d["name"],
+        base,
+        faces,
+        traits,
+        masks,
+        groups,
+        names,
+        modes=modes,
+        source=f"species file {path.name}",
+        meta=meta,
+        rig=rig,
     )

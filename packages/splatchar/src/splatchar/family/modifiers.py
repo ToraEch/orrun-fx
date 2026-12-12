@@ -112,7 +112,52 @@ class Edit:
         return p
 
 
-class HumanModifiers:
+class Sliders:
+    """Shared driver: ``_apply`` runs forwards (or as a reverse first guess); ``apply`` refines the reverse."""
+
+    names: tuple[str, ...] = tuple(NEUTRAL)
+
+    def apply(self, points: np.ndarray, height: float, mods: dict, inverse: bool = False) -> tuple[np.ndarray, float]:
+        """Neutral adult body and height -> the member's body and standing height (or backwards).
+
+        Backwards runs every edit in reverse as a first guess, then refines it until running forwards
+        again lands on the given body (to well under a millimetre)."""
+        p, h = self._apply(points, height, mods, inverse)
+        if not inverse:
+            return p, h
+        q = np.asarray(points, np.float64).copy()
+        q[:, 2] -= q[:, 2].min()
+        for _ in range(12):
+            f, _ = self._apply(p, h, mods, False)
+            err = q - f
+            if np.abs(err).max() < 1e-6:
+                break
+            p = p + err
+            p[:, 2] -= p[:, 2].min()
+            p *= h / float(p[:, 2].max())
+        return p, h
+
+    def _run(self, edits, p, a, inverse):
+        seq = reversed(edits) if inverse else edits
+        for e in seq:
+            p = e.apply(p, -a if inverse else a, self.faces)
+        return p
+
+    def check(self, mods: dict | None) -> dict:
+        out = check_modifiers(mods)
+        bad = set(out) - set(self.names)
+        if bad:
+            raise ValueError(f"this species has no {sorted(bad)} slider; it has {list(self.names)}")
+        return out
+
+    def colours(self, values: dict, mods: dict, inverse: bool = False) -> dict:
+        return dict(values)
+
+    def to_json(self) -> dict:
+        return {k: {"neutral": NEUTRAL[k], "range": list(RANGES[k]), "label": LABELS[k]} for k in self.names}
+
+
+class HumanModifiers(Sliders):
     """The sliders for MHR-topology humans. Built once per species from its masks."""
 
     def __init__(self, species):
@@ -191,12 +236,6 @@ class HumanModifiers:
         self.base_height = species.base_height
 
     # ---------------------------------------------------------------- shape
-    def _run(self, edits, p, a, inverse):
-        seq = reversed(edits) if inverse else edits
-        for e in seq:
-            p = e.apply(p, -a if inverse else a, self.faces)
-        return p
-
     def _child(self, p, age, inverse):
         """Child proportions: bigger head, smaller lower face, shorter legs. Height is handled by the caller."""
         if age >= 18:
@@ -227,26 +266,6 @@ class HumanModifiers:
         zh = HIP_HEIGHT * (p[:, 2].max() - p[:, 2].min())
         z2 = np.where(z < zh, z * k, z - zh * (1.0 - k))
         return np.column_stack([p[:, 0], p[:, 1], z2 + p[:, 2].min()])
-
-    def apply(self, points: np.ndarray, height: float, mods: dict, inverse: bool = False) -> tuple[np.ndarray, float]:
-        """Neutral adult body and height -> the member's body and standing height (or backwards).
-
-        Backwards runs every edit in reverse as a first guess, then refines it until running forwards
-        again lands on the given body (to well under a millimetre)."""
-        p, h = self._apply(points, height, mods, inverse)
-        if not inverse:
-            return p, h
-        q = np.asarray(points, np.float64).copy()
-        q[:, 2] -= q[:, 2].min()
-        for _ in range(12):
-            f, _ = self._apply(p, h, mods, False)
-            err = q - f
-            if np.abs(err).max() < 1e-6:
-                break
-            p = p + err
-            p[:, 2] -= p[:, 2].min()
-            p *= h / float(p[:, 2].max())
-        return p, h
 
     def _apply(self, points, height, mods, inverse):
         v = {**NEUTRAL, **{k: float(x) for k, x in (mods or {}).items()}}
@@ -287,9 +306,6 @@ class HumanModifiers:
             out["hair_colour"] = (h - g * grey) / (1.0 - g) if inverse else (1.0 - g) * h + g * grey
         return out
 
-    def to_json(self) -> dict:
-        return {k: {"neutral": NEUTRAL[k], "range": list(RANGES[k]), "label": LABELS[k]} for k in NEUTRAL}
-
 
 def check_modifiers(mods: dict) -> dict:
     out = {}
@@ -301,3 +317,65 @@ def check_modifiers(mods: dict) -> dict:
             raise ValueError(f"{k} = {x} is outside [{lo}, {hi}]")
         out[k] = float(x)
     return out
+
+
+class GenericModifiers(Sliders):
+    """Sliders for any species, from its species file's ``sliders`` block (only the sliders it lists):
+
+    ``age``: {"adult_age": years at full size (18), "lifespan": years (80), "head": a region or body-part
+    name scaled like a child's head}. ``sex``: {"height": metres between the sexes' means / 2, "regions":
+    {region: {"scale": [..], "offset": [..]}} per unit of +1}. ``weight``, ``fitness``, ``frailty``:
+    {"push": metres along the normals per unit, outside the head}."""
+
+    def __init__(self, species, cfg: dict):
+        self.species = species
+        self.faces = species.faces
+        self.cfg = cfg
+        self.names = tuple(k for k in NEUTRAL if k in cfg)
+        head_name = cfg.get("age", {}).get("head", "head")
+        if head_name in species.masks:
+            self.head = species.masks[head_name]
+        elif head_name in species.group_names:
+            self.head = species.groups[species.group_names.index(head_name)]
+        else:
+            self.head = None
+        body = np.ones(len(species.base)) if self.head is None else 1.0 - self.head
+        self.push = {
+            k: [Edit(body, push=float(cfg[k].get("push", 0.01)))] for k in ("weight", "fitness", "frailty") if k in cfg
+        }
+        self.sex_edits = [
+            Edit(species.masks[r], scale=tuple(e.get("scale", (1, 1, 1))), offset=tuple(e.get("offset", (0, 0, 0))))
+            for r, e in cfg.get("sex", {}).get("regions", {}).items()
+        ]
+
+    def _ages(self, age):
+        a = self.cfg.get("age", {})
+        adult, life = float(a.get("adult_age", 18.0)), float(a.get("lifespan", 80.0))
+        # map the species' age onto the human curves
+        return age * 18.0 / adult if age < adult else 18.0 + (age - adult) * 62.0 / max(life - adult, 1e-6)
+
+    def _apply(self, points, height, mods, inverse):
+        v = {**NEUTRAL, **{k: float(x) for k, x in (mods or {}).items()}}
+        if "age" not in self.cfg:
+            v["age"] = NEUTRAL["age"]
+        hage = self._ages(v["age"]) if "age" in self.cfg else 30.0
+        p = np.asarray(points, np.float64).copy()
+        stages = [lambda q, inv: self._run(self.sex_edits, q, v["sex"], inv)]
+        for k, edits in self.push.items():
+            stages.append(lambda q, inv, k=k, edits=edits: self._run(edits, q, v[k], inv))
+        if self.head is not None and hage < 18:
+            rel = _interp(HEAD_FRACTION, hage) / _interp(HEIGHT_FRACTION, hage)
+            stages.append(lambda q, inv: self._scale_head(q, 1.0 / rel if inv else rel))
+        for fn in reversed(stages) if inverse else stages:
+            p = fn(p, inverse)
+        frac = _interp(HEIGHT_FRACTION, hage)
+        dh = float(self.cfg.get("sex", {}).get("height", 0.0)) * v["sex"]
+        h = float(height) / frac - dh if inverse else (float(height) + dh) * frac
+        p[:, 2] -= p[:, 2].min()
+        return p * (h / float(p[:, 2].max())), h
+
+    def _scale_head(self, p, s):
+        sel = self.head > 0.5
+        z0 = float(p[sel, 2].min()) if sel.any() else float(p[:, 2].min())
+        c = np.array([0.0, float((p[:, 1] * self.head).sum() / max(self.head.sum(), 1e-12)), z0])
+        return p + self.head[:, None] * (p - c) * (s - 1.0)
