@@ -1215,8 +1215,7 @@ class ZozoClothSolver:
                 goal = data
             elif kind == "collider":
                 name, local = data
-                m = self._pose_matrix(self.colliders[name], t)
-                goal = local @ m[:3, :3].T + m[:3, 3]
+                goal = self._scripted(self.colliders[name], local, t)
             elif kind == "body":
                 name, ind, w, offset = data
                 times, frames, _, _ = self.bodies[name]
@@ -1233,6 +1232,21 @@ class ZozoClothSolver:
                 goal = np.einsum("nk,nkd->nd", w, hv[ind])
             worst = max(worst, float(np.linalg.norm(x - goal, axis=1).max()))
         return worst
+
+    def _scripted(self, box: AnimatedBox, local: np.ndarray, t: float) -> np.ndarray:
+        """Where ZOZO holds points pinned to a keyed box at time t: _script moves them in straight lines
+        between the box's poses sampled at KEY_RATE, so between samples they cut the corner of a sharp turn
+        (a hard impact) rather than following the keys exactly."""
+        times = self._key_times(box)
+        k = int(np.clip(np.searchsorted(times, t + 1e-9) - 1, 0, len(times) - 1))
+        ma = self._pose_matrix(box, float(times[k]))
+        a = local @ ma[:3, :3].T + ma[:3, 3]
+        if k + 1 >= len(times):
+            return a
+        mb = self._pose_matrix(box, float(times[k + 1]))
+        b = local @ mb[:3, :3].T + mb[:3, 3]
+        s = min(1.0, max(0.0, (t - times[k]) / (times[k + 1] - times[k])))
+        return a * (1 - s) + b * s
 
     def hardware_names(self) -> list[str]:
         return [h.name for h in self.hardware]

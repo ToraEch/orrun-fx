@@ -88,7 +88,7 @@ def materials() -> dict:
                                           "Transmission Weight": 1.0}),  # fmt: skip
         "skin": principled("Skin", **{"Base Color": (0.62, 0.45, 0.36, 1), "Roughness": 0.5,
                                       "Subsurface Weight": 0.25, "Subsurface Radius": (0.9, 0.4, 0.2)}),  # fmt: skip
-        "suit": principled("Suit", **{"Base Color": (0.05, 0.16, 0.20, 1), "Roughness": 0.65, "Sheen Weight": 0.6}),
+        "suit": principled("Suit", **{"Base Color": (0.03, 0.10, 0.13, 1), "Roughness": 0.7, "Sheen Weight": 0.15}),
         "strap": principled("Leather", **{"Base Color": (0.17, 0.08, 0.035, 1), "Roughness": 0.45}),
         "metal": principled("Brass", **{"Base Color": (0.85, 0.62, 0.30, 1), "Metallic": 1.0, "Roughness": 0.25}),
     }
@@ -308,7 +308,7 @@ def movie(out: Path, frames: list[int], fps: float) -> Path:
     scn.render.fps = int(round(fps))
     se = scn.sequence_editor_create()
     first = out / f"f{frames[0]:04d}.png"
-    strips = getattr(se, "strips", None) or se.sequences
+    strips = se.strips if hasattr(se, "strips") else se.sequences  # renamed to strips in Blender 5
     strip = strips.new_image("shot", str(first), 1, 1)
     for f in frames[1:]:
         strip.elements.append(f"f{f:04d}.png")

@@ -32,7 +32,7 @@ It runs in two passes, because the ZOZO cloth solver takes keyframed colliders o
 
 **Checks:** pass 1 stays finite; the hull holds together in flight (< 1 cm) and breaks apart on impact (5 of 8
 pieces off by > 30 cm; pieces against the pilot stay there); the liquid spills (> 40 % outside the walls) and never enters a solid; the pod reaches
-the rock and the rock stays put. Pass 2 stays finite; the suit is sewn shut before the shot (< 1 cm); the
+the rock and the rock stays put. Pass 2 stays finite; the suit is sewn shut before the shot (< 2 cm, as for outfits on real bodies); the
 restraints stretch < 5 % and their rivets hold (< 5 mm); no cloth enters the hull or the bed (5 mm); hull
 debris reaches the cloth; the suit stays on the pilot.
 
