@@ -206,6 +206,20 @@ Get-Service "actions.runner.*" | Where-Object { $_.Status -eq "Stopped" -and $_.
         Start-Service $_.Name
     }
 '@ | Set-Content -Encoding UTF8 $wd
+# Job guard: refuses any job a stranger could start (fork pull requests), before its first step. It sits in
+# the same admin-only folder, so a job cannot edit it, and each runner's .env points its job hook at it.
+Say "Job guard (no fork pull requests on this PC)"
+$guard = Join-Path $wdDir "job-guard.ps1"
+Copy-Item -Force (Join-Path $PSScriptRoot "job-guard.ps1") $guard
+foreach ($r in $runners) {
+    $envFile = Join-Path $r.Dir ".env"
+    $lines = @(if (Test-Path $envFile) { Get-Content $envFile | Where-Object { $_ -notmatch '^ACTIONS_RUNNER_HOOK_JOB_STARTED=' } })
+    $lines += "ACTIONS_RUNNER_HOOK_JOB_STARTED=$guard"
+    Set-Content -Encoding ASCII $envFile $lines
+    Restart-Service (ServiceName $r)  # the runner reads .env when it starts
+    Write-Host "$($r.Name): job hook -> $guard"
+}
+
 # Scheduled-task cmdlets take the path as one argument, so the space in "Program Files" is safe.
 $action = New-ScheduledTaskAction -Execute "powershell.exe" `
     -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$wd`""
