@@ -3,10 +3,13 @@
     orrunrender-bench --scenes cornell hybrid --res 256 --ref-spp 4096 --seconds 10 --device cuda --out bench/
 
 For each scene it renders:
-1. a converged Cycles reference (``--ref-spp``) and a converged Orrun Render image (same spp), and
-   reports how far apart they are (mean FLIP, overall brightness and per-channel ratio): target 2;
-2. both renderers for the same wall time (``--seconds``), each scored by relMSE against the Cycles
-   reference: target 3 ("less noise in the same time");
+1. a converged Cycles image and a converged Orrun Render image (``--ref-spp`` each), and reports how far
+   apart they are (mean FLIP, overall brightness and per-channel ratio): target 2;
+2. both renderers for the same short wall time (``--seconds``), each scored by relMSE against the
+   reference, the mean of the two converged images (their noise is independent, so the mean is twice as
+   converged and favours neither renderer): target 3 ("less noise in the same time"). Keep the
+   equal-time budget well under the converged runs' time, or the reference's own noise hides the
+   difference (the first 4090 run used 10 s against 4096-spp references and was unreadable);
 3. throughput (samples per pixel per second) for both.
 The furnace scenes are scored against their exact answer: target 1.
 
@@ -74,13 +77,15 @@ def compare_case(name: str, res: int, ref_spp: int, seconds: float, device: str 
         "channel_ratio": M.channel_ratio(ours, ref.image),
     }
     if seconds > 0:
+        both = 0.5 * (ours + ref.image)
         eq_c = cycles.render(scene, spp=1 << 20, device=cycles_device, seed=2, time_limit=seconds)
         r.reset()
-        eq_o = r.render_for(seconds, seed=2)
+        eq_o = r.render_for(seconds, seed=2, chunk=max(1, min(16, int(row["orrun_spp_per_s"] * seconds / 8))))
         row.update(equal_time_seconds=seconds,
-                   cycles_equal_time_relmse=M.relmse(eq_c.image, ref.image),
-                   orrun_equal_time_relmse=M.relmse(eq_o, ref.image),
-                   orrun_equal_time_spp=r.stats.samples)
+                   cycles_equal_time_relmse=M.relmse(eq_c.image, both),
+                   orrun_equal_time_relmse=M.relmse(eq_o, both),
+                   orrun_equal_time_spp=r.stats.samples,
+                   cycles_equal_time_render_seconds=eq_c.seconds)
         row["noise_ratio"] = row["orrun_equal_time_relmse"] / max(row["cycles_equal_time_relmse"], 1e-30)
         np.save(out / f"{name}_equal_time_cycles.npy", eq_c.image)
         np.save(out / f"{name}_equal_time_orrun.npy", eq_o)
@@ -110,8 +115,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="orrunrender-bench", description=__doc__.split("\n")[0])
     ap.add_argument("--scenes", nargs="*", default=["cornell", "hybrid"], choices=["cornell", "hybrid"])
     ap.add_argument("--res", type=int, default=256)
-    ap.add_argument("--ref-spp", type=int, default=4096)
-    ap.add_argument("--seconds", type=float, default=10.0, help="equal-time budget per renderer (0 skips it)")
+    ap.add_argument("--ref-spp", type=int, default=16384)
+    ap.add_argument("--seconds", type=float, default=1.0, help="equal-time budget per renderer (0 skips it)")
     ap.add_argument("--furnace-spp", type=int, default=256)
     ap.add_argument("--device", default=None, help="Warp device for Orrun Render (cpu, cuda:0); default: best")
     ap.add_argument("--cycles-device", default="GPU", help="GPU (OptiX first) or CPU")

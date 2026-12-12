@@ -18,10 +18,10 @@ on:
         default: "256"
       ref_spp:
         description: Samples per pixel for the converged references
-        default: "4096"
+        default: "16384"
       seconds:
-        description: Equal-time budget per renderer, in seconds
-        default: "10"
+        description: Equal-time budget per renderer, in seconds (keep well under the reference time)
+        default: "1"
       force_cloud:
         description: Skip the local GPU and use RunPod
         type: boolean
@@ -113,8 +113,8 @@ jobs:
         shell: bash
     env:
       RES: ${{ inputs.res || '256' }}
-      REF_SPP: ${{ inputs.ref_spp || '4096' }}
-      SECONDS_EACH: ${{ inputs.seconds || '10' }}
+      REF_SPP: ${{ inputs.ref_spp || '16384' }}
+      SECONDS_EACH: ${{ inputs.seconds || '1' }}
     steps:
       - uses: actions/checkout@v4
       - run: nvidia-smi
