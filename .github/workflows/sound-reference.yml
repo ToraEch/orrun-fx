@@ -26,7 +26,8 @@ env:
 
 jobs:
   batches:
-    if: github.event_name != 'pull_request' || contains(github.event.pull_request.labels.*.name, 'sound-reference')
+    # Adding some other label to the PR doesn't start a second run.
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'sound-reference') && (github.event.action != 'labeled' || github.event.label.name == 'sound-reference'))
     runs-on: ubuntu-latest
     outputs:
       list: ${{ steps.b.outputs.list }}
