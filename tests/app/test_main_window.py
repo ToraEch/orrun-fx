@@ -281,3 +281,14 @@ def test_sound_material_is_a_drop_down_that_edits_the_box(app, window):
     window._edit("heavy", "sound_material", None, "teapot")  # not on the list: refused, not raised
     wait(app, lambda: not window.busy)
     assert window.engine.get_param("heavy", "sound_material") == "wood"
+
+
+def test_params_without_a_spec_show_text_and_toggles_not_number_boxes(window):
+    # A node removed by the worker mid-refresh has no spec; its text value went into a number box and
+    # crashed the window (ui-stress seed 7415 on main, issue 96).
+    from orrunfx.app.main_window import NODE_OWNER
+    from orrunfx.app.widgets import PropPanel
+
+    panel = PropPanel("Parameters")
+    window._rows(panel, "group", NODE_OWNER + "gone", {"class": "point", "on": True, "size": 2.0},
+                 ["class", "on", "size"])
