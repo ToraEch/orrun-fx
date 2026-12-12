@@ -43,7 +43,7 @@ def test_services_restart_themselves():
 
 def test_requires_admin_and_never_hardcodes_a_secret():
     text = _text()
-    assert "IsInRole" in text and "Administrator" in text
+    assert "IsInRole" in text and "-Verb RunAs" in text
     assert "Read-Host -AsSecureString" in text
     assert not re.search(r"--token\s+[A-Z0-9]{20,}", text)
     assert not re.search(r"ghp_|github_pat_", text)
@@ -59,7 +59,17 @@ def test_launcher_elevates_and_runs_the_script_beside_it():
     raw = LAUNCHER.read_bytes()
     assert b"\r\n" in raw  # cmd.exe wants CRLF
     text = raw.decode()
-    assert "-Verb RunAs" in text and "%~dp0setup-runner-services.ps1" in text
+    assert "%~dp0setup-runner-services.ps1" in text
+    assert "RunAs" not in text  # the script elevates itself after fetching tokens
+
+
+def test_tokens_fetched_before_elevation():
+    # An elevated shell can't see the user's gh sign-in, so gh runs only in the non-admin step.
+    text = _text()
+    pre, post = text.split("if (-not $admin) {", 1)[1].split("\n}\n", 1)
+    assert "registration-token" in pre and "remove-token" in pre and "-Verb RunAs" in pre
+    assert "& $Gh" not in post
+    assert "Remove-Item $TokenFile" in post
 
 
 def test_watchdog_lives_where_only_admins_can_write():

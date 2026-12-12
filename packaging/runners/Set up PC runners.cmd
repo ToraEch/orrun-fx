@@ -1,4 +1,5 @@
 @echo off
 rem Double-click to turn the PC's GitHub runners into self-restarting Windows services.
-rem It asks for administrator rights, then runs setup-runner-services.ps1 from the same folder.
-powershell -NoProfile -Command "Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -ExecutionPolicy Bypass -NoExit -File \"%~dp0setup-runner-services.ps1\"'"
+rem Runs setup-runner-services.ps1 as you first (it needs your gh sign-in), then it asks for admin.
+powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0setup-runner-services.ps1"
+if errorlevel 1 pause

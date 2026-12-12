@@ -7,8 +7,9 @@
 # SYSTEM watchdog task starts any runner service that has stopped (checked every 5 minutes).
 # The old per-user logon task "GitHubRunner-obelisk" is removed once the services are running.
 #
-# Run it as administrator: double-click "Set up PC runners.cmd" (it asks for admin), or
+# Start it as yourself (NOT as administrator): double-click "Set up PC runners.cmd", or
 #   powershell -ExecutionPolicy Bypass -File setup-runner-services.ps1
+# It fetches runner tokens with your gh sign-in, then asks for admin and continues.
 # Safe to run again: runners that are already services are left alone (only recovery settings,
 # the watchdog task and PATH are refreshed).
 #
@@ -23,7 +24,8 @@
 param(
     [string]$Repo = "ToraEch/orrun-fx",
     [string]$Gh = "$env:USERPROFILE\gh-cli\bin\gh.exe",
-    [string]$GitBin = "C:\Program Files\Git\bin"
+    [string]$GitBin = "C:\Program Files\Git\bin",
+    [string]$TokenFile = ""
 )
 
 $ErrorActionPreference = "Stop"
@@ -34,8 +36,33 @@ function Say($msg) { Write-Host ""; Write-Host "== $msg" -ForegroundColor Cyan }
 
 $admin = ([Security.Principal.WindowsPrincipal][Security.Principal.WindowsIdentity]::GetCurrent()).IsInRole(
     [Security.Principal.WindowsBuiltInRole]::Administrator)
-if (-not $admin) { throw "Run this as administrator (right-click, Run as administrator)." }
-if (-not (Test-Path $Gh)) { $Gh = (Get-Command gh -ErrorAction Stop).Source }
+
+# Step 0 runs WITHOUT admin: gh's sign-in lives in the normal user's session and an elevated shell
+# can't see it. Fetch the short-lived (1 hour) runner tokens here, save them to a file only this
+# user can read, then restart this script elevated. The elevated run reads and deletes the file.
+if (-not $admin) {
+    if (-not (Test-Path $Gh)) { $Gh = (Get-Command gh -ErrorAction Stop).Source }
+    Say "Getting runner tokens from GitHub"
+    $tokens = @{}
+    foreach ($kind in "registration-token", "remove-token") {
+        $t = & $Gh api -X POST "repos/$Repo/actions/runners/$kind" --jq .token
+        if ($LASTEXITCODE -or -not $t) { throw "gh could not get a $kind. Is gh signed in? (gh auth status)" }
+        $tokens[$kind] = $t.Trim()
+    }
+    $TokenFile = Join-Path $env:LOCALAPPDATA "orrunfx-runner-tokens.json"
+    $tokens | ConvertTo-Json | Set-Content -Encoding UTF8 $TokenFile
+    icacls $TokenFile /inheritance:r /grant:r "${env:USERDOMAIN}\${env:USERNAME}:F" "*S-1-5-32-544:F" | Out-Null
+    Stop-Transcript | Out-Null
+    Start-Process powershell -Verb RunAs -ArgumentList @(
+        "-NoProfile", "-ExecutionPolicy", "Bypass", "-NoExit", "-File", "`"$PSCommandPath`"",
+        "-Repo", $Repo, "-TokenFile", "`"$TokenFile`"")
+    exit
+}
+if (-not $TokenFile -or -not (Test-Path $TokenFile)) {
+    throw "No runner tokens. Start this from 'Set up PC runners.cmd' (not as administrator); it fetches them first."
+}
+$tokens = Get-Content -Raw $TokenFile | ConvertFrom-Json
+Remove-Item $TokenFile -Force
 
 $runners = @(
     @{ Name = "obelisk";   Dir = "C:\actions-runner";   Labels = "local-gpu" },
@@ -43,7 +70,7 @@ $runners = @(
 )
 $owner, $repoName = $Repo.Split("/")
 function ServiceName($r) { "actions.runner.$owner-$repoName.$($r.Name)" }
-function Token($kind) { (& $Gh api -X POST "repos/$Repo/actions/runners/$kind" --jq .token).Trim() }
+function Token($kind) { $tokens.$kind }
 
 # 1. Git's bash on the machine PATH, so jobs running as a service find it.
 Say "Machine PATH"
@@ -85,7 +112,7 @@ foreach ($r in $runners) {
     if (Get-Service $svc -ErrorAction SilentlyContinue) { Write-Host "Already a service."; continue }
 
     if (-not (Test-Path (Join-Path $r.Dir "config.cmd"))) {
-        $rel = & $Gh api repos/actions/runner/releases/latest --jq .tag_name
+        $rel = (Invoke-RestMethod "https://api.github.com/repos/actions/runner/releases/latest").tag_name
         $ver = $rel.TrimStart("v")
         $zip = Join-Path $env:TEMP "actions-runner-win-x64-$ver.zip"
         Write-Host "Downloading runner $ver"
