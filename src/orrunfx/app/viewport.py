@@ -119,6 +119,10 @@ class ViewportControls:
         # how the scene is shaded (Z pie, header buttons): lit (film look), solid (fast studio light) or debug
         self.shading = "lit"
         self.film = None
+        # display and template flags: what the displayed node and template nodes look like (geo_overlay)
+        self.overlay_display = None  # OverlayMesh | None
+        self.overlay_templates: list = []
+        self.handles: list = []  # parameter handles (handles.py), drawn on top of everything
 
     SHADINGS = ("solid", "lit", "debug")
 
@@ -358,9 +362,40 @@ class Viewport(ViewportControls, QWidget):
             self._draw_contents(p, w, h, what)
             if tank:
                 self._draw_tank(p, w, h, back=False)
+            self._draw_overlay(p, w, h)
             self._draw_axes(p, h)
             p.restore()
         p.end()
+
+    def _segments(self, p, pts: np.ndarray, w, h, colour: QColor, width: float) -> None:
+        """Line pairs, projected and drawn ``width`` logical pixels wide (Qt scales by the pixel ratio)."""
+        if len(pts) < 2:
+            return
+        pts = pts[: (len(pts) // 2) * 2][:400_000]
+        xy, z = self.camera.project(pts, w, h)
+        ok = (z[0::2] > 0.01) & (z[1::2] > 0.01)
+        a, b = xy[0::2][ok], xy[1::2][ok]
+        from PySide6.QtCore import QLineF
+
+        p.setPen(QPen(colour, width, Qt.SolidLine, Qt.SquareCap))
+        p.drawLines([QLineF(*a[i], *b[i]) for i in range(len(a))])
+
+    def _draw_overlay(self, p, w, h) -> None:
+        from . import geo_overlay as O
+
+        cross = max(self.camera.distance * 0.012, 1e-4)
+        tc = QColor(TOKENS["geo.template"])
+        tc.setAlphaF(0.45)
+        for t in self.overlay_templates:
+            for pts in (t.edges, t.boxes, O.crosses(t.crosses, cross)):
+                self._segments(p, pts, w, h, tc, 1.0)
+        m = self.overlay_display
+        if m is not None:
+            self._segments(p, m.edges, w, h, QColor(TOKENS["geo.display"]), 1.0)
+            self._segments(p, O.crosses(m.crosses, cross), w, h, QColor(TOKENS["geo.points"]), 1.5)
+            self._segments(p, m.boxes, w, h, QColor(TOKENS["geo.points"]), 1.5)
+        for hd in self.handles:  # parameter handles, on top of everything
+            hd.paint_qt(self, p, w, h)
 
     def _line(self, p, a, b, w, h):
         pts, z = self.camera.project(np.array([a, b]), w, h)

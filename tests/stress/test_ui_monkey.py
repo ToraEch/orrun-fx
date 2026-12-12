@@ -513,11 +513,32 @@ def a_agent(r, w):
         w._agent_request(*call, Future())
 
 
+def a_flags(r, w):
+    """Toggle display, bypass and template flags by strip, hotkey and command, then scrub, as a TD would."""
+    nodes = list(w.engine.scene.graph["nodes"])
+    if not nodes:
+        return
+    k = r.choice(nodes)
+    flag = r.choice(["display", "bypass", "template"])
+    op = r.choice(["toggle", "toggle", "hotkey", "scrub", "status"])
+    if op == "toggle":
+        w.toggle_flag(k, flag)
+    elif op == "hotkey":
+        w.node_view.select_node(k)
+        w._on_graph_node(k)
+        w.node_view.setFocus()
+        QTest.keyClick(w.node_view, {"bypass": Qt.Key_Q, "template": Qt.Key_W, "display": Qt.Key_R}[flag])
+    elif op == "scrub":
+        w.go_to(r.randint(0, 48))
+    else:
+        w._refresh_flags()
+
+
 ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
     (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
-    (a_agent, 4), (a_spreadsheet, 4), (a_geometry_chain, 3), (a_animate, 5),
+    (a_agent, 4), (a_spreadsheet, 4), (a_geometry_chain, 3), (a_animate, 5), (a_flags, 4),
 ]  # fmt: skip
 
 
