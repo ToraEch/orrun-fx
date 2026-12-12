@@ -119,8 +119,13 @@ PANELS = {
     "rigid_box": (("Transform", ("position", "half_extents")), ("Rigid Body", ("density", "velocity")),
                   ("Sound", ("sound_material",))),
     "fluid_block": (("Domain", ("lo", "hi")), ("Fluid", ("spacing", "density", "viscosity"))),
+    "breakable": (("Transform", ("position", "half_extents", "rotation")),
+                  ("Material", ("material", "density", "velocity")),
+                  ("Fracture", ("pieces", "style", "seed", "impact", "impact_focus", "grain", "detail")),
+                  ("Glue", ("glue", "strength", "anchored")), ("Sound", ("sound_material",))),
     "mesh_collider": (("Transform", ("position",)), ("Collision", ("friction", "hold"))),
 }
+OBJECT_NODES = ("rigid_box", "fluid_block", "breakable")  # node types that make an object
 
 
 class KeyButton(QWidget):
@@ -864,7 +869,7 @@ class MainWindow(QMainWindow):
 
     def add_node(self, node_type: str, pos: list | None = None) -> None:
         """Objects arrive wired to their solver and ready to simulate; other nodes arrive loose."""
-        if node_type in ("rigid_box", "fluid_block"):
+        if node_type in OBJECT_NODES:
             self.add_object(node_type)
         else:
             self._graph_edit("create_node", type=node_type, pos=pos)
@@ -874,7 +879,7 @@ class MainWindow(QMainWindow):
         self.anim_node = node_id if node_id in self.engine.scene.graph["nodes"] else None
         self._refresh_anim()
         nodes = self.engine.scene.graph["nodes"]
-        is_object = node_id in nodes and nodes[node_id]["type"] in ("rigid_box", "fluid_block")
+        is_object = node_id in nodes and nodes[node_id]["type"] in OBJECT_NODES
         had = self.selected_node
         self.selected_node = node_id if node_id in nodes and not is_object else None
         if had and not self.selected_node and not is_object:
@@ -893,6 +898,19 @@ class MainWindow(QMainWindow):
                 self._on_add([c[0], c[1], tank.lo[2] + 0.85 * (tank.hi[2] - tank.lo[2])])
             else:
                 self._on_add([0.0, 0.0, 1.0])
+            return
+        if kind == "breakable":
+            name = self._new_name("wall")
+            tank = self.engine.scene.tank
+            floor = tank.lo[2] if tank is not None else 0.0
+            c = [(a + b) / 2 for a, b in zip(tank.lo, tank.hi, strict=True)] if tank is not None else [0.0, 0.0, 0.0]
+            target = self.slider.value()
+            self.cancel_cook()
+            self.stop()
+            self.send("create_object", kind="breakable", name=name, position=[c[0], c[1], floor + 0.5],
+                      half_extents=[0.5, 0.1, 0.5])
+            self._select_after = name
+            self._scene_changed(target)
             return
         name = self._new_name("fluid")
         tank = self.engine.scene.tank
@@ -1881,6 +1899,7 @@ class MainWindow(QMainWindow):
             Entry("Select tool", "Tool", lambda: self.set_tool("select"), "W"),
             Entry("Add rigid box node", "Node", lambda: self.add_object("rigid_box"), "Tab"),
             Entry("Add fluid block node", "Node", lambda: self.add_object("fluid_block"), "Tab"),
+            Entry("Add breakable wall node", "Node", lambda: self.add_object("breakable"), "Tab"),
             Entry("Frame all nodes", "Node", self.node_view.frame_all, "Home"),
             Entry("Move tool", "Tool", lambda: self.set_tool("move"), "G"),
             Entry("Add box tool", "Tool", lambda: self.set_tool("add"), "Shift+A"),
@@ -2145,6 +2164,12 @@ class MainWindow(QMainWindow):
         fluid = st.get("fluid", {})
         n = len(self.engine.scene.rigid_boxes)
         parts = [f"{n} rigid {'body' if n == 1 else 'bodies'}"]
+        brk = st.get("rigid", {}).get("breakables", {})
+        if brk:
+            pieces = sum(b["pieces"] for b in brk.values())
+            broken = sum(b["broken"] for b in brk.values())
+            bonds = sum(b["bonds"] for b in brk.values())
+            parts.append(f"{pieces} pieces, {broken} of {bonds} glue bonds broken")
         if fluid:
             parts.append(f"{fluid['particles']:,} particles")
             if fluid["mean_density"] > 0:  # not computed until the first step
@@ -2191,6 +2216,8 @@ class MainWindow(QMainWindow):
 
         if scene.rigid_boxes:
             group("Rigid Bodies", [b.name for b in scene.rigid_boxes], "rigid")
+        if scene.breakables:
+            group("Breakables", [b.name for b in scene.breakables], "rigid")
         if scene.fluids:
             group("Fluids", [f.name for f in scene.fluids], "fluid")
         chars = self.characters()
@@ -2238,7 +2265,8 @@ class MainWindow(QMainWindow):
         self.spreadsheet.refresh()
         self._refresh_anim()
         self._refresh_flags()
-        self.slider.lanes = [(s, f"solver.{s}") for s, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids)) if objs]
+        self.slider.lanes = [(s, f"solver.{s}") for s, objs in (("rigid", [*scene.rigid_boxes, *scene.breakables]),
+                                                                ("fluid", scene.fluids)) if objs]
         self.slider.fps = scene.settings.fps
         self.slider.update()
         self._show_rate()
@@ -2436,7 +2464,19 @@ class MainWindow(QMainWindow):
             note.setObjectName("faint")
             note.setWordWrap(True)
             self.params_layout.addWidget(note)
-        for title, keys in PANELS.get(kind, (("Properties", [k for k in obj if k not in ("kind", "name", "solver")]),)):
+        panels = PANELS.get(kind, (("Properties", [k for k in obj if k not in ("kind", "name", "solver")]),))
+        node = self.engine.scene.graph["nodes"].get(name)
+        if kind == "breakable":
+            if node is not None and node["type"] == "breakable":
+                obj = {**obj, **node["params"]}  # the node's own values (on/off, 0 = the material's)
+            else:  # a modeled solid from a file: changed by command (set_param) for now
+                panels = ()
+                note = QLabel(f"A modeled {obj['material']} solid in {obj['pieces']} pieces. Change it with "
+                              "set_param from the agent panel or a script.")
+                note.setObjectName("faint")
+                note.setWordWrap(True)
+                self.params_layout.addWidget(note)
+        for title, keys in panels:
             panel = PropPanel(title)
             if self._anim_node_of(name):  # an animated object shows its values on the current frame
                 plain = self.engine.scene.graph["nodes"][name]["params"]
@@ -2779,6 +2819,13 @@ class MainWindow(QMainWindow):
             self.live_label.setText(
                 f"<span style='color:{TOKENS['text.faint']}'>position</span>&nbsp;&nbsp;"
                 f"{p[0]:+.3f}&nbsp;&nbsp;{p[1]:+.3f}&nbsp;&nbsp;{p[2]:+.3f}&nbsp;m"
+            )
+        elif name in snap.stats.get("rigid", {}).get("breakables", {}):
+            b = snap.stats["rigid"]["breakables"][name]
+            self.live_label.setText(
+                f"<span style='color:{TOKENS['text.faint']}'>pieces</span>&nbsp;&nbsp;{b['pieces']}<br>"
+                f"<span style='color:{TOKENS['text.faint']}'>glue</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"
+                f"{b['broken']} of {b['bonds']} bonds broken"
             )
         elif name in [f.name for f in self.engine.scene.fluids] and snap.stats.get("fluid"):
             f = snap.stats["fluid"]

@@ -146,6 +146,24 @@ def validate_scene(scene, known: set | None = None) -> None:
                 if len(known) > 200_000:
                     known.clear()
                 known.add(key)
+    for b in getattr(scene, "breakables", []):
+        check_name(b.name)
+        if b.name in seen:
+            raise ValueError(f"object {b.name!r} appears twice")
+        seen.add(b.name)
+        check_choice(b.solver, SOLVERS, "solver")
+        _check_finite(b, f"breakable {b.name!r}")
+        vals = {f.name: getattr(b, f.name) for f in fields(b) if f.name in P.SPECS["breakable"]}
+        vals["density"] = vals["density"] or 0.0
+        vals["glue"] = "on" if vals["glue"] else "off"
+        vals["anchored"] = "on" if vals["anchored"] else "off"
+        for k in ("impact", "grain"):
+            if vals[k] is None:
+                vals.pop(k)
+        check_object_params("breakable", vals)
+        from ..destruction.build import check as check_breakable
+
+        check_breakable(b)
     for kind, objs in (("garment", scene.garments), ("strap", scene.straps), ("hardware", scene.hardware),
                        ("animated_box", scene.animated_boxes),
                        ("mesh_collider", getattr(scene, "mesh_colliders", [])),

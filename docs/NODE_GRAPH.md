@@ -27,8 +27,8 @@ Code: `orrunfx/core/nodegraph.py`. Commands: `describe_node_types`, `describe_gr
 
 | Group | Nodes |
 | --- | --- |
-| Objects | Rigid Box, Fluid Block, Tank |
-| Modify | Merge, Transform, Array, Randomize, Set Density |
+| Objects | Rigid Box, Breakable, Fluid Block, Tank |
+| Modify | Merge, Transform, Array, Randomize, Set Density, Sound Material, Fracture, Glue |
 | Geometry | Grid, Box, Sphere, Line, Objects to Points (see [GEOMETRY.md](GEOMETRY.md)) |
 | Attributes and groups | Attribute Create, Attribute Randomize, Attribute Promote, Attribute Delete, Group Create, Blast, Transform Geometry, Merge Geometry, Scatter, Copy to Points |
 | Solvers | Rigid Solver, Fluid Solver |

@@ -78,11 +78,11 @@ class Simulation:
             from ..solvers.animated import AnimatedSolver
 
             solvers["anim"] = AnimatedSolver()
-        if scene.rigid_boxes:
+        if scene.rigid_boxes or scene.breakables:
             # XPBD rigid bodies stay stable at half the fluid's substeps (gate results within 1 cm, see
             # docs/PERFORMANCE.md) and the rigid solver is most of a frame's kernel launches.
             rs = rigid_substeps or substeps
-            if min(min(b.half_extents) for b in scene.rigid_boxes) < TINY_BOX:
+            if scene.rigid_boxes and min(min(b.half_extents) for b in scene.rigid_boxes) < TINY_BOX:
                 # boxes under ~2 cm need the fluid's full step and handover rate, or lagged contact
                 # forces can spin them up (found by the extreme-settings test)
                 rs = max(rs, substeps)
