@@ -33,7 +33,7 @@ permissions:
 # Two pushes to the same branch: the newer one replaces the older look test (cleanup still stops its pod).
 concurrency:
   group: pyro-look-${{ github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: false  # a running look test always finishes (and its cleanup stops the pod)
 
 env:
   RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
