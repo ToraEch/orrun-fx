@@ -137,9 +137,11 @@ def studio(lo, hi, key_strength: float = 1.0) -> bpy.types.Object:
     cam.lens = 40
     co = bpy.data.objects.new("Camera", cam)
     bpy.context.scene.collection.objects.link(co)
-    target = Vector((c.x, c.y, lo.z + 0.42 * (hi.z - lo.z)))
-    reach = max(hi.z - lo.z, 0.75 * max(hi.x - lo.x, hi.y - lo.y))
-    co.location = target + Vector((0.35, -1.0, 0.12)).normalized() * (1.55 * reach)
+    # frame the whole domain height with the ground line inside the shot (a 40 mm lens sees about 14 degrees
+    # either side vertically and 24 horizontally), so the base of a fire is never cut off
+    target = Vector((c.x, c.y, lo.z + 0.4 * (hi.z - lo.z)))
+    reach = max(1.9 * (hi.z - lo.z), 1.2 * max(hi.x - lo.x, hi.y - lo.y))
+    co.location = target + Vector((0.35, -1.0, 0.12)).normalized() * reach
     aim(co, target)
     bpy.context.scene.camera = co
 
