@@ -134,6 +134,19 @@ sheath, canteen); `plan_outfit` returns the spec's JSON Schema as `schema`, so y
 
 The cloth backend: `zozo` is the ZOZO contact solver (hero quality: real leather stiffness, cloth never passes through cloth; colliders must be keyframed `animated_box` objects). `vbd` is faster and couples two ways with rigid bodies. Garments sew themselves during `sew_time` (gravity and friction off) before they fall onto the body.
 
+### Set acoustics: how a room sounds
+
+The `acoustics_*` tools bake how a set sounds, from the same scene the film uses: every surface is tagged with what it is made of (the sim-ready `orrun_preset`, or the Blender material name such as `Concrete_Wall`), cameras are listeners and Speaker objects are sources. Export a .blend with `acoustics_export_blend`, check `acoustics_status` for labels that fell back to `generic` and fix them with `acoustics_set_material`, then `acoustics_bake` writes impulse responses (mono, stereo, binaural and first-order ambiX WAVs, 48 kHz) and a report with T30, EDT and C50. `acoustics_convolve` places a dry line or foley in the room. `acoustics_estimate` is instant and needs no ray tracing:
+
+```
+acoustics_box(lo=[0, 0, 0], hi=[8, 6, 3], material={"floor": "wood_floor", "ceiling": "plaster", "walls": "brick"})
+acoustics_place(kind="source", name="actor", position=[2, 2, 1.6])
+acoustics_place(kind="listener", name="camera", position=[6, 4, 1.5], ahead=[-1, 0, 0])
+acoustics_estimate()
+```
+
+Baking needs Steam Audio (Apache 2.0, downloaded once by `acoustics_fetch_steam_audio`). Ray tracing is stochastic, so tails differ slightly run to run; reverb times agree with the Eyring estimate within about 25 % in closed rooms (very live rooms come out shorter).
+
 ## Good practice
 
 - Keep objects inside the tank and above its floor at frame 0; overlapping starts explode.

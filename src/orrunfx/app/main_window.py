@@ -15,6 +15,7 @@ import time
 from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QButtonGroup,
     QComboBox,
     QDockWidget,
@@ -244,7 +245,8 @@ class MainWindow(QMainWindow):
                               checkable=True, checked=False,
                               tip="On: play at the scene frame rate. Off: show every frame as fast as it cooks.")
         self.act_frame = A("Frame All", self.frame_all, None, "zoom_all")
-        self.act_max = A("Toggle Maximize Area", self.toggle_maximize, "Ctrl+Space", "fullscreen_enter")
+        self.act_max = A("Toggle Maximize Area", lambda: self.toggle_maximize(self.area_under_cursor() or "viewport"),
+                         "Ctrl+Space", "fullscreen_enter")  # fmt: skip
         self.act_about = A("About orrun-fx", self.about)
         A("Select Tool", lambda: self.set_tool("select"), "W")
         A("Move Tool", lambda: self.set_tool("move"), "G")
@@ -363,6 +365,11 @@ class MainWindow(QMainWindow):
         header.stretch()
         d.setTitleBarWidget(header)
         d.header = header
+        # every area can fill the window (Ctrl+Space over it, or this button) and stay put across workspaces
+        d.pin_btn = header.add(icon_button("unpinned", f"Pin {name}: keep it open in every workspace", checkable=True))
+        d.pin_btn.toggled.connect(lambda on, dock=d: self._set_pinned(dock, on))
+        d.max_btn = header.add(icon_button("fullscreen_enter", f"Maximize {name}  (Ctrl+Space)",
+                                           lambda dock=d: self.toggle_maximize(dock)))  # fmt: skip
         frame = QFrame()
         frame.setObjectName("area")
         lay = QVBoxLayout(frame)
@@ -953,32 +960,77 @@ class MainWindow(QMainWindow):
         if b.isChecked() != on:
             b.setChecked(on)
 
-    def toggle_maximize(self) -> None:
-        """Ctrl+Space: the viewport fills the window (and back), like Blender's maximize area."""
-        if getattr(self, "_max_state", None) is None:
-            self._max_state = self.saveState()
-            for d in (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock):
-                d.hide()
-            self.timeline.hide()
-            self.max_btn.setIcon(icon("fullscreen_exit"))
-        else:
+    def docks(self) -> tuple:
+        return (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock)
+
+    def area_under_cursor(self):
+        """The dock the mouse is over, or None (the viewport, timeline or outside the window)."""
+        w = QApplication.widgetAt(QCursor.pos())
+        while w is not None:
+            if w in self.docks():
+                return w
+            w = w.parentWidget()
+        return None
+
+    @property
+    def maximized(self):
+        """None, "viewport" or the maximized dock."""
+        return getattr(self, "_max_area", None)
+
+    def toggle_maximize(self, area=None) -> None:
+        """The area fills the window (and back), like Blender's maximize area. Ctrl+Space picks the area
+        under the mouse; each area's header has a button; with no area given, the viewport."""
+        if getattr(self, "_max_state", None) is not None:
             self.restoreState(self._max_state)
             self._max_state = None
+            self._max_area = None
+            self.centralWidget().show()
             self.timeline.show()
             self.max_btn.setIcon(icon("fullscreen_enter"))
+            for d in self.docks():
+                d.max_btn.setIcon(icon("fullscreen_enter"))
+            return
+        if area in (None, False):
+            area = "viewport"
+        self._max_state = self.saveState()
+        self._max_area = area
+        for d in self.docks():
+            if d is not area:
+                d.hide()
+        self.timeline.hide()
+        if area == "viewport":
+            self.max_btn.setIcon(icon("fullscreen_exit"))
+        else:
+            area.show()
+            area.setFloating(False)
+            self.centralWidget().hide()  # the dock takes the whole window
+            area.max_btn.setIcon(icon("fullscreen_exit"))
+
+    def _set_pinned(self, dock, on: bool) -> None:
+        dock.pinned = bool(on)
+        dock.pin_btn.setIcon(icon("pinned" if on else "unpinned"))
+        if on:
+            dock.show()
+
+    def pinned_docks(self) -> list:
+        return [d for d in self.docks() if getattr(d, "pinned", False)]
 
     def set_workspace(self, name: str) -> None:
         if name not in WORKSPACE_DOCKS:
             return
+        if self.maximized is not None:  # leave the maximized area first, so its layout is the one saved
+            self.toggle_maximize()
         self._workspace_states[self.workspace] = self.saveState()
         self.workspace = name
         self.workspace_buttons[name].setChecked(True)
         saved = self._workspace_states.get(name)
         if saved is not None:
             self.restoreState(saved)
-            return
-        for dock in (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock):
-            dock.setVisible(dock.objectName() in WORKSPACE_DOCKS[name])
+        else:
+            for dock in self.docks():
+                dock.setVisible(dock.objectName() in WORKSPACE_DOCKS[name])
+        for dock in self.pinned_docks():  # pinned areas stay open in every workspace
+            dock.show()
 
     # -- command palette ----------------------------------------------------------------------
     def open_palette(self) -> None:

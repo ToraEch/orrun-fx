@@ -273,7 +273,8 @@ def a_timeline(r, w):
 
 
 def a_window(r, w):
-    op = r.choice(["resize", "workspace", "view", "display", "maximize", "palette", "dock", "repeatable"])
+    op = r.choice(["resize", "workspace", "view", "display", "maximize", "maximize_dock", "pin", "palette", "dock",
+                   "repeatable"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
@@ -284,6 +285,11 @@ def a_window(r, w):
         w.set_display(r.choice(["grid", "tank", "particles", "bodies"]), r.random() < 0.5)
     elif op == "maximize":
         w.toggle_maximize()
+    elif op == "maximize_dock":
+        w.toggle_maximize(r.choice(w.docks()))
+    elif op == "pin":
+        d = r.choice(w.docks())
+        d.pin_btn.setChecked(not d.pin_btn.isChecked())
     elif op == "palette":
         w.open_palette()
         w.palette.input.setText(r.choice(["", "pre", "undo", "zz", "node"]))

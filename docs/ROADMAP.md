@@ -101,6 +101,15 @@ Also approved (proposed by Claude):
 | Live link | Stream sims into Blender, Unreal and Omniverse while they cook, for layout and lighting | Phase 3 |
 | Scan and photo to garment | Turn a scanned or photographed garment into flat sewing patterns ready for cloth sim | Phase 4 |
 
+## Film audio track (approved December 2026)
+
+| Item | What it does | Status |
+| --- | --- | --- |
+| Set acoustics | Bake how a Blender set sounds with Steam Audio, from the same material tags as the sims; IRs per camera and source (docs/AUDIO.md) | Built |
+| Event-conditioned foley | Sim sound events (hits, scrapes, splashes) drive a fine-tuned Stable Audio SFX model so foley lands on the frame | Next |
+| Creature voice kit | Designed base voices, voice conversion and lip-sync retraining for the film's non-human species | After foley |
+| Physical sound engine | Modal impact synthesis from the sims (`orrunfx.audio.modal`) | In progress |
+
 ## Windows app track (runs alongside every phase)
 
 orrun-fx installs and runs like any Windows program: an installer, a Start menu entry, a desktop icon, double-click to open `.orrun` scene files. Users never see Python.

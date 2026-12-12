@@ -33,6 +33,10 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "history": ("undo", "redo", "get_history"),
     "markers": ("add_marker", "remove_marker", "list_markers"),
     "sound": ("list_sound_materials", "object_modes", "render_sound", "panel_modes", "strike_panel", "crumple_sound"),
+    "acoustics": ("acoustics_status", "acoustics_fetch_steam_audio", "acoustics_load", "acoustics_export_blend",
+                  "acoustics_box", "acoustics_add_box", "acoustics_place", "acoustics_remove",
+                  "acoustics_set_material", "acoustics_materials", "acoustics_estimate", "acoustics_bake",
+                  "acoustics_convolve"),
 }  # fmt: skip
 
 
