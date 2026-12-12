@@ -234,6 +234,107 @@ size = 2528373448
 path = "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
 
 # ---------------------------------------------------------------------------------------------------
+# Film audio tools. Each runs in its own Python environment (they pin clashing PyTorch versions), made by
+# uv; Orrun FX runs them as subprocesses through the variables in `env`. Their models are fetched ahead
+# of time into the shared Hugging Face cache, so the first use needs no network.
+
+[[component]]
+id = "uv"
+name = "uv (Python environments)"
+purpose = "Builds the private Python environments the audio tools run in."
+group = "Tools"
+product = "orrun-fx"
+required = false
+version = "latest"
+licence = "MIT OR Apache-2.0"
+licence_url = "https://github.com/astral-sh/uv/blob/main/LICENSE-MIT"
+homepage = "https://github.com/astral-sh/uv"
+redistribute = true
+bundle = true
+source = "github-release"
+repo = "astral-sh/uv"
+tag = "latest"
+asset = "orrunfx.components.pickers:uv_for_platform"
+approx_size = 25_000_000
+dest = "{components}/uv"
+modules = ["orrunfx.components.python_tool"]
+
+[[component]]
+id = "qwen3-tts"
+name = "Qwen3-TTS (voice design and cloning)"
+purpose = "Speaks background characters' lines, and designs reference voices for creatures."
+group = "Film audio"
+product = "orrun-fx"
+required = false
+version = "qwen-tts 0.1.1, 1.7B models"
+licence = "Apache-2.0"
+licence_url = "https://huggingface.co/Qwen/Qwen3-TTS-12Hz-1.7B-Base"
+homepage = "https://github.com/QwenLM/Qwen3-TTS"
+redistribute = true
+bundle = false
+source = "python-tool"
+python = "3.12"
+packages = ["qwen-tts==0.1.1", "torch", "torchaudio"]
+torch_backend = "cu128"
+hf = [{ repo = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign" }, { repo = "Qwen/Qwen3-TTS-12Hz-1.7B-Base" }]
+approx_size = 12_000_000_000
+dest = "{components}/qwen3-tts"
+env = { ORRUNFX_TTS_PYTHON = "{venv_python}", HF_HOME = "{hf_home}" }
+modules = ["orrunfx.audio.voice.tts"]
+pins = { "orrunfx.audio.voice.tts:DESIGN_MODEL" = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign", "orrunfx.audio.voice.tts:CLONE_MODEL" = "Qwen/Qwen3-TTS-12Hz-1.7B-Base" }
+
+[[component]]
+id = "meanvc"
+name = "MeanVC (voice conversion)"
+purpose = "Turns an actor's take into a creature's or character's voice, keeping the performance."
+group = "Film audio"
+product = "orrun-fx"
+required = false
+version = "fe5286a"
+licence = "Apache-2.0"
+licence_url = "https://github.com/ASLP-lab/MeanVC/blob/main/LICENSE"
+homepage = "https://github.com/ASLP-lab/MeanVC"
+redistribute = true
+bundle = false
+source = "python-tool"
+tree = { repo = "ASLP-lab/MeanVC", commit = "fe5286ae205a26ad4eba64395513130bd5974b46", requirements = "requirements.txt" }
+python = "3.11"
+packages = []
+torch_backend = "cu121"
+hf = [{ repo = "ASLP-lab/MeanVC", allow = ["model_200ms.safetensors", "meanvc_200ms.pt", "fastu2++.pt", "vocos.pt"], into = "src/src/ckpt" }]
+# the speaker-verification weights are only on Google Drive, behind a confirmation page
+manual = [{ name = "wavlm_large_finetune.pth", url = "https://drive.google.com/file/d/1-aE1NfzpRCLxA4GUxX9ITI3F9LlbtEGP/view", into = "src/src/runtime/speaker_verification/ckpt", why = "MeanVC's authors share it only on Google Drive" }]
+approx_size = 6_000_000_000
+dest = "{components}/meanvc"
+env = { ORRUNFX_MEANVC_ROOT = "{dest}/src", ORRUNFX_MEANVC_PYTHON = "{venv_python}" }
+modules = ["orrunfx.audio.voice.convert"]
+
+[[component]]
+id = "stable-audio-3-sfx"
+name = "Stable Audio 3 Small SFX"
+purpose = "Makes foley and sound effects from the sim's sound events and text cues."
+group = "Film audio"
+product = "orrun-fx"
+required = false
+version = "small-sfx"
+licence = "Stability AI Community License"
+licence_url = "https://stability.ai/license"
+homepage = "https://huggingface.co/stabilityai/stable-audio-3-small-sfx"
+redistribute = false
+bundle = false
+accept_licence = true
+source = "python-tool"
+python = "3.12"
+packages = ["stable-audio-3 @ git+https://github.com/stability-ai/stable-audio-3@4007b6f2987bcb760626c2b4ae3e3541753984e9"]
+torch_backend = "cu128"
+# gated: accept the licence on the model's Hugging Face page, then give setup a read token
+hf = [{ repo = "stabilityai/stable-audio-3-small-sfx", gated = true }]
+approx_size = 8_000_000_000
+dest = "{components}/stable-audio-3"
+env = { ORRUNFX_SA3_PYTHON = "{venv_python}", HF_HOME = "{hf_home}" }
+modules = ["orrunfx.audio.foley.render"]
+
+# ---------------------------------------------------------------------------------------------------
 # Code that talks to the network without downloading a component. The drift test accepts these
 # modules; anything else that downloads must be listed under a component's `modules`.
 [network]
@@ -241,4 +342,5 @@ path = "CLIP-ViT-H-14-laion2B-s32B-b79K.safetensors"
 "orrunfx.audio.modal.objectfolder" = "developer tool: streams Stanford ObjectFolder recordings to tune sound materials; nothing is kept or shipped to users"
 "orrunfx.cloud.render" = "installs Blender on a rented cloud GPU pod for renders, never on the user's PC"
 "orrunfx.components.fetch" = "the component downloader itself"
+"orrunfx.components.hf" = "the component downloader's Hugging Face side (file lists and model files)"
 "orrunfx.components.store" = "resolves GitHub release assets for components"

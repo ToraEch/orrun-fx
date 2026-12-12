@@ -22,6 +22,10 @@ else reads that list:
 | `zozo` | ZOZO contact solver (st-tech): the hero cloth solver | Orrun FX cloth | Apache-2.0 | setup downloads it (newest release for this PC) | large; it carries its own Python and CUDA runtime |
 | `comfyui` | ComfyUI portable for NVIDIA (newest release), with its own Python and PyTorch | InsideOut AI texture painting | GPL-3.0 | optional download (Windows); models then go into it, and updates keep your models | about 2 GB |
 | `comfyui-ipadapter-plus` | IPAdapter Plus nodes for ComfyUI (pinned commit) | InsideOut AI texture painting | GPL-3.0 | optional download into ComfyUI's custom_nodes | small |
+| `uv` | uv (Astral): makes the audio tools' private Python environments | Orrun FX film audio | MIT or Apache-2.0 | inside the installer | about 25 MB |
+| `qwen3-tts` | Qwen3-TTS 1.7B VoiceDesign + Base, in its own environment | Orrun FX film audio (background voices) | Apache-2.0 | optional download | about 12 GB with PyTorch |
+| `meanvc` | MeanVC voice conversion (pinned commit) with its checkpoints | Orrun FX film audio (creature voices) | Apache-2.0 | optional download; one file (`wavlm_large_finetune.pth`) you fetch from Google Drive and add with "Add file…" | about 6 GB with PyTorch |
+| `stable-audio-3-sfx` | Stable Audio 3 Small SFX, in its own environment | Orrun FX film audio (foley) | Stability AI Community License (free under US$1M revenue; you tick "I accept") | optional download; gated, so it needs a Hugging Face token from an account that accepted the licence | about 8 GB with PyTorch |
 | `realvisxl-v5` | RealVisXL V5.0 SDXL image model | InsideOut AI texture painting | CreativeML Open RAIL++-M (you tick "I accept") | optional download into your ComfyUI folder | 6.9 GB |
 | `controlnet-union-sdxl` | xinsir ControlNet Union SDXL ProMax | InsideOut AI texture painting | Apache-2.0 | optional download into ComfyUI | 2.5 GB |
 | `ip-adapter-plus-sdxl` | IP-Adapter Plus SDXL (ViT-H) | InsideOut AI texture painting | Apache-2.0 | optional download into ComfyUI | 0.8 GB |
@@ -31,8 +35,16 @@ Already inside the app or the add-on, so not in the list: Python, NVIDIA Warp, N
 scipy (frozen into `orrunfx.exe`), and InsideOut's Anny body data (Apache-2.0 code, CC0 data; it is baked
 into the InsideOut extension zip).
 
-Not yet in the list, because no code uses them yet: the audio models from the film audio plan (Qwen3-TTS,
-MeanVC, Audio2Face-3D, Stable Audio). Each gets an entry in the same change that starts using it.
+Not yet in the list, because no code uses them yet: Audio2Face-3D and the other models in the film audio
+plan. Each gets an entry in the same change that starts using it.
+
+**Python tools** (`source = "python-tool"`): the audio tools pin clashing PyTorch versions, so each gets
+its own environment made by `uv` under the components folder, and Orrun FX runs it as a subprocess
+through the variable in `env` (`ORRUNFX_TTS_PYTHON`, `ORRUNFX_MEANVC_PYTHON`, `ORRUNFX_SA3_PYTHON`).
+Their Hugging Face models are fetched ahead of time, file by file with sha256 checks, into the shared
+cache (`HF_HOME`, default `components/huggingface`), so the first use needs no network. Files nobody may
+fetch for you (behind a click-through page) are listed under `manual`: the window links to them and has
+an "Add file…" button. For gated models, give the window a Hugging Face read token (or set `HF_TOKEN`).
 
 ComfyUI is started by hand for now (`run_nvidia_gpu.bat` in the components folder's `comfyui`); InsideOut
 talks to it on 127.0.0.1:8188. When setup installed ComfyUI and no other folder was picked, the painting

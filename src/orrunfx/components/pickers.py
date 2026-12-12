@@ -21,4 +21,21 @@ def comfyui_windows(names: list[str]) -> str:
     return (cuda or sorted(hits, key=str.lower))[0]
 
 
-__all__ = ["comfyui_windows"]
+__all__ = ["comfyui_windows", "uv_for_platform"]
+
+
+def uv_for_platform(names: list[str]) -> str:
+    """Astral's uv release archive for this machine (Windows zip, Linux gnu tarball)."""
+    import platform
+    import sys
+
+    arch = "aarch64" if platform.machine().lower() in ("arm64", "aarch64") else "x86_64"
+    if sys.platform.startswith("win"):
+        want = f"uv-{arch}-pc-windows-msvc.zip"
+    elif sys.platform == "darwin":
+        want = f"uv-{arch}-apple-darwin.tar.gz"
+    else:
+        want = f"uv-{arch}-unknown-linux-gnu.tar.gz"
+    if want not in names:
+        raise RuntimeError(f"no {want} among {names}")
+    return want

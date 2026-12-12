@@ -120,6 +120,7 @@ class Status:
     where: str | None = None  # "bundled" or "user"
     version: str = ""
     dest: str = ""
+    needs: tuple[str, ...] = ()  # manual files still to add (installed stays False until they are there)
 
 
 def _marker(home: Path, cid: str) -> Path:
@@ -147,7 +148,8 @@ def status(c: Component, home: Path | None = None) -> Status:
             continue
         m = _read_marker(h, c)
         if m is not None:
-            return Status(c.id, True, where, m.get("version", ""), m.get("dest", ""))
+            needs = tuple(x["name"] for x in c.manual if not (Path(m["dest"]) / x["into"] / x["name"]).is_file())
+            return Status(c.id, not needs, where, m.get("version", ""), m.get("dest", ""), needs)
     return Status(c.id, False)
 
 
@@ -174,6 +176,8 @@ def _found(dest: Path, rel: str) -> Path | None:
 def env_for(c: Component, st: Status) -> dict[str, str]:
     if not st.installed:
         return {}
+    from .python_tool import hf_home, venv_python
+
     dest = Path(st.dest)
     home = dest
     # {components} in env means the folder the component was installed under (user or bundled)
@@ -189,8 +193,9 @@ def env_for(c: Component, st: Status) -> dict[str, str]:
                 continue
             out[k] = str(hit)
         else:
-            text = v.replace("{components}", str(home)).replace("{dest}", str(dest))
-            out[k] = str(Path(text)) if ("{components}" in v or "{dest}" in v) else text  # native separators
+            text = (v.replace("{components}", str(home)).replace("{dest}", str(dest))
+                    .replace("{venv_python}", str(venv_python(dest))).replace("{hf_home}", str(hf_home(home))))
+            out[k] = str(Path(text)) if text != v else text  # native separators
     return out
 
 
@@ -248,6 +253,14 @@ def resolve(c: Component) -> tuple[list[FileSpec], str]:
     """The files to fetch and the version they are. GitHub releases are looked up now."""
     if c.source == "url":
         return list(c.files), c.version
+    if c.source == "python-tool":
+        if not c.tree:
+            return [], c.version
+        t = c.tree
+        name = f"{t['repo'].split('/')[-1]}-{t['commit']}.zip"
+        url = f"https://codeload.github.com/{t['repo']}/zip/{t['commit']}"
+        rules = {"strip": t.get("strip", f"{t['repo'].split('/')[-1]}-{t['commit']}/"), "keep": ["*"], "into": "src/"}
+        return [FileSpec(url=url, sha256="", size=0, path=name, extract=rules)], c.version or t["commit"][:12]
     if c.source == "github-commit":
         # pinned by commit: GitHub serves that exact tree; the archive's bytes are not hashed by GitHub
         name = f"{c.repo.split('/')[-1]}-{c.commit}.zip"
@@ -283,6 +296,7 @@ def _unpack(archive: Path, staging: Path, rules: dict) -> list[str]:
     tokens = platform_tokens()
     strip = rules.get("strip", "")
     keep = [k.format(**tokens) for k in rules.get("keep", ["*"])]
+    prefix = rules.get("into", "")
     written = []
 
     def want(name: str) -> str | None:
@@ -292,7 +306,7 @@ def _unpack(archive: Path, staging: Path, rules: dict) -> list[str]:
             name = name.split(strip, 1)[1]
         if not name or name.endswith("/"):
             return None
-        return name if any(fnmatch.fnmatch(name, k) for k in keep) else None
+        return prefix + name if any(fnmatch.fnmatch(name, k) for k in keep) else None
 
     lower = archive.name.lower()
     if lower.endswith(".zip"):
@@ -432,6 +446,10 @@ def install(c: Component, emit: Listener | None = None, cancel: threading.Event 
             else:
                 os.replace(t, out)
             names.append(f.path)
+    if c.source == "python-tool":
+        from . import python_tool
+
+        names += python_tool.setup(c, dest, home, emit, cancel, read_settings(home))
     marker = _marker(home, c.id)
     marker.parent.mkdir(parents=True, exist_ok=True)
     try:
