@@ -12,7 +12,7 @@ from __future__ import annotations
 
 import time
 
-from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtCore import QEvent, QSettings, QSize, Qt, QThread, QTimer, Signal, Slot
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QKeySequence
 from PySide6.QtWidgets import (
     QApplication,
@@ -49,6 +49,7 @@ from ..core import nodegraph as G
 from ..core import params as P
 from ..core.commands import PRESETS, CommandError, Engine
 from . import workspaces as WS
+from .agent_panel import AgentLink, AgentPanel, changes_scene
 from .character_panel import CharacterPanel
 from .create_panel import CreatePanel, NewCharacterDialog
 from .icons import icon
@@ -93,7 +94,7 @@ CREATE_READS = ("character_sliders", "character_presets", "character_tiers")
 CREATE_EDITS = ("new_character", "set_character_sliders", "apply_character_preset", "set_character_outputs",
                 "create_character_batch", "reroll_character", "promote_character", "publish_character")
 CREATE_COMMANDS = CREATE_READS + CREATE_EDITS
-LAYOUT_VERSION = 3  # bump when the set of docks changes, so layouts saved by older builds are not restored
+LAYOUT_VERSION = 4  # bump when the set of docks changes, so layouts saved by older builds are not restored
 VIEWS = (("persp", "view_perspective", "Perspective"), ("front", "axis_front", "Front"),
          ("side", "axis_side", "Side"), ("top", "axis_top", "Top"))  # fmt: skip
 DISPLAY = (("grid", "grid", "Grid"), ("tank", "shading_bbox", "Tank"), ("particles", "particles", "Particles"),
@@ -230,6 +231,7 @@ def badge(text: str, colour: str) -> QLabel:
 
 class MainWindow(QMainWindow):
     command = Signal(str, dict)  # to the worker thread
+    agentCommand = Signal(str, object, object)  # an agent's command and the Future its answer goes to
 
     def __init__(self, engine: Engine | None = None, end_frame: int = 240, preset_spacing: float = 0.05,
                  settings: QSettings | None = None):
@@ -276,7 +278,12 @@ class MainWindow(QMainWindow):
         self.worker.frameReady.connect(self._on_frame)
         self.worker.commandDone.connect(self._on_done)
         self.worker.failed.connect(self._on_failed)
+        self.agentCommand.connect(self.worker.run_agent)
+        self.worker.agentDone.connect(self._on_agent_done)
         self.thread.start()
+        # agents (Claude, Hermes) share this scene over the live link; start_agent_link opens it
+        self.agent_link = AgentLink(self)
+        self.agent_link.request.connect(self._agent_request)
 
         self.play_timer = QTimer(self)
         self.play_timer.setInterval(0)
@@ -596,6 +603,11 @@ class MainWindow(QMainWindow):
         self.log.setTextElideMode(Qt.ElideRight)
         self.log_dock = self._dock("Activity", "info", self.log, Qt.RightDockWidgetArea)
         self.tabifyDockWidget(self.outliner_dock, self.log_dock)
+        # agent: the live link's state, every agent call, pause, and setup for Claude and Hermes
+        self.agent_panel = AgentPanel(self.agent_link)
+        self.agent_panel.undoRequested.connect(self.undo)
+        self.agent_dock = self._dock("Agent", "console", self.agent_panel, Qt.RightDockWidgetArea)
+        self.tabifyDockWidget(self.outliner_dock, self.agent_dock)
         self.outliner_dock.raise_()
         # node editor: the scene as a graph, along the bottom (Blender's Geometry Nodes workspace)
         self.setCorner(Qt.BottomRightCorner, Qt.RightDockWidgetArea)
@@ -1005,6 +1017,40 @@ class MainWindow(QMainWindow):
         self._log(origin, command, args)
         self.command.emit(command, args)
 
+    # -- agents on the live link -------------------------------------------------------------
+    def start_agent_link(self, port: int = 0, path=None):
+        """Let agents work on this scene: ``orrunfx-mcp`` finds the app and its tools run here."""
+        if self.agent_link.server is None:
+            self.agent_link.start(port=port, path=path)
+            self.agent_panel.refresh()
+        return self.agent_link.server
+
+    def stop_agent_link(self) -> None:
+        self.agent_link.stop()
+        self.agent_panel.refresh()
+
+    @Slot(str, object, object)
+    def _agent_request(self, name: str, args: dict, reply) -> None:
+        """An agent's command reaches the UI thread: log it and queue it behind the artist's own."""
+        if changes_scene(name):
+            self.stop()
+            self.cancel_cook()
+            self._clear_cache()
+        self.pending += 1
+        self._log("agent", name, args)
+        self.agentCommand.emit(name, args, reply)
+
+    @Slot(str, object, str)
+    def _on_agent_done(self, name: str, result, error: str) -> None:
+        if error:
+            self._on_failed(error)
+        else:
+            self._on_done(name, result, origin="agent")
+            if changes_scene(name):
+                self._refresh_scene()
+                self._refresh_markers()
+                self._update_undo_buttons()
+
     def load_preset(self, preset: str, **options) -> None:
         self.stop()
         self.cancel_cook()
@@ -1083,6 +1129,7 @@ class MainWindow(QMainWindow):
             btn.setEnabled(bool(stack))
             btn.setToolTip(f"{verb} {stack[-1]}  ({keys})" if stack else f"Nothing to {verb.lower()}")
             act.setText(f"{verb} {stack[-1]}" if stack else verb)
+        self.agent_panel.set_last_undo(h["undo"][-1] if h["undo"] else None)
 
     def _clear_cache(self) -> None:
         self.frames.clear()
@@ -1203,7 +1250,7 @@ class MainWindow(QMainWindow):
 
     def docks(self) -> tuple:
         return (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock, self.character_dock,
-                self.create_dock, self.spreadsheet_dock, self.curves_dock)
+                self.create_dock, self.spreadsheet_dock, self.agent_dock, self.curves_dock)
 
     def area_under_cursor(self):
         """The dock the mouse is over, or None (the viewport, timeline or outside the window)."""
@@ -1728,7 +1775,7 @@ class MainWindow(QMainWindow):
         self.slider.update()
 
     # -- worker results -----------------------------------------------------------------------
-    def _on_done(self, name: str, result) -> None:
+    def _on_done(self, name: str, result, origin: str = "UI") -> None:
         self.pending = max(0, self.pending - 1)
         if name in ("new_scene", "load_scene", "create_object", "delete_object", "set_param", "set_tank",
                     "set_coupling", "set_settings", "undo", "redo", "translate_object", "remove_coupling",
@@ -1743,7 +1790,10 @@ class MainWindow(QMainWindow):
         if name in ("undo", "redo"):
             label = result.get("undone") or result.get("redone")
             if result.get("resimulate", True):
-                self._scene_changed(self.slider.value())
+                if origin == "UI":
+                    self._scene_changed(self.slider.value())
+                else:  # an agent steps the scene itself; re-cooking here would move frames under it
+                    self._clear_cache()
             self.notice(f"{'Undid' if name == 'undo' else 'Redid'} {label}")
         if name == "save_scene":
             self.notice(f"Saved {result['saved']}")
@@ -2448,6 +2498,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, e):
         self.save_settings()
+        self.stop_agent_link()
         self.stop()
         self.thread.quit()
         self.thread.wait(5000)

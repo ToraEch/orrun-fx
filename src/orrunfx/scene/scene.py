@@ -335,6 +335,38 @@ class Snap:
     solver: str = "cloth"
 
 
+@dataclass
+class PoseKey:
+    """A character pose at ``time`` [s]: ``{joint: [x, y, z] degrees}``, joint-local XYZ Euler on top of
+    the rest (A) pose. Joints left out stay at rest. Between keys the angles blend smoothly."""
+
+    time: float
+    pose: dict[str, tuple[float, float, float]] = field(default_factory=dict)
+
+
+@dataclass
+class Character:
+    """An anatomical character (packages/splatchar): bones, muscles, fat and sliding skin, simulated by the
+    character solver as it moves through ``keys``.
+
+    ``package`` is the character package's root USD layer (made by the char_* commands, e.g.
+    char_create_mhr_character). ``keys`` animate the skeleton (none: it stands in its rest pose); the
+    skin and fat follow with slide, sag and jiggle. ``tier`` "hero" runs the full field and skin sim,
+    "background" fewer substeps, "crowd" the skinned field without dynamics, "far" plain skinning. ``flesh`` overrides single solver settings (see
+    char_flesh_settings). ``position`` moves the whole character. ``output`` picks the final look,
+    the posed mesh or the posed surfels; both stay available. One way: other objects do not push it.
+    """
+
+    name: str
+    package: str
+    keys: list[PoseKey] = field(default_factory=list)
+    tier: str = "hero"
+    flesh: dict[str, Any] = field(default_factory=dict)
+    position: Vec3 = (0.0, 0.0, 0.0)
+    output: str = "mesh"  # the final look: "mesh" (Cycles, Substance, cloth) or "surfels" (splat renderer)
+    solver: str = "character"
+
+
 CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes", "mesh_colliders", "snaps")
 
 
@@ -418,6 +450,7 @@ class Scene:
     snaps: list[Snap] = field(default_factory=list)
     gas_domains: list[GasDomain] = field(default_factory=list)
     gas_sources: list[GasSource] = field(default_factory=list)
+    characters: list[Character] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     # Coupling rules: {"source": solver, "target": solver, "mode": "one_way" | "lagged" | "strong"}
     coupling: list[dict[str, str]] = field(default_factory=list)
@@ -442,6 +475,7 @@ class Scene:
             Snap: self.snaps,
             GasDomain: self.gas_domains,
             GasSource: self.gas_sources,
+            Character: self.characters,
         }
 
     def objects(self) -> list:
@@ -505,6 +539,7 @@ class Scene:
             snaps=[Snap(**x) for x in data.get("snaps", [])],
             gas_domains=[GasDomain(**fix(x)) for x in data.get("gas_domains", [])],
             gas_sources=[GasSource(**fix(x)) for x in data.get("gas_sources", [])],
+            characters=[character_from_dict(x) for x in data.get("characters", [])],
             attachments=[Attachment(**{k: _tup(v) for k, v in x.items()}) for x in data.get("attachments", [])],
             coupling=list(data.get("coupling", [])),
             markers=[dict(m) for m in data.get("markers", [])],
@@ -625,3 +660,19 @@ def mesh_collider_from_dict(d: dict[str, Any]) -> MeshCollider:
     if "position" in d:
         d["position"] = tuple(d["position"])
     return MeshCollider(**d)
+
+
+def character_from_dict(d: dict[str, Any]) -> Character:
+    d = dict(d)
+    if "position" in d:
+        d["position"] = tuple(d["position"])
+    keys = []
+    for k in d.get("keys", []):
+        if not isinstance(k, PoseKey):
+            k = dict(k)
+            k["pose"] = {j: tuple(v) for j, v in dict(k.get("pose", {})).items()}
+            k = PoseKey(**k)
+        keys.append(k)
+    d["keys"] = keys
+    d["flesh"] = dict(d.get("flesh", {}))
+    return Character(**d)
