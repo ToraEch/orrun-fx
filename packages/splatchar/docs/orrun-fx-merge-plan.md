@@ -51,7 +51,7 @@ orrun-fx/
 
 ### Public or private
 
-orrun-fx is public (it went public so its heavy Actions use stays free; making it private would turn that into real charges). Moving `splatchar` into it makes the splat code, docs and research **public**. This repo was private by intent, so **this is Tora's call before the move PR**. Everything here is already GPL-3.0-or-later and the shipped data is commercial-safe (Apache-2.0 MHR, CC BY-SA 4.0 Z-Anatomy subset), so there is no licence reason against it. Before it goes public, check: no secrets in history (the move PR runs a secret scan on the filtered history), the hero test images in `docs/images/hero/` are synthetic and AI-made (no real people), and the research docs name no private details. The alternative, a private orrun-fx, costs real Actions money and is not recommended.
+orrun-fx is public (it went public so its heavy Actions use stays free; making it private would turn that into real charges). Moving `splatchar` into it makes the splat code, docs and research **public**. This repo was private by intent; **Tora approved going public on 12 December 2026**. Everything here is already GPL-3.0-or-later and the shipped data is commercial-safe (Apache-2.0 MHR, CC BY-SA 4.0 Z-Anatomy subset), so there is no licence reason against it. Before it goes public, check: no secrets in history (the move PR runs a secret scan on the filtered history), the hero test images in `docs/images/hero/` are synthetic and AI-made (no real people), and the research docs name no private details. The alternative, a private orrun-fx, costs real Actions money and is not recommended.
 
 On a public repo the GPU workflows must stay safe: they trigger only from labels on same-repo branches (never `pull_request_target`, never fork PRs), use RunPod ephemeral runners only, and **never run on the self-hosted runner on Tora's PC**, which has an open security issue on a public repo.
 
@@ -186,6 +186,6 @@ M0, P1 and S1 can start as soon as X1 lands. Rough size: X1 one day, X2 an hour,
 
 ## Decisions for Tora
 
-1. **Public code.** Moving into orrun-fx makes the splat code and research public. Go ahead (recommended), or keep it private, which means a private orrun-fx and paid Actions.
+1. **Public code: decided.** Tora approved (12 December 2026) the splat code and research going public in orrun-fx, after the secret scan in X1.
 2. Who opens X1: the Orrun FX project, once Tora pastes the handoff note there. No thread in this project writes to orrun-fx.
 3. When the Orrun FX self-hosted runner is fixed, allow one Windows GPU check for gsplat on it.

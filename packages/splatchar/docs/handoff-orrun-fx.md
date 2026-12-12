@@ -45,8 +45,9 @@ Character generation now lives in Orrun FX. InsideOut (the Blender polygon chara
 
 ## Decisions waiting on Tora
 
-1. **Public code:** moving into orrun-fx (public) makes the splat code and research public. Recommended yes; the alternative is a private orrun-fx with paid Actions.
-2. Allow one Windows GPU check for gsplat on the self-hosted runner once its security issue is fixed.
+- **Decided (Tora, 12 December 2026):** the splat code and research may go public in orrun-fx. Run a secret scan of the filtered history before the import.
+
+1. Allow one Windows GPU check for gsplat on the self-hosted runner once its security issue is fixed.
 
 ## Links
 
