@@ -14,7 +14,7 @@ import pytest
 
 from orrunfx.gates import pod_crash as P
 
-COARSE = P.Shot(seconds=2.0, spacing=0.06)
+COARSE = P.Shot(seconds=1.5, spacing=0.03)
 
 
 @pytest.fixture(scope="module")
@@ -140,7 +140,7 @@ if os.environ.get("ORRUNFX_ZOZO_ROOT"):
 @pytest.mark.skipif(not HAVE_ZOZO, reason="ZOZO contact solver not installed (set ORRUNFX_ZOZO_ROOT)")
 def test_whole_gate_coarse(tmp_path):
     pytest.importorskip("pxr")
-    shot = P.Shot(seconds=1.0, spacing=0.06, resolution=0.06)
+    shot = P.Shot(seconds=1.0, spacing=0.03, resolution=0.06)
     ok, checks = P.run(tmp_path / "shot", shot, None, log=lambda *a: None)
     report = json.loads((tmp_path / "shot" / "report.json").read_text())
     assert report["passed"] == ok

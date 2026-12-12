@@ -64,6 +64,7 @@ class RigidBox:
     velocity: Vec3 = (0.0, 0.0, 0.0)
     solver: str = "rigid"
     sound_material: str = "auto"  # acoustic material for the sound engine; auto = nearest by density
+    weld: str = ""  # name of another rigid box this one is welded to (they move as one solid)
 
 
 @dataclass

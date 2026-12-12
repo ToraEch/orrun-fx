@@ -89,7 +89,7 @@ class Shot:
     rock_centre: tuple[float, float, float] = (4.6, 0.75, 0.3)
     rock_half: tuple[float, float, float] = (0.45, 0.5, 0.3)
     seconds: float = 3.0
-    liquid_depth: float = 0.12
+    liquid_depth: float = 0.065  # under the pilot (the proxy starts 8 cm over the bed)
     spacing: float = 0.03  # liquid particle spacing
     resolution: float = 0.04  # suit mesh size
     rotate: float = 1.0  # set-up: lay the standing pilot down [s]
@@ -97,6 +97,25 @@ class Shot:
     close: float = 0.6  # set-up: close the hull [s]
     launch: float = 0.6  # set-up: speed the pod up to its flight speed [s]
     clearance: float = 0.02  # between the pilot's back and the bed
+
+
+PROXY = "pilot_proxy"  # the strapped-in pilot in pass 1: a box welded to the bed, so debris and liquid stop at it
+PILOT_MASS = 80.0  # kg, with the suit
+
+
+def pilot_proxy(shot: Shot) -> tuple[np.ndarray, tuple[float, float, float]]:
+    """Centre (pod frame) and half extents of the pilot's stand-in: the lying body's box above its lowest 6 cm,
+    so the liquid on the bed can run underneath."""
+    pts, _ = load_body()
+    lying = (pts - (pts.min(0) + pts.max(0)) / 2) @ LIE.T
+    lo, hi = lying.min(0), lying.max(0)
+    lift = shot.clearance - lo[2]  # body-centre height over the bed top
+    z0, z1 = shot.clearance + PROXY_FLOOR, hi[2] + lift
+    centre = np.array([(lo[0] + hi[0]) / 2, (lo[1] + hi[1]) / 2, (z0 + z1) / 2])
+    return centre, (float(hi[0] - lo[0]) / 2, float(hi[1] - lo[1]) / 2, float(z1 - z0) / 2)
+
+
+PROXY_FLOOR = 0.06  # the proxy starts this far above the pilot's lowest point; the liquid fills below it
 
 
 # -- pass 1: hull and liquid -----------------------------------------------------------------------
@@ -108,6 +127,8 @@ def hull_scene(shot: Shot, device: str | None = None):
     o = np.array(shot.start)
     for p in pod_pieces():
         s.add(RigidBox(p.name, tuple(map(float, o + p.centre)), p.half, p.density, shot.velocity, sound_material="auto"))
+    pc, ph = pilot_proxy(shot)
+    s.add(RigidBox(PROXY, tuple(map(float, o + pc)), ph, PILOT_MASS / (8 * ph[0] * ph[1] * ph[2]), shot.velocity, weld="bed"))
     s.add(RigidBox("rock", shot.rock_centre, shot.rock_half, 8000.0))
     L, W, _ = INNER
     m = 0.03
@@ -161,7 +182,7 @@ def _local(points: np.ndarray, q) -> np.ndarray:
 def check_hull(shot: Shot, a: dict) -> list[tuple[str, bool, str]]:
     names, q, half = a["names"], a["q"], a["half"]
     ib = names.index("bed")
-    hull = [i for i, n in enumerate(names) if n not in ("bed", "rock")]
+    hull = [i for i, n in enumerate(names) if n not in ("bed", "rock", PROXY)]
     out = [("pass 1 stays finite", bool(np.isfinite(q).all() and np.isfinite(a["liquid"]).all()),
             f"{len(names)} bodies, {a['particles']} liquid particles")]  # fmt: skip
     rest = {i: _local(q[0, i, :3], q[0, ib]) for i in hull}
@@ -173,13 +194,14 @@ def check_hull(shot: Shot, a: dict) -> list[tuple[str, bool, str]]:
     out.append(("hull holds together in flight (pieces move < 1 cm)", flying > 2 and drift < 0.01,
                 f"{flying / FPS_A:.2f} s of flight, largest shift {drift * 1000:.1f} mm"))  # fmt: skip
     moved = [names[i] for i in hull if np.linalg.norm(_local(q[-1, i, :3], q[-1, ib]) - rest[i]) > 0.3]
-    out.append(("hull breaks apart on impact (6 of 8 pieces off by > 30 cm)", len(moved) >= 6, f"off: {', '.join(moved) or 'none'}"))
+    # pieces against the strapped-in pilot are held there; the rest are thrown clear
+    out.append(("hull breaks apart on impact (5 of 8 pieces off by > 30 cm)", len(moved) >= 5, f"off: {', '.join(moved) or 'none'}"))
     x = a["liquid"][-1].astype(float)
     lx = _local(x, q[-1, ib])
     L, W, H = INNER
     inside = (np.abs(lx[:, 0]) < L) & (np.abs(lx[:, 1]) < W) & (lx[:, 2] > -0.05) & (lx[:, 2] < H)
-    out.append(("cryo liquid spills out of the broken pod (> 40 %)", (~inside).mean() > 0.4,
-                f"{(~inside).mean() * 100:.0f} % outside the bed's walls"))  # fmt: skip
+    out.append(("cryo liquid spills out of the broken pod (> 40 %)", len(x) > 0 and (~inside).mean() > 0.4,
+                f"{(~inside).mean() * 100:.0f} % of {len(x)} particles outside the bed's walls" if len(x) else "no liquid"))  # fmt: skip
     deep = 0
     for i in range(len(names)):
         lp = np.abs(_local(x, q[-1, i]))
@@ -378,6 +400,8 @@ def pilot_scene(shot: Shot, a: dict, workdir: Path, device: str | None = None):
         straps.append(name)
     parked = {p.name: p.parked for p in pod_pieces()}
     for name, half in zip(a["names"], a["half"], strict=True):
+        if name == PROXY:  # the real body stands in for it here
+            continue
         if name == "rock":  # stays where it is (the launch offset is for the pod only)
             keys = [Keyframe(0.0, tuple(float(v) for v in a["q"][0, a["names"].index(name), :3]))]
         else:
@@ -463,7 +487,7 @@ def _inside_box(x: np.ndarray, q, half, margin: float) -> int:
 
 def check_pilot(a: dict, tl: Timeline, frames: dict, kinds: dict, data: dict) -> list[tuple[str, bool, str]]:
     names, half = a["names"], a["half"]
-    hull = [i for i, n in enumerate(names) if n not in ("bed", "rock")]
+    hull = [i for i, n in enumerate(names) if n not in ("bed", "rock", PROXY)]
     out = []
     shot_frames = sorted(k for k in frames if k >= 0)
     allx = np.concatenate([np.concatenate(list(frames[k].values())) for k in shot_frames])

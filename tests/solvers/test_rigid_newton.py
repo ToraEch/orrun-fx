@@ -72,3 +72,22 @@ def test_colliders_describe_boxes():
     assert c.count == 1
     assert np.allclose(c.half_extents.numpy(), [[0.1, 0.1, 0.1]])
     assert c.body.numpy().tolist() == [0]
+
+
+def test_a_welded_box_moves_as_one_with_its_parent():
+    from orrunfx.core.simulation import Simulation
+    from orrunfx.scene.scene import RigidBox, Scene, Settings
+
+    s = Scene(settings=Settings(device="cpu"))
+    s.add(RigidBox("tray", (0.0, 0.0, 1.0), (0.5, 0.3, 0.05), 2700.0, (3.0, 0.0, 0.0)))
+    s.add(RigidBox("load", (0.2, 0.0, 1.2), (0.2, 0.2, 0.1), 300.0, (3.0, 0.0, 0.0), weld="tray"))
+    s.add(RigidBox("post", (2.0, 0.0, 0.3), (0.2, 0.2, 0.3), 300.0))
+    sim = Simulation(s)
+    for _ in range(30):  # lands, slides and knocks the post over
+        sim.step(1)
+    q = sim.solvers["rigid"].body_transforms()
+    assert np.linalg.norm(q[1, :3] - q[0, :3]) == pytest.approx(np.hypot(0.2, 0.2), abs=2e-3)
+    assert q[0, 0] > 1.0  # the pair moved on together
+    with pytest.raises(ValueError, match="welded"):
+        s.add(RigidBox("loose", (5.0, 0.0, 0.5), (0.1, 0.1, 0.1), weld="nothing"))
+        Simulation(s)

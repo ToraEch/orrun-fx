@@ -248,6 +248,7 @@ def build(shot: Path, m: dict, mats: dict) -> dict:
         mat = mats["rock"] if name == "rock" else mats["bed"] if name == "bed" else mats["canopy"] if name.startswith("canopy") else mats["hull"]
         ob = cube(name, half, mat, 0.04 if name == "rock" else 0.008)
         ob.rotation_mode = "QUATERNION"
+        ob.hide_render = name == "pilot_proxy"  # pass 1's stand-in for the pilot; the body mesh is drawn instead
         objs["pieces"].append(ob)
     if m.get("body_triangles"):
         tri = np.load(shot / m["body_triangles"])
