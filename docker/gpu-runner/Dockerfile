@@ -88,8 +88,9 @@ RUN python3 -m venv /opt/build \
     && cat /wheels/torch-version.txt
 RUN TORCH_CUDA_ARCH_LIST="$TORCH_CUDA_ARCH_LIST" MAX_JOBS=4 \
       /opt/build/bin/pip wheel -q --no-cache-dir --no-deps --no-build-isolation --no-binary gsplat \
-        "gsplat==$GSPLAT_VERSION" -w /wheels \
-    && /opt/build/bin/pip install -q --no-deps /wheels/gsplat-*.whl jaxtyping rich \
+        "gsplat==$GSPLAT_VERSION" -w /wheels
+# its own layer, so a failed check never throws away the 25-minute kernel build above
+RUN /opt/build/bin/pip install -q /wheels/gsplat-*.whl \
     && /opt/build/bin/python -c "from gsplat import csrc; print('gsplat kernels', csrc.__file__)"
 
 # ---- splatchar: the Orrun FX image plus everything the character jobs need
