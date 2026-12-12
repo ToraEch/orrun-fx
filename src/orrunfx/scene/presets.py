@@ -121,6 +121,39 @@ def cloth_gate(
     return s
 
 
+def destruction_gate(resolution: float = 0.05, seed: int = 0, device: str | None = None,
+                     spacing: float | None = None) -> Scene:
+    """Destruction gate (docs/DESTRUCTION.md, D5): a section of a ship's hull is hit.
+
+    A steel slug breaks a glass partition into shards, which fly into a hanging cloth curtain behind it; a
+    heavier block dents a hull plate welded into its frame. ``spacing`` (as the other presets name it) sets the
+    cloth and plate mesh size."""
+    from .scene import Attachment, Breakable, Garment, MetalSheet, Panel
+
+    res = spacing or resolution
+    s = Scene(settings=Settings(fps=24.0, seed=seed, device=device))
+    # glass partition standing on the deck, glued to it, broken round where the slug hits
+    s.breakables.append(Breakable("partition", (0.0, 0.0, 0.4), (0.35, 0.01, 0.4), material="glass", pieces=40,
+                                  seed=seed, impact=(0.0, -0.01, 0.45), impact_focus=1.0, anchored=True,
+                                  strength=0.1))  # plain annealed pane: its flaws break it at a tenth of glass's strength
+    # (slower than a bullet: the rigid solver's 24 substeps a frame must not let it skip through the pane)
+    s.rigid_boxes.append(RigidBox("slug", (0.0, -0.4, 0.45), (0.05, 0.05, 0.05), density=7800.0,
+                                  velocity=(0.0, 10.0, 0.0)))
+    # the curtain hangs from its top edge 0.45 m behind the glass and catches the shards
+    w = 0.7
+    outline = [(0.0, 0.0), (w, 0.0), (w, 0.6), (0.0, 0.6)]
+    s.garments.append(Garment("curtain", [Panel("p", outline, position=(-w / 2, 0.45, 0.25), rotation=(90.0, 0.0, 0.0),
+                                                material="cotton")], resolution=max(res, 0.03), sew_time=0.0))
+    s.attachments.append(Attachment("curtain", "p:2"))
+    s.coupling.append({"source": "rigid", "target": "cloth", "mode": "lagged"})
+    # a hull plate standing upright, welded all round, struck square by a 31 kg block
+    s.metal_sheets.append(MetalSheet("hull_plate", position=(1.6, 0.0, 0.6), size=(0.8, 0.8), rotation=(90.0, 0.0, 0.0),
+                                     thickness=0.002, resolution=max(res, 0.04), welded="all", weld_strength=0.0))
+    s.rigid_boxes.append(RigidBox("block", (1.6, -0.45, 0.6), (0.1, 0.1, 0.1), density=3900.0,
+                                  velocity=(0.0, 9.0, 0.0)))
+    return s
+
+
 @dataclass(frozen=True)
 class Preset:
     label: str
@@ -134,4 +167,6 @@ PRESETS: dict[str, Preset] = {
     "dam_break": Preset("Dam break", "A column of water collapses along a long tank", dam_break),
     "heavy_splash": Preset("Heavy splash", "A dense block thrown into a shallow pool", heavy_splash),
     "cloth_gate": Preset("Tunic and buckles", "A tunic sewn onto a moving body, straps carrying heavy and light buckles", cloth_gate),
+    "destruction_gate": Preset("Hull hit", "A slug shatters glass into a curtain; a block dents a welded hull plate",
+                               destruction_gate),
 }
