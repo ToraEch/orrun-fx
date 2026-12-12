@@ -283,6 +283,7 @@ def test_stable_audio_generator_uses_the_real_api(monkeypatch):
             calls["name"] = name
             return FakeModel()
 
+    monkeypatch.delenv("ORRUNFX_SA3_PYTHON", raising=False)
     monkeypatch.setitem(sys.modules, "stable_audio_3", types.SimpleNamespace(StableAudioModel=SAM))
     g = render.StableAudioGenerator(lora=["foley.safetensors"], steps=8)
     sr, x = g.generate("hard, metal impact on stone", 0.4, 2**40)
@@ -296,8 +297,85 @@ def test_stable_audio_generator_uses_the_real_api(monkeypatch):
 
 
 def test_stable_audio_missing_says_how_to_install(monkeypatch):
+    monkeypatch.delenv("ORRUNFX_SA3_PYTHON", raising=False)
     monkeypatch.setitem(sys.modules, "stable_audio_3", None)
     with pytest.raises(render.RenderError, match="pip install"):
+        render.StableAudioGenerator().generate("x", 1.0, 0)
+
+
+FAKE_SA3 = """
+import json, os, numpy as np
+LOG = os.environ["FAKE_SA3_LOG"]
+class _Inner:
+    sample_rate = 44100
+class StableAudioModel:
+    model = _Inner()
+    @classmethod
+    def from_pretrained(cls, name, device=None):
+        with open(LOG, "a") as f:
+            f.write(json.dumps({"load": name, "device": device}) + "\\n")
+        return cls()
+    def load_lora(self, paths):
+        with open(LOG, "a") as f:
+            f.write(json.dumps({"lora": paths}) + "\\n")
+    def generate(self, **kw):
+        with open(LOG, "a") as f:
+            f.write(json.dumps({"gen": kw}) + "\\n")
+        if kw["prompt"] == "boom":
+            raise RuntimeError("CUDA out of memory")
+        import sys
+        sys.stderr.write("x" * 200000)  # a chatty progress bar must not stall the worker
+        n = int(kw["duration"] * 44100)
+        return np.full((1, 2, n), 0.25, np.float32)
+"""
+
+
+@pytest.fixture
+def sa3_python(tmp_path, monkeypatch):
+    pkg = tmp_path / "fake_site"
+    pkg.mkdir()
+    (pkg / "stable_audio_3.py").write_text(FAKE_SA3)
+    log = tmp_path / "sa3.log"
+    monkeypatch.setenv("PYTHONPATH", str(pkg))
+    monkeypatch.setenv("FAKE_SA3_LOG", str(log))
+    monkeypatch.setenv("ORRUNFX_SA3_PYTHON", sys.executable)
+    monkeypatch.setitem(sys.modules, "stable_audio_3", None)  # never imported in-process
+    return lambda: [json.loads(line) for line in log.read_text().splitlines()]
+
+
+def test_stable_audio_runs_in_its_own_python_and_loads_once(sa3_python, tmp_path):
+    lora = tmp_path / "foley.safetensors"
+    g = render.StableAudioGenerator(lora=[str(lora)], steps=8)
+    try:
+        sr, x = g.generate("hard, metal impact on stone", 0.4, 2**40)
+        sr2, y = g.generate("wood scrape", 4.2, 3)
+    finally:
+        g.close()
+    assert sr == sr2 == 44100 and x.shape == (2, 3 * 44100) and y.shape == (2, 5 * 44100)
+    assert np.allclose(x, 0.25, atol=1e-4)
+    log = sa3_python()
+    assert sum("load" in e for e in log) == 1 and log[0]["load"] == "small-sfx"
+    assert log[1]["lora"] == [str(lora.resolve())]
+    gens = [e["gen"] for e in log if "gen" in e]
+    assert [g_["duration"] for g_ in gens] == [3.0, 5.0] and gens[0]["steps"] == 8 and gens[0]["seed"] < 2**31
+
+
+def test_stable_audio_worker_errors_are_reported_and_it_keeps_going(sa3_python):
+    g = render.StableAudioGenerator()
+    try:
+        with pytest.raises(render.RenderError, match="CUDA out of memory"):
+            g.generate("boom", 1.0, 0)
+        assert g.generate("ok", 1.0, 0)[1].shape == (2, 3 * 44100)
+    finally:
+        g.close()
+    g.close()  # twice is fine
+
+
+def test_stable_audio_worker_that_cannot_start(tmp_path, monkeypatch):
+    monkeypatch.setenv("ORRUNFX_SA3_PYTHON", sys.executable)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "empty"))
+    monkeypatch.setitem(sys.modules, "stable_audio_3", None)
+    with pytest.raises(render.RenderError, match="No module named 'stable_audio_3'"):
         render.StableAudioGenerator().generate("x", 1.0, 0)
 
 

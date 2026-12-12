@@ -1,0 +1,47 @@
+name: mutation
+
+# Mutation testing: mutmut changes one small thing at a time in the core input checks and the
+# coupling scheduler (a >= becomes >, a 1 becomes 2, ...) and runs the tests. A mutant that
+# survives marks code the tests run but do not really check. Report only: it never blocks a PR.
+on:
+  schedule:
+    - cron: "41 7 * * *"  # nightly
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  mutmut:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    env:
+      QT_QPA_PLATFORM: offscreen
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Install
+        run: python -m pip install -e ".[dev]" "mutmut>=3.3"
+      - name: Mutate
+        run: python -m mutmut run --max-children "$(nproc)" || true
+      - name: Report
+        if: always()
+        run: |
+          python -m mutmut results > mutmut-results.txt || true
+          {
+            echo "### Mutation testing"
+            echo
+            echo "Survived (tests ran this code but nothing failed when it changed):"
+            echo '```'
+            grep -E "survived|no tests" mutmut-results.txt || echo "none"
+            echo '```'
+            echo "Totals: $(grep -c killed mutmut-results.txt || true) killed, $(grep -c survived mutmut-results.txt || true) survived, $(grep -c timeout mutmut-results.txt || true) timed out."
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutmut-results
+          path: mutmut-results.txt
