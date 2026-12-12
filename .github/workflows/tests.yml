@@ -163,13 +163,19 @@ jobs:
         if: needs.where.outputs.code == 'true'
         env:
           WARP_CACHE_PATH: ${{ runner.temp }}/warp-cache
+          # CPU check: on the PC hide the RTX 4090, so xdist workers don't each open a CUDA context
+          # beside the GPU runner's job, and the PC runs the same CPU paths as GitHub's Windows machines.
+          CUDA_VISIBLE_DEVICES: ${{ runner.environment == 'self-hosted' && '-1' || '' }}
           # quick check on PRs (no slow simulations); main and the nightly run it all
           QUICK: ${{ github.event_name == 'pull_request' && 'not slow and ' || '' }}
-        run: python -m pytest -q -n auto --dist loadgroup --durations=15 -m "${QUICK}not serial"
+        run: python -m pytest -q -n auto --dist loadgroup --durations=15 --timeout=600 --timeout-method=thread -m "${QUICK}not serial"
       - name: Timing-sensitive tests (alone, so other tests cannot slow them)
         if: needs.where.outputs.code == 'true'
         env:
           WARP_CACHE_PATH: ${{ runner.temp }}/warp-cache
+          # CPU check: on the PC hide the RTX 4090, so xdist workers don't each open a CUDA context
+          # beside the GPU runner's job, and the PC runs the same CPU paths as GitHub's Windows machines.
+          CUDA_VISIBLE_DEVICES: ${{ runner.environment == 'self-hosted' && '-1' || '' }}
           QUICK: ${{ github.event_name == 'pull_request' && 'not slow and ' || '' }}
         run: python -m pytest -q -m "${QUICK}serial"
       - name: Golden image differences
