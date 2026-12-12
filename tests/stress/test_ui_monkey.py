@@ -271,7 +271,7 @@ def a_timeline(r, w):
 
 def a_window(r, w):
     op = r.choice(["resize", "workspace", "view", "display", "maximize", "maximize_dock", "pin", "palette", "dock",
-                   "repeatable"])
+                   "repeatable", "components"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
@@ -293,6 +293,15 @@ def a_window(r, w):
         QTest.keyClick(w.palette.input, Qt.Key_Escape)
     elif op == "repeatable":
         w.repeat_badge.click()
+    elif op == "components":  # Help > Components: tick things about, never start a download
+        d = w.show_components()
+        for row in d.rows.values():
+            if row.check.isEnabled() and r.random() < 0.5:
+                row.check.setChecked(not row.check.isChecked())
+            if row.accept is not None and r.random() < 0.5:
+                row.accept.setChecked(not row.accept.isChecked())
+        d.refresh()
+        d.close()
     else:
         a_panels(r, w)
 

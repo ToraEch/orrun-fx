@@ -26,7 +26,7 @@ def test_self_test_passes_and_reports(tmp_path):
     report = tmp_path / "report.json"
     assert main(["--self-test", str(report)]) == 0
     r = json.loads(report.read_text(encoding="utf-8"))
-    assert r["ok"] and set(r["checks"]) == {"warp", "simulate", "simulate_gpu", "window"}
+    assert r["ok"] and set(r["checks"]) == {"components", "warp", "simulate", "simulate_gpu", "window"}
     assert r["checks"]["simulate"]["result"] == {"frame": 2, "objects": 4}
     assert r["checks"]["window"]["result"]["nodes"] == 0  # a fresh window has an empty graph
 

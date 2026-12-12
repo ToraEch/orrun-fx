@@ -37,6 +37,7 @@ orrunfx-gate = "orrunfx.gate:main"
 orrunfx-render = "orrunfx.cloud.render:main"
 orrunfx-blender = "orrunfx.render.blender:main"
 orrunfx-skill = "orrunfx.agent.cli:main"
+orrunfx-components = "orrunfx.components.cli:main"
 orrunfx-audio = "orrunfx.audio.cli:main"
 
 [project.gui-scripts]
