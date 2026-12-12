@@ -41,23 +41,26 @@ Without `GH_RUNNER_PAT` the workflow skips GPU jobs with a notice instead of fai
 
 A plain CUDA pod spends many paid minutes installing system packages, the GitHub runner, PyTorch,
 gsplat and the rest before a job starts. The prebuilt image
-`ghcr.io/toraech/splatchar-gpu-runner:latest` (`docker/gpu-runner/Dockerfile`, same pattern as
-Orrun FX) already has:
+`ghcr.io/toraech/splatchar-gpu-runner:latest` (target `splatchar` of Orrun FX's shared recipe
+`docker/gpu-runner/Dockerfile`, see [../CLOUD_GPU.md](../CLOUD_GPU.md#prebuilt-pod-image-fast-boot))
+is the Orrun FX pod image plus:
 
-- the GitHub Actions runner;
-- PyTorch for CUDA 12.8, gsplat with its CUDA kernels compiled for 8.0 to 12.0 cards (nvcc and ninja
-  stay in the image in case a JIT build is needed), Warp, OpenUSD and every extra in `pyproject.toml`,
-  all in `/opt/venv`;
-- Meta's MHR package and its LOD 1 assets in `/opt/mhr-assets/assets` (`MHR_ASSETS=/opt/mhr-assets`).
+- PyTorch for CUDA 12.8 and gsplat with its CUDA kernels compiled ahead of time for 8.0 to 12.0 cards
+  (compiled in a separate devel stage, so the image has no nvcc), plus every extra in
+  `packages/splatchar/pyproject.toml`, all in `/opt/venv` beside Warp, OpenUSD and Orrun FX's own
+  dependencies;
+- Meta's MHR package and its LOD 1 assets in `/opt/mhr-assets/assets` (`MHR_ASSETS=/opt/mhr-assets`);
+- from the shared base: the GitHub Actions runner and Blender 5.3.
 
 A job then only checks out the code and installs splatchar itself, which takes seconds.
 
 - **Shutdown:** unchanged. The pod runs one ephemeral runner job, terminates itself when the
   runner exits, has a hard `stopAt` deadline, and the workflow's `cleanup` job terminates it again
   in any case.
-- **Builds:** the `char-gpu-image` workflow builds it on pull requests that touch it (build only), and
-  builds and pushes it on main whenever `packages/splatchar/pyproject.toml` or `packages/splatchar/docker/gpu-runner/` changes, plus
-  weekly (GitHub rejects runners that fall too far behind).
+- **Builds:** the `gpu-image` workflow builds both pod images in one job. It pushes them on main
+  whenever `pyproject.toml`, `packages/splatchar/pyproject.toml` or `docker/gpu-runner/` changes,
+  plus weekly (GitHub rejects runners that fall too far behind). A pull request that touches the
+  recipe pushes `:pr-<number>` tags; run `char-gpu-tests` by hand with that `image` to try it on a pod.
 - **Use:** pods use it automatically when it can be pulled without a login
   (`python -m orrunfx.cloud.runpod pick-image --image ghcr.io/toraech/splatchar-gpu-runner:latest`); otherwise they fall back to the plain CUDA image
   and install at boot, so nothing breaks. Workflows detect it by `/opt/venv/bin/python`.
