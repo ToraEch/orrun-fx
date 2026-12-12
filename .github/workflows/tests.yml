@@ -8,12 +8,16 @@ on:
   pull_request:
   schedule:
     - cron: "37 10 * * *"  # nightly full run
+  # A hand-started run is a nightly run. The CI doctor starts one when the schedule missed a night
+  # (GitHub's cron never fired in this repo until December 2026).
+  workflow_dispatch:
 
-# One run per PR and one for main: a newer commit cancels the older run still going (on main the
-# newest merge covers the older ones, and every PR already passed these checks before merging).
+# One run per PR and one for main. On a PR a newer commit cancels the older run still going. On main a
+# running check always finishes (cancelling it there left main with no finished run for hours while merges
+# kept coming); only a run still waiting is replaced by the newer merge, so main runs one at a time.
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'schedule' && 'nightly' || 'run' }}-${{ github.ref }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'nightly' || 'run' }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -88,7 +92,7 @@ jobs:
       QT_QPA_PLATFORM: offscreen
       ORRUNFX_QUARANTINE: ${{ needs.where.outputs.quarantine }}
       # speed limits fail only on the nightly run; on PRs they warn (tests/orrunfx_testing.check_speed)
-      ORRUNFX_STRICT_TIMING: ${{ github.event_name == 'schedule' && '1' || '' }}
+      ORRUNFX_STRICT_TIMING: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
       # one rerun of a failed test (a pass then is reported as flaky); a hung test fails after 10 minutes
       # and dumps its stacks instead of holding the runner
       PYTEST_CI: --reruns 1 --timeout=600 --timeout-method=thread
@@ -159,7 +163,7 @@ jobs:
     env:
       QT_QPA_PLATFORM: offscreen
       ORRUNFX_QUARANTINE: ${{ needs.where.outputs.quarantine }}
-      ORRUNFX_STRICT_TIMING: ${{ github.event_name == 'schedule' && '1' || '' }}
+      ORRUNFX_STRICT_TIMING: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
       PYTEST_CI: --reruns 1 --timeout=600 --timeout-method=thread
     defaults:
       run:
@@ -309,3 +313,21 @@ jobs:
         run: orrunfx-audio fetch-steam-audio
       - name: Audio tests (with the slow million-triangle checks)
         run: python -m pytest -q --reruns 1 --timeout=900 tests/audio
+
+  doctor:
+    # GitHub's cron never fired in this repo, so the CI doctor's 15-minute schedule can't be relied on:
+    # every finished tests run also wakes it (watchdog, retries, flaky quarantine, the ci-broken issue).
+    # A dispatch, not workflow_run (tests/cloud/test_runner_security.py). Fork PRs get a read-only token.
+    name: wake the CI doctor
+    needs: [where, test, test-windows, zozo, blender, audio]
+    if: always() && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api -X POST "repos/${{ github.repository }}/actions/workflows/ci-doctor.yml/dispatches" -f ref=main \
+            || echo "::warning::could not wake the CI doctor"

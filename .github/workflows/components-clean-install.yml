@@ -1,4 +1,4 @@
-name: components clean install
+name: components-clean-install
 
 # A clean machine fetches real tools the way a user's setup window does: Blender (checked against
 # blender.org's sha256 list) and a pinned ComfyUI node, into an empty components folder. Then the app's
@@ -28,10 +28,14 @@ jobs:
     runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     env:
-      ORRUNFX_COMPONENTS_HOME: ${{ runner.temp }}/components
-      ORRUNFX_COMFYUI: ${{ runner.temp }}/ComfyUI
       GITHUB_TOKEN: ${{ github.token }}
     steps:
+      # The runner context isn't available in a job's env (the file would fail to start), so set these here.
+      - name: Empty components folders in the runner's temp folder
+        shell: bash
+        run: |
+          echo "ORRUNFX_COMPONENTS_HOME=$RUNNER_TEMP/components" >> "$GITHUB_ENV"
+          echo "ORRUNFX_COMFYUI=$RUNNER_TEMP/ComfyUI" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:

@@ -69,10 +69,14 @@ def pump(app, seconds=0.0):
         time.sleep(0.005)
 
 
-def settle(app, w, timeout=120):
+def settle(app, w, timeout=600):
+    # A hang detector, not a speed limit: 30 seeds share 4 CPUs on a CI runner (-n auto), where a cook that
+    # takes 50 s alone went past the old 120 s twice on main (December 2026, issue 74). A real hang still
+    # fails here, and says what the window was waiting for.
     end = time.time() + timeout
     while w.busy or w.pending:
-        assert time.time() < end, "the window never went idle"
+        if time.time() >= end:
+            pytest.fail(f"the window never went idle in {timeout} s: {w.pending} command(s) still unanswered")
         app.processEvents()
         time.sleep(0.01)
     pump(app)

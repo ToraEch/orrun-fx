@@ -3,10 +3,15 @@ name: ci-doctor
 # Keeps CI moving without anyone nursing it (src/orrunfx/cloud/ci_doctor.py, docs/TESTING.md "Self-healing CI"):
 # every 15 minutes it cancels and re-runs a job stuck far past its usual time, re-runs once a run that failed
 # for an outside reason (lost runner, apt/download error, crash), turns "flaky test" warnings into `flaky`
-# issues (= quarantined on PRs, still run nightly) and keeps one `ci-broken` issue while main is red.
+# issues (= quarantined on PRs, still run nightly), keeps one `ci-broken` issue while ANY workflow is red on
+# main, and starts a nightly by hand when the schedule missed it.
 # Once a day it writes the CI health report to the "CI health" issue.
-# Schedule only (no workflow_run or pull_request_target: tests/cloud/test_runner_security.py), GitHub's runners only.
+# No workflow_run or pull_request_target (tests/cloud/test_runner_security.py), GitHub's runners only.
 on:
+  # GitHub's cron never fired in this repo (December 2026), so the doctor also runs on every merge and at
+  # the end of every tests run (tests.yml dispatches it). Concurrency below keeps one tick at a time.
+  push:
+    branches: [main]
   schedule:
     - cron: "*/15 * * * *"
     - cron: "7 6 * * *"  # also the daily health report
@@ -14,6 +19,10 @@ on:
     inputs:
       dry_run:
         description: Only print what it would do
+        type: boolean
+        default: false
+      report:
+        description: Also write the CI health report now
         type: boolean
         default: false
 
@@ -41,5 +50,7 @@ jobs:
       - name: Watchdog, retry, flaky quarantine, broken main
         run: python3 -m orrunfx.cloud.ci_doctor tick --repo "${{ github.repository }}" ${{ inputs.dry_run && '--dry-run' || '' }}
       - name: Daily CI health report
-        if: github.event_name == 'workflow_dispatch' || github.event.schedule == '7 6 * * *'
-        run: python3 -m orrunfx.cloud.ci_doctor report --repo "${{ github.repository }}" --hours 24 --issue
+        # once a day: the cron line above, or the first tick after the report is 23 h old (cron may not fire)
+        run: |
+          python3 -m orrunfx.cloud.ci_doctor report --repo "${{ github.repository }}" --hours 24 --issue \
+            ${{ (github.event.schedule == '7 6 * * *' || inputs.report) && ' ' || '--if-stale 23' }}
