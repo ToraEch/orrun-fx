@@ -189,6 +189,20 @@ def body_frames(m: MeshCollider) -> tuple[np.ndarray, np.ndarray, np.ndarray, fl
     return times, frames + np.asarray(m.position, float), tris, float(m.friction)
 
 
+def _corner_weights(x: np.ndarray, verts: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Indices of a piece's eight outer corners and the trilinear weights that place each point of x
+    among them (exact for any point: the corners span the piece's box)."""
+    c = verts.mean(axis=0)
+    axes = np.linalg.svd(verts - c)[2]  # the box's own axes (a hardware mesh is box-like)
+    loc = (verts - c) @ axes.T
+    lo, hi = loc.min(axis=0), loc.max(axis=0)
+    signs = np.array([(i, j, k) for i in (0, 1) for j in (0, 1) for k in (0, 1)], float)
+    ind = np.array([int(np.argmin(np.linalg.norm(loc - (lo + sg * (hi - lo)), axis=1))) for sg in signs])
+    t = ((x - c) @ axes.T - lo) / np.maximum(hi - lo, 1e-12)
+    w = np.prod(np.where(signs[None] > 0, t[:, None, :], 1.0 - t[:, None, :]), axis=2)
+    return np.tile(ind, (len(x), 1)).astype(np.int64), w
+
+
 def hardware_path(h: Hardware) -> AnimatedBox | None:
     """A fixed piece with keys, as the keyframed box it moves like (held at its own pose until the first key)."""
     if not (h.fixed and h.keys):
@@ -602,7 +616,7 @@ class ZozoClothSolver:
                 place(gm.rest[offs[i]:offs[i + 1]] * shrink, p.position, p.rotation, 0.0) for i, p in enumerate(g.panels)
             ])  # fmt: skip
         self._rest[g.name] = (cut, flat)
-        if any(getattr(p, "rings", None) or getattr(p, "spine", None) for p in g.panels):
+        if any(getattr(p, "rings", None) or getattr(p, "spine", None) or getattr(p, "path", None) for p in g.panels):
             self._laid.add(g.name)
         if len(gm.seam_pairs):
             o.stitch(f"{g.name}__seams")
@@ -611,6 +625,7 @@ class ZozoClothSolver:
         self.objects[g.name] = {
             "kind": "garment", "start": start, "count": len(gm.positions), "triangles": gm.triangles,
             "flat": flat, "rest_uv": gm.rest, "edges": edges, "seam_pairs": gm.seam_pairs + start,
+            "panel_ranges": {p.name: (offs[i], offs[i + 1]) for i, p in enumerate(g.panels)},
             "stretch": m0.stretch, "thickness": m0.thickness, "friction": m0.friction,
         }  # fmt: skip
         self._zobj[g.name] = o
@@ -700,7 +715,13 @@ class ZozoClothSolver:
         elif a.target in self.objects and self.objects[a.target]["kind"] == "hardware":
             fe = _frontend()
             hw = self._zobj[a.target]
-            ind, w = fe.tie_weights(x, hw.vertex(True), k=8)
+            hv = hw.vertex(True)
+            try:
+                ind, w = fe.tie_weights(x, hv, k=8)
+            except ValueError:
+                # a point in a frame's opening sees only the flat face of one bar among its nearest
+                # vertices: tie it to the piece's eight outer corners instead (trilinear weights)
+                ind, w = _corner_weights(x, hv)
             zs.tie(a.object, local_ids, a.target, ind, w)
             self.attachment_records.append(("hardware", ids, (a.target, ind, w), a.object, local_ids))
         else:

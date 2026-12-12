@@ -439,8 +439,20 @@ class ClothSolver:
                 ids |= set(np.nonzero(near)[0].tolist())
             return [o["start"] + i for i in sorted(ids)]
         parts = where.split(":")
+        if len(parts) == 2 and parts[1].startswith("@") and parts[0] in o.get("panel_ranges", {}):
+            # a line across the panel at this share of the way along its u (0 = its left end, 1 = its right)
+            lo, hi = o["panel_ranges"][parts[0]]
+            u = o["rest_uv"][lo:hi, 0]
+            try:
+                share = float(parts[1][1:])
+            except ValueError:
+                raise ValueError(f"garment {obj!r}: {where!r}: give the share along the panel as '@0.5'") from None
+            if not 0.0 <= share <= 1.0:
+                raise ValueError(f"garment {obj!r}: {where!r}: the share along the panel is outside 0 to 1")
+            d = np.abs(u - (u.min() + share * (u.max() - u.min())))
+            return [o["start"] + lo + int(i) for i in np.nonzero(d <= d.min() + 0.006)[0]]
         if len(parts) not in (2, 3) or parts[0] not in o["edges"]:
-            raise ValueError(f"garment {obj!r}: where must be 'panel:edge' or 'panel:edge:k', got {where!r}")
+            raise ValueError(f"garment {obj!r}: where must be 'panel:edge', 'panel:edge:k' or 'panel:@share', got {where!r}")
         edge_list = o["edges"][parts[0]]
         e = int(parts[1])
         if not 0 <= e < len(edge_list):

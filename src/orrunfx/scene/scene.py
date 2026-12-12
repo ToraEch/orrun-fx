@@ -89,6 +89,8 @@ class Panel:
     row around the body's parts instead, as for trousers (see ``pattern.arrange``).
     ``spine`` (each: v, x, y, z) rolls the panel around a bent tube of ``wrap_radius`` whose centre line
     goes through those points, as for a sleeve on an arm bent at the elbow (``pattern.spine_points``).
+    ``path`` (world x, y points) lays every row along that line by arc length from the outline's
+    leftmost u instead, keeping the height ``place`` gives: a belt that winds round and overlaps itself.
     """
 
     name: str
@@ -100,6 +102,7 @@ class Panel:
     cone_apex: float | None = None
     rings: list[tuple[float, ...]] | None = None
     spine: list[tuple[float, float, float, float]] | None = None
+    path: list[tuple[float, float]] | None = None
 
 
 @dataclass
@@ -187,7 +190,8 @@ class Attachment:
     """Pins part of a garment or strap to something.
 
     ``where``: for a strap "start" or "end"; for a garment "panel:edge"
-    (an outline edge, e.g. "front:2") or "panel:edge:k" for one point.
+    (an outline edge, e.g. "front:2") or "panel:edge:k" for one point, or "panel:@s" for the line
+    across the panel at share s (0 to 1) of the way along its u (a belt held where it passes a buckle).
     ``target``: "world" (fixed in space), a Hardware name, or a collider
     object such as an AnimatedBox or RigidBox (the body drives the cloth).
     ``stiffness`` in N/m; ``None`` is a hard pin.
@@ -364,10 +368,10 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    for k in ("rings", "spine"):
+    for k in ("rings", "spine", "path"):
         if d.get(k) is not None:
             d[k] = [tuple(r) for r in d[k]]
-    return Panel(**{k: (v if k in ("outline", "rings", "spine") else _tup(v)) for k, v in d.items()})
+    return Panel(**{k: (v if k in ("outline", "rings", "spine", "path") else _tup(v)) for k, v in d.items()})
 
 
 def garment_from_dict(d: dict) -> Garment:

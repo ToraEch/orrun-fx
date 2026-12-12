@@ -68,7 +68,12 @@ canteen, and a wool cloak")` builds the outfit in three steps:
 3. **Sewing and wearing.** The sewing phase closes the seams, the belt shrinks across to cinch the top at the waist
    and rests on the hips, the skirt's and trousers' waists are drawn onto the waist like a drawstring, the cape is
    pinned along its top, and belt items hang from the belt: pouches and sheaths are tied to it, a canteen hangs on a
-   short strap from a ring.
+   short strap from a ring. A belt with a buckle is threaded through it like a real one: the buckle is a frame
+   standing across the belt at the front, one end of the band is tied to its bar, and the band goes once round
+   (`Panel.path`, a row laid along a line by arc length) and out through the frame's opening, its 7 cm tail
+   lying over the tied end. The band is held to the frame where it passes through (`Attachment.where`
+   "band:@share", a line across the panel), as a prong through a hole holds it; ZOZO ties those points, which sit
+   in the opening away from every bar, to the frame's eight outer corners.
 
 **Trousers start around each leg.** Rolled around the whole body, a trouser panel's inseam would have to pass
 between the thighs to close, and the solver locks up there. So each panel's rows are laid around the body's parts

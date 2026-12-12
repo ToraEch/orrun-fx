@@ -235,3 +235,32 @@ def test_pulling_the_tail_cinches_a_loop_around_a_post():
     # the loop came up snug under the post (it starts 4 cm below it and sags further under gravity)
     assert post_bottom - 0.008 < p[:, 2].min() < post_bottom
     threaded(p, s.hardware[0], reach=0.015)  # the pinned start sits beside the buckle, 2 cm out
+
+
+def test_a_point_inside_a_frame_ties_to_its_corners():
+    from orrunfx.solvers.cloth_zozo import _corner_weights, frame_mesh
+
+    v, _, _ = frame_mesh((0.03, 0.012, 0.002), 0.004)
+    rng = np.random.default_rng(1)
+    x = rng.uniform((-0.02, -0.006, -0.001), (0.02, 0.006, 0.001), size=(20, 3))  # in the opening
+    ind, w = _corner_weights(x, v)
+    assert ind.shape == (20, 8) and len(set(ind[0])) == 8
+    assert np.all(w >= -1e-12) and np.allclose(w.sum(axis=1), 1.0)
+    assert np.allclose(np.einsum("nk,nkd->nd", w, v[ind]), x, atol=1e-9)
+
+
+def test_an_attachment_can_hold_a_line_across_a_panel():
+    from orrunfx.scene.scene import Garment, Panel
+    from orrunfx.solvers.cloth_vbd import ClothSolver
+
+    s = Scene()
+    s.add(Garment("g", [Panel("p", [(0.0, 0.0), (0.4, 0.0), (0.4, 0.1), (0.0, 0.1)], position=(0, 0, 1.0))], [], resolution=0.02))
+    c = ClothSolver()
+    c.build(s, "cpu")
+    o = c.objects["g"]
+    ids = c.select("g", "p:@0.5")
+    u = o["rest_uv"][np.array(ids) - o["start"], 0]
+    v = o["rest_uv"][np.array(ids) - o["start"], 1]
+    assert np.allclose(u, 0.2, atol=0.006) and np.ptp(v) >= 0.06  # a line across the middle, edge to edge
+    with pytest.raises(ValueError, match="share"):
+        c.select("g", "p:@1.5")

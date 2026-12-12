@@ -179,19 +179,38 @@ def test_top_length_sets_the_hem(length):
     assert gm.positions[:, 2].min() == pytest.approx(max(f.hem_z(length) - f.torso[1], 0.03), abs=0.03)
 
 
-def test_belt_shrinks_to_the_waist_and_buckle_sits_in_front():
+def test_belt_shrinks_to_the_waist_and_is_threaded_through_its_buckle():
+    from orrunfx.cloth.hardware import opening
+
     s = Scene()
     dress(s, Outfit.from_dict({"pieces": [{"kind": "top"}, {"kind": "belt", "buckle": "steel"}]}))
     belt = next(g for g in s.garments if g.name.endswith("belt"))
     f = frame(Body())
     cut = belt.panels[0].outline[1][0] * 2
-    worn = cut * belt.shrink_weft
+    worn = (cut - 0.07) * belt.shrink_weft  # once round, without the 7 cm tail past the buckle
     assert worn == pytest.approx(4 * sum(f.waist) + 0.25, rel=0.01)
     assert belt.shrink_warp == 1.0 and belt.seams == []  # the buckle closes it
     buckle = next(h for h in s.hardware if h.name.endswith("buckle"))
-    assert buckle.position[1] < -0.2 and buckle.material == "steel"
+    assert buckle.position[1] < -0.2 and buckle.material == "steel" and buckle.shape == "frame"
     ties = [a for a in s.attachments if a.target == buckle.name]
-    assert {a.where for a in ties} == {"band:1", "band:3"}
+    assert ties[0].where == "band:3" and ties[1].where.startswith("band:@")  # tied end; held where it runs through
+    # the band where it crosses the buckle's plane is inside the frame's opening: the tail, threaded
+    line = np.array(belt.panels[0].path)
+    x = line[:, 0] - buckle.position[0]
+    k = [i for i in np.nonzero(np.diff(np.sign(x)))[0] if line[i, 1] < f.cy]
+    assert len(k) == 1  # the band crosses the buckle's plane once at the front: through it
+    w = x[k[0]] / (x[k[0]] - x[k[0] + 1])
+    y = line[k[0], 1] * (1 - w) + line[k[0] + 1, 1] * w
+    z_lo, z_hi = belt.panels[0].position[2], belt.panels[0].position[2] + belt.panels[0].outline[2][1]
+    m = euler_matrix(buckle.rotation)
+    local = (np.array([[0.0, y, z_lo], [0.0, y, z_hi]]) + (buckle.position[0], 0, 0) - np.asarray(buckle.position)) @ m
+    (xr, yr), = opening(buckle)
+    assert np.all((local[:, 0] > xr[0]) & (local[:, 0] < xr[1]) & (local[:, 1] > yr[0]) & (local[:, 1] < yr[1]))
+    gm = build_garment(belt.panels, belt.seams, belt.resolution)
+    tail = gm.positions[gm.rest[:, 0] > gm.rest[:, 0].max() - 0.05]
+    end = gm.positions[gm.rest[:, 0] < gm.rest[:, 0].min() + 0.05]
+    r = lambda x: np.hypot(x[:, 0] - f.cx, x[:, 1] - f.cy)  # noqa: E731
+    assert r(tail).min() > r(end).max() + 0.005  # the tail lies over the tied end, clear of it
 
 
 def test_belt_without_buckle_is_sewn_closed():

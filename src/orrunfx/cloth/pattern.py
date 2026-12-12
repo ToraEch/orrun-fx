@@ -447,13 +447,22 @@ def arrange(uv: np.ndarray, panel) -> np.ndarray:
 
     ``rings`` is a list of (v, ring...) in increasing v: a row between two rings goes along both and
     takes the blend of the two by height, a row below the first or above the last follows that one.
-    With ``spine`` the panel goes round a bent tube instead (see ``spine_points``).
+    With ``spine`` the panel goes round a bent tube instead (see ``spine_points``); with ``path`` each
+    row runs along that line by arc length.
     The height of each point still comes from ``place``. Trousers use this to start each leg rolled
     around its own leg and the top rolled around the hips.
     """
     if getattr(panel, "spine", None):
         return spine_points(uv, panel.spine, panel.wrap_radius, panel.rotation)
     pos = place(uv, panel.position, panel.rotation, panel.wrap_radius, getattr(panel, "cone_apex", None))
+    if getattr(panel, "path", None):
+        pts = np.asarray(panel.path, float)
+        arc = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+        s = uv[:, 0] - min(u for u, _ in panel.outline)
+        if s.max() > arc[-1] + 1e-6:
+            raise ValueError(f"panel {panel.name!r}: its path is {arc[-1]:.3f} m long, shorter than the panel")
+        pos[:, 0], pos[:, 1] = np.interp(s, arc, pts[:, 0]), np.interp(s, arc, pts[:, 1])
+        return pos
     rings = getattr(panel, "rings", None)
     if not rings:
         return pos
