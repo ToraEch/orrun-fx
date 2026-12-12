@@ -86,7 +86,8 @@ def _guard(fn):
         try:
             return fn(self, *a, **kw)
         except (SceneError, SteamAudioError, SpottingError, RenderError, DatasetError, ConvertError, FxError,
-                LineError, TTSError, AssemblyError, ValueError, KeyError, FileNotFoundError) as e:
+                LineError, TTSError, AssemblyError, ValueError, KeyError, OSError) as e:
+            # OSError: a path argument Windows refuses (':' is invalid, '.' is a folder), not only a missing file
             raise CommandError(str(e).strip("'\"")) from None
 
     return wrapper
