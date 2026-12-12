@@ -53,7 +53,20 @@ reaction and a large-scale wind force; nothing in the grid, advection or pressur
   smoke weight, vorticity, dissipation, cooling, wind, CFL and the most steps per frame; combustion
   (ignition, burn rate, heat, max temperature, soot, flame lifetime, expansion) and turbulence (strength, size).
 - `GasSource`: shape, centre, size, density, temperature (kelvin above ambient), fuel, velocity, mode,
-  noise, start and end frames.
+  noise, start and end frames, and `attach_to` (a rigid or animated box it rides on).
+
+## Presets, nodes and agent commands
+
+- `gas/presets.py` holds twelve tuned setups: campfire, torch, candle, explosion, smoke column, wreckage fire,
+  smoke trail, thruster, spell burst, spell wisp, dust puff, steam vent. `build(preset, name, position, scale,
+  detail)` scales lengths by `scale`, speeds by its square root (Froude scaling, so a bigger fire looks the
+  same, only slower), and keeps the voxel count unless `detail` changes it.
+- Nodes: **Gas Domain** (sides: ground, open, walls), **Gas Source**, **Pyro Preset** (makes a domain named
+  after the node plus its sources) and **Gas Solver**. One gas domain per scene for now.
+- MCP group `gas`: `list_pyro_presets`, `create_pyro`, `export_gas_vdb`. `create_object` also takes
+  `gas_domain` and `gas_source`, and `set_coupling` takes mode `field` (cloth in the gas).
+- In the app: the command palette lists "Add <preset> (smoke and fire)"; the outliner has a Smoke and Fire
+  group; domains and sources have their own property panels.
 
 ## Survey: published methods and their licences (December 2026)
 
@@ -84,6 +97,6 @@ upres trained on our own sims, NanoVDB quantized caches, and art direction with 
 2. **Combustion (built):** fuel, burn, flame, heat release, expansion, soot, turbulence.
 3. **Coupling (built):** rigid and animated boxes push the gas; gas drags debris; sources ride on bodies;
    domain wind; cloth samples the gas velocity. Mesh colliders (characters) and ZOZO cloth in gas come later.
-4. **Preset nodes:** campfire, torch, explosion, smoke trail, thruster, spell bursts, as node-graph presets
-   with MCP commands.
+4. **Preset nodes (built):** twelve presets, Gas Domain/Source/Pyro Preset/Gas Solver nodes, MCP commands,
+   app panels and palette entries.
 5. **Look:** Blender/Cycles pyro shading (blackbody flame, soot scattering), look test on the RTX 4090.

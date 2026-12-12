@@ -47,6 +47,7 @@ from .. import __version__
 from ..core import nodegraph as G
 from ..core import params as P
 from ..core.commands import PRESETS, CommandError, Engine
+from ..gas.presets import PYRO_PRESETS
 from . import workspaces as WS
 from .agent_panel import AgentLink, AgentPanel, changes_scene
 from .character_panel import CharacterPanel
@@ -108,13 +109,21 @@ TOOLS = (("select", "select_set", "Select  (W): click an object"),
 FALLBACK_LABELS = {"position": "Position", "friction": "Friction", "hold": "Hold first pose"}
 FALLBACK_HELP = {"hold": "Seconds the body keeps its first pose before the shot plays (dressing sews in that time)",
                  "friction": "How much cloth grips the body (0 slides, 1 sticks)"}
-SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim"}
+SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim", "gas": "force_force"}
 # Object properties grouped into panels, as Blender groups Transform, Physics...
 PANELS = {
     "rigid_box": (("Transform", ("position", "half_extents")), ("Rigid Body", ("density", "velocity")),
                   ("Sound", ("sound_material",))),
     "fluid_block": (("Domain", ("lo", "hi")), ("Fluid", ("spacing", "density", "viscosity"))),
     "mesh_collider": (("Transform", ("position",)), ("Collision", ("friction", "hold"))),
+    "gas_domain": (("Domain", ("lo", "hi", "voxel_size")),
+                   ("Air", ("ambient", "wind", "buoyancy", "smoke_weight", "vorticity", "dissipation", "cooling")),
+                   ("Fire", ("ignition", "burn_rate", "heat", "max_temperature", "soot", "flame_lifetime",
+                             "expansion")),
+                   ("Detail", ("turbulence", "turbulence_size", "drag", "cfl", "max_steps"))),
+    "gas_source": (("Emitter", ("center", "size", "shape", "attach_to", "start", "end")),
+                   ("Emits", ("density", "temperature", "fuel", "velocity", "mode")),
+                   ("Breakup", ("noise", "noise_size"))),
 }
 
 
@@ -721,6 +730,21 @@ class MainWindow(QMainWindow):
                   density=800.0)
         if self.engine.scene.fluids and not any(r["source"] == "rigid" for r in self.engine.scene.coupling):
             self.send("set_coupling", source="rigid", target="fluid", mode="lagged")
+        self._select_after = name
+        self._scene_changed(target)
+
+    def add_pyro(self, preset: str, scale: float = 1.0, detail: float = 1.0) -> None:
+        """Drop a ready-made smoke or fire effect at the middle of the floor (one gas domain per scene)."""
+        if self.engine.scene.gas_domains:
+            self.notice("The scene already has smoke and fire; add sources to its domain instead")
+            return
+        name = self._new_name(preset.split("_")[0])
+        target = self.slider.value()
+        self.cancel_cook()
+        self.stop()
+        self.send("create_pyro", preset=preset, name=name, scale=scale, detail=detail)
+        if self.engine.scene.rigid_boxes and not any(r["target"] == "gas" for r in self.engine.scene.coupling):
+            self.send("set_coupling", source="rigid", target="gas", mode="lagged")
         self._select_after = name
         self._scene_changed(target)
 
@@ -1532,6 +1556,8 @@ class MainWindow(QMainWindow):
             Entry("Add rigid box node", "Node", lambda: self.add_object("rigid_box"), "Tab"),
             Entry("Add fluid block node", "Node", lambda: self.add_object("fluid_block"), "Tab"),
             Entry("Frame all nodes", "Node", self.node_view.frame_all, "Home"),
+            *[Entry(f"Add {p.replace('_', ' ')} (smoke and fire)", "Add", lambda p=p: self.add_pyro(p),
+                    hint=PYRO_PRESETS[p].help) for p in PYRO_PRESETS],
             Entry("Move tool", "Tool", lambda: self.set_tool("move"), "G"),
             Entry("Add box tool", "Tool", lambda: self.set_tool("add"), "Shift+A"),
             Entry("Delete selected", "Action", self.delete_selected, "X", enabled=self.selected is not None),
@@ -1868,6 +1894,8 @@ class MainWindow(QMainWindow):
                     it.addChild(out)
                 it.setExpanded(True)
             g.setExpanded(True)
+        if scene.gas_domains or scene.gas_sources:
+            group("Smoke and Fire", [g.name for g in scene.gas_domains] + [g.name for g in scene.gas_sources], "gas")
         if scene.tank:
             g = QTreeWidgetItem(["Colliders", ""])
             g.setForeground(0, QColor(TOKENS["text.dim"]))
@@ -1994,7 +2022,7 @@ class MainWindow(QMainWindow):
             head.addWidget(badge(kind_text, TOKENS[colour] if colour in TOKENS else colour))
         self.params_layout.addLayout(head)
 
-    def _rows(self, panel: PropPanel, kind: str, owner: str, values: dict, keys) -> None:
+    def _rows(self, panel: PropPanel, kind: str, owner: str, values: dict, keys, specs: dict | None = None) -> None:
         """Blender-style rows: right-aligned labels; vectors stack X, Y, Z under one label."""
         grid = QGridLayout()
         grid.setHorizontalSpacing(8)
@@ -2002,7 +2030,8 @@ class MainWindow(QMainWindow):
         grid.setColumnStretch(1, 1)
         row = 0
         for key in keys:
-            spec = self._spec(kind, owner, key) or P.ParamSpec(
+            # a node's specs come with it: the scene graph may change under us while a command runs
+            spec = (specs or {}).get(key) or self._spec(kind, owner, key) or P.ParamSpec(
                 FALLBACK_LABELS.get(key, key.replace("_", " ").capitalize()), vector=isinstance(values[key], list),
                 help=FALLBACK_HELP.get(key, ""))
             if spec.choices or spec.text or spec.toggle:
@@ -2052,7 +2081,7 @@ class MainWindow(QMainWindow):
         self.params_layout.addWidget(about)
         if node["params"]:
             panel = PropPanel("Parameters")
-            self._rows(panel, node["type"], NODE_OWNER + node_id, node["params"], list(t.params))
+            self._rows(panel, node["type"], NODE_OWNER + node_id, node["params"], list(t.params), t.params)
             self.params_layout.addWidget(panel)
         self.params_layout.addStretch(1)
 

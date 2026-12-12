@@ -54,6 +54,7 @@ TOKENS = {
     "pipe.poly.soft": "rgba(95, 212, 180, 0.10)",
     "pipe.splat.soft": "rgba(245, 154, 200, 0.10)",
     "char.clay": "#c9bcb1",  # orrun-fx: a character's posed mesh in the viewport (neutral sculpting clay)
+    "solver.gas": "#ff9f5a",
     # viewport (space_view3d)
     "vp.top": "#3d3d3d",  # .back
     "vp.bottom": "#303030",  # .back_grad
@@ -94,7 +95,7 @@ TOKENS = {
 # large or bold labels and for non-text UI parts such as focus rings.
 CONTRAST_PAIRS = [
     (fg, bg, 4.5)
-    for fg in ("text", "text.dim", "text.faint", "active", "solver.rigid", "solver.fluid", "pipe.poly", "pipe.splat",
+    for fg in ("text", "text.dim", "text.faint", "active", "solver.rigid", "solver.fluid", "solver.gas", "pipe.poly", "pipe.splat",
                "state.cooking", "state.cached", "state.warning", "state.error")
     for bg in ("bg.app", "bg.panel", "bg.raised", "bg.input", "bg.tool")
 ] + [

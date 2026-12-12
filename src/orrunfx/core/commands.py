@@ -40,6 +40,8 @@ from ..scene.scene import (
     Hardware,
     RigidBox,
     Scene,
+    GasDomain,
+    GasSource,
     Settings,
     Strap,
     Tank,
@@ -68,7 +70,10 @@ KINDS = {
     "mesh_collider": MeshCollider,
     "snap": Snap,
     "character": Character,
+    "gas_domain": GasDomain,
+    "gas_source": GasSource,
 }
+GRAPH_SOLVER = {"rigid_box": "rigid", "fluid_block": "fluid", "gas_domain": "gas", "gas_source": "gas"}
 # kinds whose parameters hold nested objects (panels, seams, keyframes)
 SCENE_SOLVERS = ("cloth", "anim")  # solvers whose coupling rules live in the scene, not the graph
 CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider", "snap", "character")  # scene objects outside the node graph (for now)
@@ -77,6 +82,7 @@ _BUILDERS = {
     "mesh_collider": mesh_collider_from_dict, "character": character_from_dict,
 }  # fmt: skip
 PRESETS = presets.PRESETS
+TANK_SOLVERS = ("rigid", "fluid")  # solvers a tank is wired into (the gas has its own domain box)
 UNDO_LIMIT = 200
 
 
@@ -333,8 +339,9 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
         solver = g.add_node(f"{kind}_solver", g.unique_id(f"{kind}_solver"))
         outs = g.of_type("output")
         g.connect(solver, "state", outs[0] if outs else g.add_node("output", g.unique_id("output")), "solvers")
-        for tank in g.of_type("tank"):
-            g.connect(tank, "objects", solver, "objects")
+        if kind in TANK_SOLVERS:
+            for tank in g.of_type("tank"):
+                g.connect(tank, "objects", solver, "objects")
         return solver
 
     def _source_node(self, name: str) -> str:
@@ -453,11 +460,11 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
                 g.set_param(tanks[0], "lo", lo)
                 g.set_param(tanks[0], "hi", hi)
                 return
-            if not any(g.solver_node(k) for k in G.SOLVER_KINDS):
-                for k in G.SOLVER_KINDS:  # a tank shows up once it reaches a solver
+            if not any(g.solver_node(k) for k in TANK_SOLVERS):
+                for k in TANK_SOLVERS:  # a tank shows up once it reaches a solver
                     self._ensure_solver(g, k)
             tank = g.add_node("tank", g.unique_id("tank"), {"lo": lo, "hi": hi})
-            for k in G.SOLVER_KINDS:
+            for k in TANK_SOLVERS:
                 if g.solver_node(k):
                     g.connect(tank, "objects", g.solver_node(k), "objects")
 
@@ -490,8 +497,12 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
         bones, muscles, fat and sliding skin, read back with char_skin and cached by export_cache;
         snap (a, a_where, b, b_where: two points that join, e.g. a garment's "panel:edge:k" or a strap's
         "end", b may be a hardware piece; engage_time in s, or omit it and the snap shuts when its halves
-        come within distance; release_time opens it again; zozo).
-        Materials: see list_materials. Pin parts with attach."""
+        come within distance; release_time opens it again; zozo);
+        gas_domain (lo, hi, voxel_size, sides: ground|open|walls, ambient, buoyancy, vorticity, cooling, wind,
+        combustion: ignition, burn_rate, heat, soot, flame_lifetime, expansion, turbulence; see describe_params);
+        gas_source (center, size, shape sphere|box, density, temperature in K above the air, fuel, velocity,
+        mode max|add, noise, start, end, attach_to: a rigid or animated box it rides on).
+        For a ready-made fire or smoke setup use create_pyro. Materials: see list_materials. Pin parts with attach."""
         _check(V.check_choice, kind, KINDS, "kind")
         _check(V.check_name, name)
         if kind in CLOTH_KINDS:  # cloth objects are not graph nodes yet: they live in the scene directly
@@ -511,17 +522,29 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
             self.scene.add(obj)
             self._invalidate()
             return self.get_object(name)
+        params = dict(params)
+        if kind == "gas_domain":
+            sides = params.pop("sides", None)
+            if "closed" in params:
+                closed = params.pop("closed")
+                sides = sides or next((k for k, v in G._SIDES.items() if set(v) == set(closed or ())), None)
+                if sides is None:
+                    raise CommandError(f"closed sides {closed!r}: use sides = ground, open or walls")
+            _check(V.check_choice, sides or "ground", tuple(G._SIDES), "sides")
         _check(V.check_object_params, kind, params)
         _validate_box(kind, {k: v for k, v in params.items() if P.spec(kind, k)})
+        if kind == "gas_domain":
+            params["sides"] = sides or "ground"
         if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
             raise CommandError(f"object {name!r} already exists")
 
         def change(g: G.Graph):
             g.add_node(kind, name, params)
-            g.connect(name, "objects", self._ensure_solver(g, "rigid" if kind == "rigid_box" else "fluid"), "objects")
+            g.connect(name, "objects", self._ensure_solver(g, GRAPH_SOLVER[kind]), "objects")
 
         def verify(cooked: G.Cooked):
-            if name not in [o.name for o in (*cooked.rigid_boxes, *cooked.fluids)]:
+            if name not in [o.name for o in (*cooked.rigid_boxes, *cooked.fluids, *cooked.gas_domains,
+                                             *cooked.gas_sources)]:
                 raise G.GraphError(f"{name!r} would not reach the Output; check the solver's wiring")
 
         self._edit(f"create {name}", change, verify)
@@ -590,7 +613,8 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
 
     @_guarded(mutates=True)
     def translate_object(self, name: str, offset: list[float]) -> dict:
-        """Move an object's start (rigid box position, or both fluid corners) by offset (x, y, z), in one undo step."""
+        """Move an object's start (rigid box position, gas source centre, or both corners of a fluid block or gas
+        domain) by offset (x, y, z), in one undo step."""
         obj = self._find(name)
         if not isinstance(offset, (list, tuple)) or len(offset) != 3 or not all(V.is_number(v) for v in offset):
             raise CommandError("offset needs 3 finite numbers (x, y, z)")
@@ -605,8 +629,8 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
                 setattr(obj, k, v)
             self._invalidate()
             return self.get_object(name)
-        moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True))
-                 for k in (("position",) if kind == "rigid_box" else ("lo", "hi"))}
+        keys = {"rigid_box": ("position",), "gas_source": ("center",)}.get(kind, ("lo", "hi"))
+        moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True)) for k in keys}
         node = self._source_node(name)
         params = self.scene.graph["nodes"][node]["params"]  # move the node's own start, before any modifiers
         moved = {k: [a + b for a, b in zip(params[k], offset, strict=True)] for k in moved}
@@ -759,7 +783,9 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
 
     @_guarded(mutates=True)
     def set_coupling(self, source: str, target: str, mode: str = "lagged") -> list[dict]:
-        """Couple two solvers. mode: one_way, lagged (two-way, one step late) or strong (not yet)."""
+        """Couple two solvers. mode: one_way, lagged (two-way, one step late), field (source's moving air blows on
+        the target, e.g. gas -> cloth) or strong (not yet). rigid or anim -> gas: bodies push the smoke (one_way),
+        and the smoke pushes back on rigid bodies (lagged)."""
         _check(V.check_choice, mode, V.COUPLING_MODES, "coupling mode")
         known = (*G.SOLVER_KINDS, *SCENE_SOLVERS)
         for k in (source, target):
@@ -777,6 +803,62 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
         self._edit(f"couple {source} → {target}", lambda g: g.connect(
             self._ensure_solver(g, source), "coupled out", self._ensure_solver(g, target), "coupled in", mode))
         return list(self.scene.coupling)
+
+    # -- smoke and fire ------------------------------------------------------------------
+    @_guarded(mutates=False)
+    def list_pyro_presets(self) -> list[dict]:
+        """Ready-made smoke and fire setups for create_pyro, with their natural size and voxel size."""
+        from ..gas.presets import describe
+
+        return describe()
+
+    @_guarded(mutates=True)
+    def create_pyro(self, preset: str, name: str, position: list[float] | None = None, scale: float = 1.0,
+                    detail: float = 1.0, attach_to: str = "") -> dict:
+        """Add a ready-made smoke or fire effect (see list_pyro_presets): a Pyro Preset node making a gas domain
+        named ``name`` and its sources (name.fire ...), wired into the gas solver. scale resizes it (speeds follow
+        so it looks the same, just bigger), detail 2 halves the voxel size, attach_to names a rigid or animated
+        box its sources ride on (couple that solver to gas so the body is seen)."""
+        from ..gas.presets import PYRO_PRESETS
+
+        _check(V.check_choice, preset, tuple(PYRO_PRESETS), "pyro preset")
+        _check(V.check_name, name)
+        position = [0.0, 0.0, 0.0] if position is None else position
+        params = {"preset": preset, "position": position, "scale": scale, "detail": detail, "attach_to": attach_to}
+        for k, v in params.items():
+            if k != "preset":
+                _check(G.NODE_TYPES["pyro_preset"].params[k].check, k, v)
+        if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
+            raise CommandError(f"object {name!r} already exists")
+        if self.scene.gas_domains:
+            raise CommandError(f"the scene already has a gas domain ({self.scene.gas_domains[0].name!r}); "
+                               "one gas domain per scene for now: add gas sources to it instead")
+
+        def change(g: G.Graph):
+            g.add_node("pyro_preset", name, params)
+            g.connect(name, "objects", self._ensure_solver(g, "gas"), "objects")
+
+        self._edit(f"add {preset} {name}", change)
+        return {"domain": self.get_object(name),
+                "sources": [self.get_object(s.name) for s in self.scene.gas_sources if s.name.startswith(name + ".")]}
+
+    @_guarded(mutates=False)
+    def export_gas_vdb(self, path: str) -> dict:
+        """Write the gas at the current frame as one OpenVDB file (density, temperature in K above the air, fuel and
+        flame when it burns, velocity), for Blender, Houdini or any renderer. Step first."""
+        sim = self._ensure_sim()
+        gas = sim.solvers.get("gas")
+        if gas is None:
+            raise CommandError("the scene has no gas domain")
+        p = _path(path)
+        if p.suffix.lower() != ".vdb":
+            raise CommandError("the file name must end in .vdb")
+        try:
+            out = gas.write_vdb(p)
+        except OSError as e:
+            raise CommandError(f"could not write {p}: {e.strerror or e}") from None
+        return {"path": str(out), "frame": sim.frame, "grids": sorted(gas.gas.channels) + ["velocity"],
+                "bytes": out.stat().st_size}
 
     # -- markers (timeline notes; they do not change the simulation) --------------------
     @_guarded(mutates=True)
@@ -1125,7 +1207,7 @@ class Engine(SoundCommands, AudioCommands, CharacterCommands):
 def _sim_part(d: dict) -> dict:
     """The part of a scene that the simulation depends on (not markers, layout or the graph's shape)."""
     keys = ("settings", "tank", "rigid_boxes", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
-            "mesh_colliders", "snaps", "attachments")  # fmt: skip
+            "mesh_colliders", "snaps", "attachments", "gas_domains", "gas_sources")  # fmt: skip
     return {k: d.get(k) for k in keys}
 
 
@@ -1199,5 +1281,6 @@ COMMANDS = [
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout", "describe_geometry", "get_geometry",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
+    "list_pyro_presets", "create_pyro", "export_gas_vdb",
     *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
 ]  # fmt: skip

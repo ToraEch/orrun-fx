@@ -32,6 +32,7 @@ GROUPS: dict[str, tuple[str, ...]] = {
     "cloth": ("plan_outfit", "dress", "import_character", "attach", "detach", "list_materials"),
     "run": ("build", "step", "reset", "get_scene_stats"),
     "cache": ("start_recording", "export_cache"),
+    "gas": ("list_pyro_presets", "create_pyro", "export_gas_vdb"),
     "history": ("undo", "redo", "get_history"),
     "markers": ("add_marker", "remove_marker", "list_markers"),
     "sound": ("list_sound_materials", "object_modes", "render_sound", "panel_modes", "strike_panel", "crumple_sound"),

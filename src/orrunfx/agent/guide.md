@@ -211,6 +211,21 @@ Baking needs Steam Audio (Apache 2.0, downloaded once by `acoustics_fetch_steam_
 
 An assembly file (JSON) lists a scene's inputs on buses D (dialogue), M (music) and E (effects): `otio` timelines from foley or the voice kit, `lines` + `voices` or `events` (rendered for you), plain `file`s and `music` cues. `assembly_render` mixes it (room reverb, music ducked under dialogue, loudness targets, -2 dBTP limit) and writes D/M/E stems plus `<name>.otio` for DaVinci Resolve. For a change the user asks for, pass their words to `assembly_change` ("make the crash louder"); if it can't place them, look at `assembly_elements` and send an exact `assembly_edit`. Each change is saved in the file; `assembly_undo` takes it back. Check `warnings` in the result.
 
+### Smoke and fire
+
+Smoke, fire, explosions and magic vapour come from the gas solver: one `gas_domain` (the box of air; only busy parts cost memory) and `gas_source` emitters, added to whatever scene is open. `create_pyro` makes a ready-made, tuned setup. Temperatures are kelvin above the air; fuel burns once it is hotter than the domain's `ignition`.
+
+```
+list_pyro_presets()
+create_pyro(preset="smoke_column", name="smoke", scale=0.25)
+create_object(kind="rigid_box", name="lid", params={"position": [0.3, 0.0, 1.2], "half_extents": [0.1, 0.1, 0.1], "density": 300})
+set_coupling(source="rigid", target="gas", mode="lagged")   # boxes push the smoke; the smoke drags the boxes
+step(frames=24)
+get_scene_stats()
+```
+
+Then `export_gas_vdb(path=".../smoke_0024.vdb")` writes the frame as OpenVDB (density, temperature, fuel, flame, velocity) for Blender or any renderer. A source can ride on a moving box (`attach_to`, or `create_pyro(..., attach_to="wreck")`) to trail smoke; `set_coupling(source="gas", target="cloth", mode="field")` lets cloth blow in the gas and the domain's `wind`. Voxel size sets detail and cost: halve it and the work grows about eight times.
+
 ## Good practice
 
 - Keep objects inside the tank and above its floor at frame 0; overlapping starts explode.

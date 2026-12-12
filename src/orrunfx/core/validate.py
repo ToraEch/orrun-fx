@@ -233,6 +233,9 @@ def _check_gas(scene, seen: set) -> None:
             raise ValueError(f"gas source {g.name!r}: fuel and density cannot be negative")
         if g.noise_size <= 0:
             raise ValueError(f"gas source {g.name!r}: noise size must be above 0")
+        bodies = {b.name for b in scene.rigid_boxes} | {b.name for b in getattr(scene, "animated_boxes", [])}
+        if g.attach_to and g.attach_to not in bodies:
+            raise ValueError(f"gas source {g.name!r} rides on {g.attach_to!r}, which is not a rigid or animated box")
         check_choice(g.solver, SOLVERS, "solver")
 
 

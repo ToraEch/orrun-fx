@@ -32,7 +32,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from typing import Any
 
-from ..scene.scene import FluidBlock, RigidBox, Scene, Tank
+from ..scene.scene import FluidBlock, GasDomain, GasSource, RigidBox, Scene, Tank
 from . import params as P
 from .geometry import GeometryError
 from .params import ParamSpec
@@ -40,7 +40,7 @@ from .params import ParamSpec
 COUPLING_MODES = ("one_way", "lagged", "strong", "field")
 # parameters added after graphs were first saved: a file without them gets the default
 ADDED_PARAMS = {"rigid_box": ("sound_material",)}
-SOLVER_KINDS = ("rigid", "fluid")
+SOLVER_KINDS = ("rigid", "fluid", "gas")
 
 
 class GraphError(ValueError):
@@ -62,16 +62,21 @@ class Bundle:
     fluids: tuple[FluidBlock, ...] = ()
     tanks: tuple[Tank, ...] = ()
     makers: tuple[tuple[str, str], ...] = ()
+    gas_domains: tuple[GasDomain, ...] = ()
+    gas_sources: tuple[GasSource, ...] = ()
 
     def objects(self) -> tuple:
-        return (*self.rigid_boxes, *self.fluids)
+        return (*self.rigid_boxes, *self.fluids, *self.gas_domains, *self.gas_sources)
 
-    def map(self, box: Callable | None = None, fluid: Callable | None = None, tank: Callable | None = None) -> Bundle:
+    def map(self, box: Callable | None = None, fluid: Callable | None = None, tank: Callable | None = None,
+            domain: Callable | None = None, source: Callable | None = None) -> Bundle:
         return Bundle(
             tuple(box(b) for b in self.rigid_boxes) if box else self.rigid_boxes,
             tuple(fluid(f) for f in self.fluids) if fluid else self.fluids,
             tuple(tank(t) for t in self.tanks) if tank else self.tanks,
             self.makers,
+            tuple(domain(d) for d in self.gas_domains) if domain else self.gas_domains,
+            tuple(source(g) for g in self.gas_sources) if source else self.gas_sources,
         )
 
     @staticmethod
@@ -79,7 +84,7 @@ class Bundle:
         out = Bundle()
         for b in bundles:
             out = Bundle(out.rigid_boxes + b.rigid_boxes, out.fluids + b.fluids, out.tanks + b.tanks,
-                         out.makers + b.makers)
+                         out.makers + b.makers, out.gas_domains + b.gas_domains, out.gas_sources + b.gas_sources)
         return out
 
 
@@ -240,6 +245,10 @@ def _transform(ctx, inputs, p):
         box=lambda b: replace(b, position=pt(b.position), half_extents=size(b.half_extents)),
         fluid=lambda f: replace(f, lo=pt(f.lo), hi=pt(f.hi), spacing=f.spacing * s),
         tank=lambda k: replace(k, lo=pt(k.lo), hi=pt(k.hi)),
+        domain=lambda d: replace(d, lo=pt(d.lo), hi=pt(d.hi), voxel_size=d.voxel_size * s,
+                                 turbulence_size=d.turbulence_size * s),
+        source=lambda g: replace(g, center=g.center if g.attach_to else pt(g.center), size=size(g.size),
+                                 noise_size=g.noise_size * s),
     )}  # fmt: skip
 
 
@@ -250,9 +259,9 @@ def _transform(ctx, inputs, p):
 def _array(ctx, inputs, p):
     """Copies of every object in a row. The first keeps its name; copies are name.001, name.002, …"""
     src = _need(inputs, "objects", ctx)
-    if src.tanks:
-        raise GraphError(f"node {ctx.node_id!r}: a tank cannot be copied; wire it around the Array")
-    boxes, fluids, makers = [], [], list(src.makers)
+    if src.tanks or src.gas_domains:
+        raise GraphError(f"node {ctx.node_id!r}: a tank or gas domain cannot be copied; wire it around the Array")
+    boxes, fluids, gas, makers = [], [], [], list(src.makers)
     used = {o.name for o in src.objects()}
 
     def name(n: str, i: int) -> str:
@@ -271,7 +280,8 @@ def _array(ctx, inputs, p):
         off = tuple(c * i for c in p["offset"])
         boxes += [replace(b, name=name(b.name, i), position=_add(b.position, off)) for b in src.rigid_boxes]
         fluids += [replace(f, name=name(f.name, i), lo=_add(f.lo, off), hi=_add(f.hi, off)) for f in src.fluids]
-    return {"objects": Bundle(tuple(boxes), tuple(fluids), (), tuple(makers))}
+        gas += [replace(g, name=name(g.name, i), center=_add(g.center, off)) for g in src.gas_sources]
+    return {"objects": Bundle(tuple(boxes), tuple(fluids), (), tuple(makers), gas_sources=tuple(gas))}
 
 
 @node("randomize", "Randomize", "modify", "attribute", inputs=[OBJ_IN], outputs=[OBJ_OUT],
@@ -310,6 +320,73 @@ def _sound_material(ctx, inputs, p):
     return {"objects": _need(inputs, "objects", ctx).map(box=lambda b: replace(b, sound_material=p["material"]))}
 
 
+# -- smoke and fire ------------------------------------------------------------------------------
+_SIDES = {"ground": ("-z",), "open": (), "walls": ("-x", "+x", "-y", "+y", "-z")}
+_DOMAIN_PARAMS = {**P.SPECS["gas_domain"],
+                  "sides": ParamSpec("Closed sides", choices=tuple(_SIDES),
+                                     help="ground: solid floor, open elsewhere; open: gas leaves on every side; "
+                                          "walls: floor and four walls, open top")}
+_DOMAIN_DEFAULTS = {f: getattr(GasDomain("x"), f) for f in P.SPECS["gas_domain"]}
+
+
+def _gas_domain_from(name: str, p: dict) -> GasDomain:
+    vals = {k: v for k, v in p.items() if k != "sides"}
+    return GasDomain(name, closed=_SIDES[p["sides"]], **vals)
+
+
+@node("gas_domain", "Gas Domain", "source", "geometry", outputs=[OBJ_OUT], makes="gas_domain",
+      params=_DOMAIN_PARAMS, defaults={**_DOMAIN_DEFAULTS, "sides": "ground"})
+def _gas_domain(ctx, inputs, p):
+    """A box of air the gas solver fills with smoke, heat and fire (only busy parts cost memory)."""
+    _check_box(ctx, p["lo"], p["hi"])
+    d = _gas_domain_from(ctx.node_id, p)
+    return {"objects": Bundle(gas_domains=(d,), makers=((ctx.node_id, ctx.node_id),))}
+
+
+_SOURCE_DEFAULTS = {f: getattr(GasSource("x"), f) for f in P.SPECS["gas_source"]}
+
+
+@node("gas_source", "Gas Source", "source", "geometry", outputs=[OBJ_OUT], makes="gas_source",
+      params=P.SPECS["gas_source"], defaults=_SOURCE_DEFAULTS)
+def _gas_source(ctx, inputs, p):
+    """Emits smoke, heat, fuel and push into the gas domain from a sphere or box; can ride on a body."""
+    g = GasSource(ctx.node_id, **p)
+    return {"objects": Bundle(gas_sources=(g,), makers=((ctx.node_id, ctx.node_id),))}
+
+
+def _pyro_choices():
+    from ..gas.presets import PYRO_PRESETS
+
+    return tuple(PYRO_PRESETS)
+
+
+@node("pyro_preset", "Pyro Preset", "source", "geometry", outputs=[OBJ_OUT],
+      params={"preset": ParamSpec("Preset", choices=_pyro_choices(),
+                                  help="Campfire, torch, candle, explosion, smoke column, wreckage fire, smoke trail, "
+                                       "thruster, spell burst, spell wisp, dust puff, steam vent"),
+              "position": ParamSpec("Position", **{**_VEC, "min": -10_000.0, "max": 10_000.0},
+                                    help="Where the effect sits (its ground point)"),
+              "scale": ParamSpec("Scale", "", 0.01, 100.0, 0.1, 10.0, 0.05, 3,
+                                 help="Size of the effect; speeds follow so it looks the same, just bigger"),
+              "detail": ParamSpec("Detail", "", 0.1, 8.0, 0.25, 4.0, 0.05, 2,
+                                  help="2 = voxels half the size (about 8x the work)"),
+              "attach_to": P.SPECS["gas_source"]["attach_to"]},
+      defaults={"preset": "campfire", "position": (0.0, 0.0, 0.0), "scale": 1.0, "detail": 1.0, "attach_to": ""})
+def _pyro_preset(ctx, inputs, p):
+    """A ready-made smoke or fire setup: a gas domain named after the node and its sources (node.fire...).
+    Wire it into a Gas Solver; tweak it by changing the preset's values or replacing it with Gas Domain and
+    Gas Source nodes."""
+    from ..gas.presets import build
+
+    dom, sources = build(p["preset"], ctx.node_id, p["position"], p["scale"], p["detail"])
+    if p["attach_to"]:
+        sources = [replace(s, attach_to=p["attach_to"], center=tuple(c - o for c, o in zip(s.center, p["position"],
+                                                                                            strict=True)))
+                   for s in sources]
+    makers = ((dom.name, ctx.node_id), *((s.name, ctx.node_id) for s in sources))
+    return {"objects": Bundle(gas_domains=(dom,), gas_sources=tuple(sources), makers=makers)}
+
+
 # -- solvers and output -------------------------------------------------------------------------
 _SOLVER_IN = [Socket("objects", "objects", multi=True), Socket("coupled in", "coupling", multi=True)]
 _SOLVER_OUT = [Socket("state", "solver"), Socket("coupled out", "coupling")]
@@ -326,6 +403,9 @@ node("rigid_solver", "Rigid Solver", "solver", "filter", inputs=_SOLVER_IN, outp
      help="Simulates the rigid bodies wired into it; tanks wired in are its colliders.")(_solver("rigid"))
 node("fluid_solver", "Fluid Solver", "solver", "filter", inputs=_SOLVER_IN, outputs=_SOLVER_OUT, solver="fluid",
      help="Simulates the fluids wired into it; tanks wired in are its colliders.")(_solver("fluid"))
+node("gas_solver", "Gas Solver", "solver", "filter", inputs=_SOLVER_IN, outputs=_SOLVER_OUT, solver="gas",
+     help="Simulates smoke and fire: one gas domain and the gas sources wired into it. Couple a rigid solver "
+          "into it so bodies push the smoke (one_way) and the smoke pushes back (lagged).")(_solver("gas"))
 
 
 @node("output", "Output", "output", "output", inputs=[Socket("solvers", "solver", multi=True)])
@@ -344,6 +424,8 @@ class Cooked:
     tank: Tank | None = None
     rigid_boxes: list[RigidBox] = field(default_factory=list)
     fluids: list[FluidBlock] = field(default_factory=list)
+    gas_domains: list[GasDomain] = field(default_factory=list)
+    gas_sources: list[GasSource] = field(default_factory=list)
     coupling: list[dict[str, str]] = field(default_factory=list)
     makers: dict[str, str] = field(default_factory=dict)  # object name -> node that made it
     cooked: list[str] = field(default_factory=list)  # nodes that ran this time
@@ -354,6 +436,8 @@ class Cooked:
         scene.tank = self.tank
         scene.rigid_boxes = list(self.rigid_boxes)
         scene.fluids = list(self.fluids)
+        scene.gas_domains = list(self.gas_domains)
+        scene.gas_sources = list(self.gas_sources)
         # rules between solvers the graph does not make yet (cloth, animated colliders) stay as they are
         kept = [r for r in scene.coupling if r["source"] not in SOLVER_KINDS or r["target"] not in SOLVER_KINDS]
         scene.coupling = [dict(r) for r in self.coupling] + [r for r in kept if r not in self.coupling]
@@ -578,7 +662,9 @@ class Graph:
         names: dict[str, Any] = {}
         for kind, s in by_kind.items():
             b: Bundle = s["bundle"]
-            mine, other = (b.rigid_boxes, b.fluids) if kind == "rigid" else (b.fluids, b.rigid_boxes)
+            groups = {"rigid": b.rigid_boxes, "fluid": b.fluids, "gas": (*b.gas_domains, *b.gas_sources)}
+            mine = groups[kind]
+            other = [o for k, objs in groups.items() if k != kind for o in objs]
             if other:
                 res.warnings.append(f"{s['node']}: ignores {len(other)} object(s) that are not {kind} "
                                     f"({', '.join(o.name for o in other)})")
@@ -592,13 +678,22 @@ class Graph:
                     continue
                 names[o.name] = o
                 res.makers[o.name] = makers.get(o.name, o.name)
-                (res.rigid_boxes if kind == "rigid" else res.fluids).append(o)
-            for t in b.tanks:
+                if isinstance(o, GasDomain):
+                    res.gas_domains.append(o)
+                elif isinstance(o, GasSource):
+                    res.gas_sources.append(o)
+                else:
+                    (res.rigid_boxes if kind == "rigid" else res.fluids).append(o)
+            for t in (b.tanks if kind != "gas" else ()):  # the gas has no tank (its domain is its box)
                 if t not in tanks:
                     tanks.append(t)
         if len(tanks) > 1:
             raise GraphError(f"{len(tanks)} different tanks reach the solvers; one tank is supported for now")
         res.tank = tanks[0] if tanks else None
+        if len(res.gas_domains) > 1:
+            raise GraphError(f"{len(res.gas_domains)} gas domains reach the gas solver; one is supported for now")
+        if res.gas_sources and not res.gas_domains:
+            res.warnings.append("gas sources reach the gas solver without a gas domain; nothing will be simulated")
         node_kind = {s["node"]: kind for kind, s in by_kind.items()}
         for e in self.links:
             if e["from"] in node_kind and e["to"] in node_kind and "mode" in e:
@@ -708,18 +803,25 @@ def graph_from_scene(scene: Scene) -> dict:
     for f in scene.fluids:
         g.add_node("fluid_block", f.name, {"lo": f.lo, "hi": f.hi, "spacing": f.spacing, "density": f.density,
                                            "viscosity": f.viscosity}, [0.0, 0.0])
+    for d in scene.gas_domains:
+        sides = next((k for k, v in _SIDES.items() if set(v) == set(d.closed)), "ground")
+        g.add_node("gas_domain", d.name, {**{f: getattr(d, f) for f in P.SPECS["gas_domain"]}, "sides": sides},
+                   [0.0, 0.0])
+    for src in scene.gas_sources:
+        g.add_node("gas_source", src.name, {f: getattr(src, f) for f in P.SPECS["gas_source"]}, [0.0, 0.0])
     tank = g.add_node("tank", free("tank"), {"lo": scene.tank.lo, "hi": scene.tank.hi}, [0.0, 0.0]) if scene.tank else None
-    kinds = [k for k, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids))
+    gas = (*scene.gas_domains, *scene.gas_sources)
+    kinds = [k for k, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids), ("gas", gas))
              if objs or any(k in (r["source"], r["target"]) for r in scene.coupling)]
     solver = {k: g.add_node(f"{k}_solver", free(f"{k}_solver"), pos=[0.0, 0.0]) for k in kinds}
     # fresh source nodes into their solver: valid by construction, so skip connect()'s checks,
     # which scan every wire and made building a 10k-object graph quadratic
-    for objs, k in ((scene.rigid_boxes, "rigid"), (scene.fluids, "fluid")):
+    for objs, k in ((scene.rigid_boxes, "rigid"), (scene.fluids, "fluid"), (gas, "gas")):
         g.links.extend({"from": o.name, "out": "objects", "to": solver[k], "in": "objects"} for o in objs)
     if kinds:
         out = g.add_node("output", free("output"), pos=[0.0, 0.0])
         for k in kinds:
-            if tank:
+            if tank and k != "gas":
                 g.connect(tank, "objects", solver[k], "objects")
             g.connect(solver[k], "state", out, "solvers")
     for r in scene.coupling:

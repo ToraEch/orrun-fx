@@ -176,6 +176,9 @@ def a_edit_param(r, w):
     if spec.choices:  # a drop-down: a listed pick, or now and then one that must be refused
         w._edit(name, key, None, r.choice(spec.choices) if r.random() < 0.9 else "teapot")
         return
+    if spec.text:  # a name to ride on: a real box, nothing, or one that must be refused
+        w._edit(name, key, None, r.choice([*(b.name for b in w.engine.scene.rigid_boxes), "", "ghost"]))
+        return
     value = r.uniform(spec.soft_min, spec.soft_max)
     if r.random() < 0.1:
         value = spec.max * 10 if spec.max != float("inf") else 1e9  # past the limit: must be refused, not crash
@@ -472,11 +475,19 @@ def a_agent(r, w):
         w._agent_request(*call, Future())
 
 
+def a_pyro(r, w):
+    """Drop a smoke or fire preset, kept coarse so CPU cooks stay quick; a second one must be refused politely."""
+    from orrunfx.gas.presets import PYRO_PRESETS
+
+    w.add_pyro(r.choice(list(PYRO_PRESETS)), scale=0.25, detail=0.5)
+
+
 ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
     (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
     (a_agent, 4), (a_spreadsheet, 4), (a_geometry_chain, 3),
+    (a_pyro, 1),
 ]  # fmt: skip
 
 
@@ -503,6 +514,7 @@ def check_consistent(w):
     fresh = G.Graph(graph).cook()
     assert [b.name for b in fresh.rigid_boxes] == [b.name for b in scene.rigid_boxes]
     assert [f.name for f in fresh.fluids] == [f.name for f in scene.fluids]
+    assert [g.name for g in fresh.gas_sources] == [g.name for g in scene.gas_sources]
 
 
 def run_monkey(app, w, errors, seed, steps):
