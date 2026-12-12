@@ -58,8 +58,14 @@ class CrumpleSettings:
     yield_stress: float = 0.0  # Pa; 0 looks the material up
     acoustic_fraction: float = 1e-2  # share of the plastic work that ends up as vibration (a guess, tuned by ear)
     exponent: float = 1.3  # snap energies follow E^-exponent
-    energy_range: float = 1e4  # the loudest possible snap on an edge has this many times the energy of the quietest
-    snap_angle: float = 0.2  # rad: the fold a single loudest snap can release at once
+    # Tora (2026-12-12): with 1e4 and 0.2 rad, foil and steel crumples made ~10k snaps a second and sounded
+    # like static. A narrower range and bigger snaps give fewer, distinct pops carrying the same energy.
+    energy_range: float = 1e2  # the loudest possible snap on an edge has this many times the energy of the quietest
+    snap_angle: float = 0.5  # rad: the fold a single loudest snap can release at once
+    # Snaps come in avalanches (one ridge giving way sets off its neighbours), not evenly spread: a crumple
+    # is bursts of crackle with gaps, where evenly spread snaps blur into hiss.
+    burst_size: float = 20.0  # snaps per avalanche, on average (1 = no grouping)
+    burst_spread: float = 0.003  # s: how long one avalanche lasts (exponential)
     max_events: int = 200_000  # in one clip; beyond this the quietest are merged into fewer, louder ones
     damping_per_radian: float = 40.0  # 1/s of extra decay per radian of average fold
     clicks: bool = True  # the direct sound of each snap (the crackle)
@@ -154,6 +160,23 @@ def _power_law_mean(ratio: float, exponent: float) -> float:
     return float(first / norm)
 
 
+
+def _avalanche_times(rng, step: np.ndarray, fps: float, burst_size: float, spread: float) -> np.ndarray:
+    """Times of snaps that happen during frame steps ``step``, grouped into avalanches.
+
+    Each step's snaps are shared among about ``count / burst_size`` avalanches that start at random moments
+    in the step; each snap follows its avalanche's start by an exponential delay of mean ``spread``.
+    """
+    n = len(step)
+    if burst_size <= 1.0 or n == 0:
+        return (step + rng.random(n)) / fps
+    steps, inverse, counts = np.unique(step, return_inverse=True, return_counts=True)
+    bursts = np.maximum(1, rng.poisson(counts / burst_size))
+    first = np.concatenate([[0], np.cumsum(bursts)[:-1]])
+    starts = (np.repeat(steps, bursts) + rng.random(bursts.sum())) / fps
+    which = first[inverse] + (rng.random(n) * bursts[inverse]).astype(np.int64)
+    return starts[which] + rng.exponential(spread, n) if spread > 0 else starts[which]
+
 def crumple_events(frames: np.ndarray, faces: np.ndarray, fps: float, material: AcousticMaterial, thickness: float,
                    settings: CrumpleSettings | None = None, rest: np.ndarray | None = None) -> CrumpleEvents:  # fmt: skip
     """Snaps made by a sheet whose vertices move through ``frames`` (frames, n, 3) at ``fps``.
@@ -168,7 +191,8 @@ def crumple_events(frames: np.ndarray, faces: np.ndarray, fps: float, material: 
         raise ValueError("frames must be finite")
     if not (fps > 0 and thickness > 0):
         raise ValueError("fps and thickness must be positive")
-    if not (cfg.acoustic_fraction >= 0 and cfg.energy_range > 1 and cfg.snap_angle > 0 and cfg.exponent > 0):
+    if not (cfg.acoustic_fraction >= 0 and cfg.energy_range > 1 and cfg.snap_angle > 0 and cfg.exponent > 0
+            and cfg.burst_size >= 1 and cfg.burst_spread >= 0):
         raise ValueError("crumple settings are out of range")
     rest = frames[0] if rest is None else np.asarray(rest, dtype=np.float64)
     if rest.shape != frames.shape[1:]:
@@ -224,7 +248,7 @@ def crumple_events(frames: np.ndarray, faces: np.ndarray, fps: float, material: 
     if n == 0:
         return out
     energy = _power_law(rng, n, e_lo[edge], e_hi[edge], cfg.exponent)
-    time = (step + rng.random(n)) / fps
+    time = _avalanche_times(rng, step, fps, cfg.burst_size, cfg.burst_spread)
     which = rng.integers(0, 2, n)
     vertex = ends[edge, which]
     # the snap pushes along the sheet's normal there, either way

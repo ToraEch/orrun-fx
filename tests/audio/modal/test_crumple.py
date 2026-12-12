@@ -3,6 +3,8 @@
 
 import json
 
+from dataclasses import replace
+
 import numpy as np
 import pytest
 import warp as wp
@@ -84,7 +86,7 @@ def test_one_crease_costs_plastic_moment_times_length_times_angle(sheet):
     elastic = 2 * crumple.yield_stress(ALU) / (ALU.youngs * T) * width
     assert ev.work.sum() == pytest.approx(moment * 0.3 * (angle - elastic), rel=0.05)
     # the energy handed to the snaps is the chosen share of that work, and they sit on the crease
-    assert len(ev) > 500
+    assert len(ev) > 60
     assert ev.energy.sum() == pytest.approx(cfg.acoustic_fraction * ev.work.sum(), rel=0.1)
     assert np.abs(mesh.vertices[ev.vertex, 0]).max() < 1e-9
     assert np.all(np.diff(ev.time) >= 0) and ev.time.min() >= 0 and ev.time.max() <= 29 / 24
@@ -108,11 +110,11 @@ def test_unfolding_costs_work_too_and_holding_still_costs_none(sheet):
 def test_snap_energies_follow_the_power_law_and_are_repeatable(sheet):
     mesh, _ = sheet
     frames = crumple.crush_frames(mesh, 2.0, 24, folds=10, seed=1)
-    cfg = crumple.CrumpleSettings(exponent=1.3)
+    cfg = crumple.CrumpleSettings(exponent=1.3, energy_range=1e4, snap_angle=0.2)  # a wide range shows the law
     a = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, cfg)
     b = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, cfg)
     assert len(a) > 5000 and np.array_equal(a.time, b.time) and np.array_equal(a.energy, b.energy)
-    other = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, crumple.CrumpleSettings(seed=5))
+    other = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, replace(cfg, seed=5))
     assert not np.array_equal(a.time[:100], other.time[:100])
     assert other.energy.sum() == pytest.approx(a.energy.sum(), rel=0.1)
     # slope of the histogram on log axes (edges all have nearly the same length here, so one law)
@@ -128,8 +130,8 @@ def test_the_event_cap_merges_snaps_but_keeps_the_energy(sheet):
     mesh, _ = sheet
     frames = crumple.crush_frames(mesh, 2.0, 24, folds=10, seed=1)
     full = crumple.crumple_events(frames, mesh.faces, 24, ALU, T)
-    capped = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, crumple.CrumpleSettings(max_events=500))
-    assert 350 < len(capped) < 650 and len(full) > 10 * len(capped)
+    capped = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, crumple.CrumpleSettings(max_events=100))
+    assert 60 < len(capped) < 140 and len(full) > 10 * len(capped)
     assert capped.energy.sum() == pytest.approx(full.energy.sum(), rel=0.25)
 
 
@@ -287,10 +289,10 @@ def test_degenerate_clips_and_meshes_are_quiet_not_broken(sheet):
     assert crumple.render_crumple(mod, one, 100).shape == (100,)
     # the exponent 1 and 2 special cases of the power law
     for ex in (1.0, 2.0):
-        ev = crumple.crumple_events(crease(mesh, np.linspace(0, 0.5, 6)), mesh.faces, 24, ALU, T,
+        ev = crumple.crumple_events(crease(mesh, np.linspace(0, 1.5, 12)), mesh.faces, 24, ALU, T,
                                     crumple.CrumpleSettings(exponent=ex))  # fmt: skip
         assert len(ev) > 0 and np.isfinite(ev.energy).all()
-        assert ev.energy.sum() == pytest.approx(0.01 * ev.work.sum(), rel=0.2)
+        assert ev.energy.sum() == pytest.approx(0.01 * ev.work.sum(), rel=0.4)  # few snaps: a loose check
 
 
 def test_violent_motion_stays_finite(sheet):
@@ -315,3 +317,27 @@ def test_thin_sheet_focuses_its_folds_into_ridges():
     mesh = shell.panel(0.4, 0.3, 16)
     ev = crumple.crumple_events(crumple.crush_frames(mesh, 1.0, 24, folds=8, angle=0.9), mesh.faces, 24, ALU, 2e-5)
     assert len(ev) > 100
+
+
+def test_snaps_come_in_avalanches_not_as_static(sheet):
+    """Tora (2026-12-12): evenly spread snaps at ~10k a second sounded like static. Snaps now come in
+    bursts with quiet gaps between them, and a crumpled sheet makes hundreds of them a second, not thousands."""
+    mesh, _ = sheet
+    frames = crumple.crush_frames(mesh, 2.0, 24, folds=10, seed=1)
+    ev = crumple.crumple_events(frames, mesh.faces, 24, ALU, T)
+    rate = len(ev) / 2.0
+    assert 100 < rate < 2000
+    gaps = np.diff(ev.time)
+    flat = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, crumple.CrumpleSettings(burst_size=1.0))
+    assert len(flat) == len(ev)  # grouping moves snaps in time only
+    assert np.array_equal(np.sort(flat.energy), np.sort(ev.energy))
+    # bursty: most snaps follow the last within a few ms, yet the gaps between bursts are long
+    assert np.median(gaps) < 0.5 * np.median(np.diff(flat.time))
+    assert np.quantile(gaps, 0.99) > 2 * np.quantile(np.diff(flat.time), 0.99)
+    # the 1 ms envelope is spiky (pops), where evenly spread snaps give a flatter one
+    def spikiness(t):
+        counts = np.bincount((t * 1000).astype(int))
+        return counts.std() / max(counts.mean(), 1e-9)
+    assert spikiness(ev.time) > 1.5 * spikiness(flat.time)
+    with pytest.raises(ValueError):
+        crumple.crumple_events(frames, mesh.faces, 24, ALU, T, crumple.CrumpleSettings(burst_size=0.5))

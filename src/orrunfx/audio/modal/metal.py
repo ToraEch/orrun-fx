@@ -200,7 +200,7 @@ def load_frames(path: str | Path) -> tuple[np.ndarray, np.ndarray, float]:
 
 # -- the metal gate ---------------------------------------------------------------------------
 
-GAP = 0.4  # s between clips
+GAP = 1.0  # s of silence between clips (Tora: sounds must not run together)
 
 
 def gate(out: str | Path, device: str = "cpu", room: str | None = "workshop", bits: int | str = 24,

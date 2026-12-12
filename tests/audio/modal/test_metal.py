@@ -155,7 +155,7 @@ def test_the_metal_gate_renders_four_distinct_clips(tmp_path):
     assert list(clips) == ["hull_panel_struck", "loose_sheet_struck", "foil_crumpled", "steel_sheet_crushed"]
     for c in clips.values():
         assert c["peak_pa"] > 0 and np.isfinite(c["brightness_hz"])
-    assert clips["foil_crumpled"]["snaps"] > 1000 and clips["steel_sheet_crushed"]["snaps"] > 1000
+    assert clips["foil_crumpled"]["snaps"] > 100 and clips["steel_sheet_crushed"]["snaps"] > 100
     assert clips["hull_panel_struck"]["peak_pa"] > 10 * clips["loose_sheet_struck"]["peak_pa"]
     assert clips["foil_crumpled"]["brightness_hz"] > 2 * clips["hull_panel_struck"]["brightness_hz"]
     seq, rate = wav.read(tmp_path / "sequence.wav")
