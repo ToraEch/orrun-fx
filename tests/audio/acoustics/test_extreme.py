@@ -5,6 +5,7 @@ import time
 
 import numpy as np
 import pytest
+from orrunfx_testing import assert_fast
 
 from orrunfx.audio.acoustics import estimate, metrics
 from orrunfx.audio.acoustics.geometry import AcousticScene, Endpoint, SceneError
@@ -67,7 +68,8 @@ def test_tiny_and_enormous_rooms():
     huge.listeners.append(Endpoint("l", (1000, 1000, 150)))
     t = time.time()
     r = estimate.room(huge)
-    assert time.time() - t < 30 and r["volume_m3"] == pytest.approx(1.2e9, rel=0.05)
+    assert r["volume_m3"] == pytest.approx(1.2e9, rel=0.05)
+    assert_fast(time.time() - t, 30, "a cavern estimate")
 
 
 def test_far_off_coordinates_keep_precision():
@@ -102,7 +104,8 @@ def test_a_million_triangles_estimate_in_reasonable_time():
     s.listeners.append(Endpoint("l", (15.02, 10.02, 7.5)))
     t0 = time.time()
     r = estimate.room(s)
-    assert time.time() - t0 < 120 and r["closed"]
+    assert r["closed"]
+    assert_fast(time.time() - t0, 120, "a million-triangle estimate")
 
 
 @pytest.mark.steam
@@ -122,7 +125,8 @@ def test_a_million_triangle_bake():
     t0 = time.time()
     with Baker(s, BakeSettings(duration=1.0, rays=8192)) as b:
         ir = b.bake()[0]
-    assert time.time() - t0 < 300 and np.all(np.isfinite(ir.mono))
+    assert np.all(np.isfinite(ir.mono))
+    assert_fast(time.time() - t0, 300, "a million-triangle bake")
 
 
 def test_metrics_on_garbage():

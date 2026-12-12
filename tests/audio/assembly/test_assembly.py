@@ -5,6 +5,7 @@ import json
 import numpy as np
 import opentimelineio as otio
 import pytest
+from orrunfx_testing import assert_fast
 from scipy.io import wavfile
 
 from orrunfx.audio.assembly import changes, mix
@@ -437,7 +438,7 @@ def test_many_elements_quickly(tmp_path):
     (tmp_path / "a.json").write_text(json.dumps({"length": 180, "inputs": ins}))
     t = time.time()
     res = mix.render(load(tmp_path / "a.json"))
-    assert time.time() - t < 300
+    assert_fast(time.time() - t, 300, "a 460-element mix")
     assert np.isfinite(res.mix).all() and mix.true_peak(res.mix, SR) <= -1.95
 
 

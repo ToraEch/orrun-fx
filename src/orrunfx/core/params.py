@@ -28,8 +28,13 @@ class ParamSpec:
     vector: bool = False
     help: str = ""
     integer: bool = False
+    choices: tuple[str, ...] = ()  # a pick from a list (shown as a drop-down) instead of a number
 
     def check(self, name: str, value) -> None:
+        if self.choices:
+            if value not in self.choices:
+                raise ValueError(f"{name} must be one of {', '.join(self.choices)}; got {value!r}")
+            return
         if self.vector and not isinstance(value, (list, tuple)):
             raise ValueError(f"{name} needs 3 values (x, y, z), got {value!r}")
         values = list(value) if self.vector else [value]
@@ -47,6 +52,7 @@ class ParamSpec:
 
     def to_dict(self) -> dict:
         d = asdict(self)
+        d["choices"] = list(self.choices)
         for k in ("min", "max"):
             if abs(d[k]) == INF:
                 d[k] = None  # JSON has no infinity
@@ -56,6 +62,10 @@ class ParamSpec:
 def _fmt(v: float) -> str:
     return "∞" if v == INF else "-∞" if v == -INF else f"{v:g}"
 
+
+# the sound engine's acoustic materials (audio/modal/materials.py; a test keeps the two lists equal)
+SOUND_MATERIALS = ("auto", "ceramic", "glass", "wood", "plastic", "iron", "polycarbonate", "steel", "brass",
+                   "aluminium", "titanium", "concrete", "stone", "leather", "rubber")  # fmt: skip
 
 # Positions are limited to +-10 km: past that float32 loses centimetre precision.
 _POS = dict(unit="m", min=-10_000.0, max=10_000.0, soft_min=-2.0, soft_max=2.0, step=0.01, vector=True)
@@ -69,6 +79,9 @@ SPECS: dict[str, dict[str, ParamSpec]] = {
                              help="Water is 1000. Lighter boxes float, heavier ones sink"),
         "velocity": ParamSpec("Velocity", "m/s", -100.0, 100.0, -10.0, 10.0, 0.05, vector=True,
                               help="Initial linear velocity"),
+        "sound_material": ParamSpec("Sound material", choices=SOUND_MATERIALS,
+                                    help="What it sounds like when it hits, slides or rolls. "
+                                         "auto picks the material nearest its density"),
     },
     "fluid_block": {
         "lo": ParamSpec("Min corner", **_POS, help="Lower corner of the block of fluid"),

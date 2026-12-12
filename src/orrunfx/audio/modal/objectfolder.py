@@ -4,10 +4,13 @@
 ObjectFolder Real has 100 household objects, each struck at 30 to 50 points with a
 microphone recording (``<object>/audio/<point>/mic.wav``, 48 kHz, 6 s) and the measured
 force. The archives also hold camera frames, so they are huge (36 GB per ten objects):
-this module streams an archive once, keeps only the microphone recordings it needs in
-memory, and turns them into (material, pitch, decay) rows. Nothing is written to disk.
+this module either streams an archive (nothing written to disk) or, with ``--keep DIR``,
+downloads it once into a local dataset folder (resumable, checked against the server's size)
+and reads it from there on every later run, so it is never downloaded twice. Either way it
+turns the microphone recordings into (material, pitch, decay) rows.
 
     python -m orrunfx.audio.modal.objectfolder extract --batch 1_10 --out rows_1_10.json
+    python -m orrunfx.audio.modal.objectfolder extract --batch 1_10 --keep D:/Datasets/ObjectFolderReal --out rows.json
     python -m orrunfx.audio.modal.objectfolder fit rows_*.json
 
 ``fit`` prints, per material, the damping (alpha, beta, eta) that explains the recordings
@@ -23,6 +26,7 @@ import json
 import re
 import sys
 import tarfile
+import time
 import urllib.request
 import wave
 from collections import defaultdict
@@ -78,26 +82,82 @@ def rows_from_recording(obj: int, point: int, x: np.ndarray, rate: int) -> list[
             for p in reference.partials(x, rate, max_partials=10, window=0.2)]  # fmt: skip
 
 
-def extract(stream, per_object: int = 12, log=None) -> list[dict]:
-    """Rows from a (streamed) ObjectFolder Real audio archive, at most ``per_object`` points per object."""
+def archive_url(batch: str) -> str:
+    return f"{BASE}/audio/audio_data_{batch}.tar.gz"
+
+
+def download(url: str, dest: str | Path, log=None, chunk: int = 1 << 22, opener=urllib.request.urlopen,
+             margin: int = 2 << 30) -> Path:  # fmt: skip
+    """Fetch ``url`` to ``dest`` once: resumes a partial ``.part`` file, checks the size against the server's,
+    refuses to start without room for the rest plus ``margin`` bytes, and returns at once if already complete."""
+    import shutil
+
+    dest = Path(dest)
+    done = dest.with_name(dest.name + ".complete")
+    if dest.is_file() and done.is_file() and done.read_text().strip() == str(dest.stat().st_size):
+        return dest
+    dest.parent.mkdir(parents=True, exist_ok=True)
+    part = dest.with_name(dest.name + ".part")
+    have = part.stat().st_size if part.is_file() else 0
+    req = urllib.request.Request(url, headers={"Range": f"bytes={have}-"} if have else {})
+    with opener(req, timeout=120) as resp:
+        status = getattr(resp, "status", 200)
+        if have and status != 206:  # the server ignored the range: start again
+            have = 0
+        left = int(resp.headers.get("Content-Length", 0) or 0)
+        total = have + left
+        free = shutil.disk_usage(dest.parent).free
+        if left and free < left + margin:
+            raise OSError(f"not enough disk space in {dest.parent}: need {(left + margin) / 1e9:.1f} GB, "
+                          f"have {free / 1e9:.1f} GB")  # fmt: skip
+        mode = "ab" if have else "wb"
+        got, last = have, time.monotonic()
+        with open(part, mode) as f:
+            while True:
+                buf = resp.read(chunk)
+                if not buf:
+                    break
+                f.write(buf)
+                got += len(buf)
+                if log and time.monotonic() - last > 60:
+                    last = time.monotonic()
+                    log(f"{dest.name}: {got / 1e9:.1f} of {total / 1e9:.1f} GB")
+    if total and got != total:
+        raise OSError(f"{dest.name}: download stopped at {got} of {total} bytes; run again to resume")
+    part.replace(dest)
+    done.write_text(str(dest.stat().st_size))
+    if log:
+        log(f"{dest.name}: complete, {dest.stat().st_size / 1e9:.1f} GB")
+    return dest
+
+
+def extract(stream, per_object: int = 12, log=None, max_seconds: float = 0.0, clock=time.monotonic) -> list[dict]:
+    """Rows from a (streamed) ObjectFolder Real audio archive, at most ``per_object`` points per object (0: all).
+
+    With ``max_seconds`` the read stops after that long and returns what it has: the archives are tens of
+    gigabytes and a time-limited job should report a partial result, not none.
+    """
     rows: list[dict] = []
     taken: dict[int, int] = defaultdict(int)
+    start = clock()
     with tarfile.open(fileobj=stream, mode="r|*") as tar:
         for m in tar:
+            if max_seconds > 0 and clock() - start > max_seconds:
+                if log:
+                    log(f"stopping after {max_seconds:.0f} s with {len(rows)} partials")
+                break
             hit = _MIC.search(m.name)
             if not (m.isfile() and hit):
                 continue
             obj, point = int(hit.group(1)), int(hit.group(2))
-            if taken[obj] >= per_object:
+            if per_object > 0 and taken[obj] >= per_object:
                 continue
             taken[obj] += 1
             x, rate = read_wav(tar.extractfile(m).read())
             new = rows_from_recording(obj, point, x, rate)
             rows += new
             if log:
-                log(
-                    f"object {obj} ({OBJECT_MATERIAL.get(obj, '?')}) point {point}: {len(new)} partials"
-                )
+                log(f"object {obj} ({OBJECT_MATERIAL.get(obj, '?')}) point {point}: {len(new)} partials")
     return rows
 
 
@@ -143,8 +203,10 @@ def main(argv: list[str] | None = None) -> int:
     )
     e.add_argument("--batch", required=True, choices=BATCHES)
     e.add_argument("--out", required=True)
-    e.add_argument("--per-object", type=int, default=12)
+    e.add_argument("--per-object", type=int, default=12, help="struck points per object (0: every one)")
+    e.add_argument("--keep", default=None, help="dataset folder: download the archive there once and read it locally")
     e.add_argument("--url", default=None, help="archive URL (default: the dataset's)")
+    e.add_argument("--max-seconds", type=float, default=0.0, help="stop reading after this long and keep what was read")
     f = sub.add_parser("fit", help="fit damping per material from row files")
     f.add_argument("rows", nargs="+")
     f.add_argument(
@@ -152,9 +214,15 @@ def main(argv: list[str] | None = None) -> int:
     )
     a = p.parse_args(argv)
     if a.cmd == "extract":
-        url = a.url or f"{BASE}/audio/audio_data_{a.batch}.tar.gz"
-        with urllib.request.urlopen(url, timeout=120) as resp:
-            rows = extract(resp, a.per_object, log=lambda s: print(s, flush=True))
+        url = a.url or archive_url(a.batch)
+        log = lambda s: print(s, flush=True)  # noqa: E731
+        if a.keep:
+            local = download(url, Path(a.keep) / url.rsplit("/", 1)[-1], log)
+            with open(local, "rb") as f:
+                rows = extract(f, a.per_object, log=log, max_seconds=a.max_seconds)
+        else:
+            with urllib.request.urlopen(url, timeout=120) as resp:
+                rows = extract(resp, a.per_object, log=log, max_seconds=a.max_seconds)
         Path(a.out).write_text(json.dumps(rows), encoding="utf-8")
         print(f"{len(rows)} partials from batch {a.batch}")
         return 0

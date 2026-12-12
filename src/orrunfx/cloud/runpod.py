@@ -56,6 +56,13 @@ FAST_GPU_SPEEDUP = 1.6  # rough RTX 5090 vs 4090 speed on our kernels, used only
 FAST_GPU_AFTER_MINUTES = 60.0  # a faster card only for jobs longer than this on a 4090
 ASK_ABOVE_MINUTES = 30.0  # ask Tora before a faster-card job longer than this
 RENDER_WAIT_ABOVE_MINUTES = 30.0  # only renders longer than this wait for the local 4090
+# When RunPod has no free 4090 ("There are no longer any instances available..."), try in this order
+# (Tora 2026-12-12): the 4090 in the secure cloud, a community-cloud 4090, then an L40S ($1.09/h, about
+# 5 cents more per 30-minute run) only when no 4090 is free anywhere. Only for the default 4090 choice:
+# a card picked by hand or by pick-gpu for a long job is never swapped.
+FALLBACK_GPU = "NVIDIA L40S"
+NO_CAPACITY = ("no longer any instances", "no instances available", "not enough free gpus", "out of capacity",
+               "could not find any pods with required specifications")
 DEFAULT_IMAGE = "nvidia/cuda:12.8.1-runtime-ubuntu24.04"
 # Built by .github/workflows/gpu-image.yml; used whenever it can be pulled without a login.
 PREBUILT_IMAGE = "ghcr.io/toraech/orrun-fx-gpu-runner:latest"
@@ -163,6 +170,34 @@ def runner_pod_spec(
         "stopAt": stop_at,
         "restarts": {"policy": "NEVER", "terminateOnExit": True},
     }
+
+
+def fallback_chain(gpu: str, cloud: str = "SECURE") -> list[tuple[str, str]]:
+    """(gpu, cloud) pairs to try in order when RunPod has no capacity."""
+    if gpu != DEFAULT_GPU:
+        return [(gpu, cloud)]
+    chain = [(DEFAULT_GPU, cloud), (DEFAULT_GPU, "COMMUNITY"), (FALLBACK_GPU, "SECURE"), (FALLBACK_GPU, "COMMUNITY")]
+    return list(dict.fromkeys(chain))
+
+
+def no_capacity(err: Exception) -> bool:
+    text = str(err).lower()
+    return any(k in text for k in NO_CAPACITY) or " -> http 5" in text
+
+
+def create_with_fallback(client: "RunPodClient", spec_for: Callable[[str, str], dict[str, Any]],
+                         gpu: str, cloud: str = "SECURE", log=lambda m: print(m, file=sys.stderr)):
+    """Create a pod, moving down fallback_chain while RunPod reports no capacity. Returns (pod, gpu, cloud)."""
+    last: Exception | None = None
+    for g, c in fallback_chain(gpu, cloud):
+        try:
+            return client.create_pod(spec_for(g, c)), g, c
+        except RunPodError as e:
+            if not no_capacity(e):
+                raise
+            log(f"::warning::RunPod has no {g} ({c.lower()} cloud) free: {str(e)[:160]}; trying the next choice")
+            last = e
+    raise RunPodError(f"no capacity for any of {fallback_chain(gpu, cloud)}: {last}")
 
 
 def image_public(ref: str, transport: Transport = _urllib_transport) -> bool:
@@ -479,14 +514,24 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "start-runner":
         if not a.token:
             raise SystemExit("runner registration token missing")
+        def spec_for(g: str, c: str) -> dict[str, Any]:
+            return runner_pod_spec(repo=a.repo, label=a.label, token=a.token, gpu=g,
+                                   image=a.image, minutes=a.minutes, cloud=c)
 
-        def make_spec(cloud: str) -> dict[str, Any]:
-            return runner_pod_spec(repo=a.repo, label=a.label, token=a.token, gpu=a.gpu,
-                                   image=a.image, minutes=a.minutes, cloud=cloud)
+        def create(cloud: str) -> dict[str, Any]:
+            # capacity fallback (4090 secure, 4090 community, then L40S) for every pod we start
+            pod, gpu, c = create_with_fallback(client, spec_for, a.gpu, cloud)
+            if (gpu, c) != (a.gpu, cloud):
+                print(f"::notice::Pod started on {gpu} ({c.lower()} cloud): no {a.gpu} was free", file=sys.stderr)
+            return pod
+
+        class _Pods:  # launch_runner's client: creates with the fallback, terminates as usual
+            create_pod = staticmethod(lambda spec: create(spec["cloud"]))
+            terminate_pod = staticmethod(client.terminate_pod)
 
         pat = os.environ.get("GH_RUNNER_PAT", "") if a.wait_online > 0 else ""
         other = "COMMUNITY" if a.cloud == "SECURE" else "SECURE"
-        print(launch_runner(client, make_spec, lambda: github_runner_online(a.repo, a.label, pat),
+        print(launch_runner(_Pods(), lambda cloud: {"cloud": cloud}, lambda: github_runner_online(a.repo, a.label, pat),
                             a.wait_online if pat else 0.0, a.retries, clouds=(a.cloud, other)))
         return 0
     if a.cmd == "terminate":

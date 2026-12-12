@@ -19,7 +19,7 @@ import time
 import numpy as np
 import pytest
 
-from orrunfx_testing import cuda_device
+from orrunfx_testing import check_speed, cuda_device
 from orrunfx.core.commands import Engine
 
 pytestmark = pytest.mark.serial  # timing checks: they need the machine to themselves
@@ -99,7 +99,7 @@ def _check(r: dict, long: bool) -> None:
     if long:
         assert r["rss_slope_mb_per_h"] < 50, f"memory leak: {r}"
         assert r["gpu_growth_mb"] < 200, f"GPU memory leak: {r}"
-    assert r["slowdown"] < 1.5, f"steps got slower over time: {r}"
+    check_speed(r["slowdown"] < 1.5, f"steps got slower over time: {r}")
 
 
 def test_short_soak(tmp_path):

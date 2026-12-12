@@ -40,6 +40,7 @@ jobs:
   start:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'char-gpu-hero'))
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     outputs:
       target: ${{ steps.pick.outputs.target }}
       label: ${{ steps.pick.outputs.label }}
@@ -123,7 +124,7 @@ jobs:
             "$VPY" -m pip install -q -e ".[dev,gpu]"
             echo "MHR_ASSETS=/opt/mhr-assets/assets" >> "$GITHUB_ENV"
           else
-            apt-get install -y -qq build-essential ninja-build >/dev/null || true
+            apt-get install -o Acquire::Retries=3 -y -qq build-essential ninja-build >/dev/null || true
             python3 -m venv .venv
             VPY=$PWD/.venv/bin/python
             "$VPY" -m pip install -q -U pip
@@ -138,7 +139,7 @@ jobs:
           # Blender Cycles (bpy wheel, GPLv3) in its own venv for the path-traced reference renders
           # bpy links X11/GL client libraries even headless
           rm -f /etc/apt/sources.list.d/microsoft-prod.* 2>/dev/null; apt-get update -qq >/dev/null 2>&1 || true
-          apt-get install -y -qq libxrender1 libxi6 libxkbcommon0 libsm6 libice6 libxxf86vm1 libxfixes3 \
+          apt-get install -o Acquire::Retries=3 -y -qq libxrender1 libxi6 libxkbcommon0 libsm6 libice6 libxxf86vm1 libxfixes3 \
             libxext6 libx11-6 libgl1 libegl1 libglu1-mesa >/dev/null 2>&1 || echo "::warning::apt could not install bpy's X11/GL libs"
           # (bpy 5.3 wheels are Python 3.13 only; uv fetches that Python if the pod has another)
           if "$VPY" -m pip install -q uv && "$VPY" -m uv venv -q /tmp/bpyenv --python 3.13 \
@@ -205,6 +206,7 @@ jobs:
     needs: [start, hero]
     if: always() && needs.start.outputs.pod_id != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

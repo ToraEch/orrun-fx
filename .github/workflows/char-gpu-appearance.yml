@@ -45,6 +45,7 @@ jobs:
   start:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'char-gpu-appearance'))
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     outputs:
       target: ${{ steps.pick.outputs.target }}
       label: ${{ steps.pick.outputs.label }}
@@ -123,7 +124,7 @@ jobs:
             VPY=/opt/venv/bin/python
             "$VPY" -m pip install -q -e ".[dev,gpu]"
           else
-            apt-get install -y -qq build-essential ninja-build >/dev/null || true
+            apt-get install -o Acquire::Retries=3 -y -qq build-essential ninja-build >/dev/null || true
             python3 -m venv .venv
             VPY=$PWD/.venv/bin/python
             "$VPY" -m pip install -q -U pip
@@ -182,6 +183,7 @@ jobs:
     needs: [start, appearance]
     if: always() && needs.start.outputs.pod_id != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

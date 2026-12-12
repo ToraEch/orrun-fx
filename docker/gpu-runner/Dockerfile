@@ -20,8 +20,8 @@ RUN apt-get update -qq && apt-get install -y -qq --no-install-recommends \
 
 # GitHub Actions runner (latest at build time; the image is rebuilt weekly to stay current).
 WORKDIR /actions-runner
-RUN ver=$(curl -fsSL https://api.github.com/repos/actions/runner/releases/latest | jq -r .tag_name | sed 's/^v//') \
-    && curl -fsSL "https://github.com/actions/runner/releases/download/v${ver}/actions-runner-linux-x64-${ver}.tar.gz" | tar xz \
+RUN ver=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 https://api.github.com/repos/actions/runner/releases/latest | jq -r .tag_name | sed 's/^v//') \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://github.com/actions/runner/releases/download/v${ver}/actions-runner-linux-x64-${ver}.tar.gz" | tar xz \
     && ./bin/installdependencies.sh >/dev/null \
     && rm -rf /var/lib/apt/lists/*
 
@@ -34,9 +34,9 @@ RUN python3 -m venv /opt/venv \
     && rm /tmp/req.txt
 
 # Blender (latest patch of the series) for Cycles renders.
-RUN ver=$(curl -fsSL "https://download.blender.org/release/Blender${BLENDER_SERIES}/" \
+RUN ver=$(curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://download.blender.org/release/Blender${BLENDER_SERIES}/" \
           | grep -o "blender-${BLENDER_SERIES}\.[0-9]*-linux-x64\.tar\.xz" | sort -uV | tail -n1) \
-    && curl -fsSL "https://download.blender.org/release/Blender${BLENDER_SERIES}/${ver}" | tar -xJ -C /opt \
+    && curl -fsSL --retry 5 --retry-all-errors --retry-delay 10 "https://download.blender.org/release/Blender${BLENDER_SERIES}/${ver}" | tar -xJ -C /opt \
     && ln -s /opt/blender-${BLENDER_SERIES}*/blender /usr/local/bin/blender \
     && blender --version | head -n1
 

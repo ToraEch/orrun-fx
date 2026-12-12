@@ -371,6 +371,7 @@ modules = ["orrunfx.audio.foley.render"]
 # modules; anything else that downloads must be listed under a component's `modules`.
 [network]
 "orrunfx.cloud.runpod" = "RunPod's REST API (starts and stops cloud GPU pods); downloads nothing"
+"orrunfx.cloud.ci_doctor" = "CI only: GitHub's Actions and issues API (cancels stuck runs, retries, flaky issues); downloads nothing"
 "orrunfx.audio.modal.objectfolder" = "developer tool: streams Stanford ObjectFolder recordings to tune sound materials; nothing is kept or shipped to users"
 "orrunfx.cloud.render" = "installs Blender on a rented cloud GPU pod for renders, never on the user's PC"
 "orrunfx.components.fetch" = "the component downloader itself"

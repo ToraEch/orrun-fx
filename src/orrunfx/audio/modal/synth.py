@@ -80,6 +80,11 @@ def radiation_weights(model: ModalModel, distance: float = 1.0, rho: float = RHO
 
     Multiply by the modal displacement ``q_k(t)`` to get pressure.
     """
+    if model.thickness > 0:
+        key = ("radiation", float(distance), float(rho), float(c))
+        if key not in model._cache:
+            model._cache[key] = _shell_radiation(model, distance, rho, c)
+        return model._cache[key]
     w = model.omega
     k = w / c
     An = model.surface_normals  # (s, 3) normal * area
@@ -94,6 +99,70 @@ def radiation_weights(model: ModalModel, distance: float = 1.0, rho: float = RHO
     p_hf = 0.5 * rho * c * w**2 * (vn_unit**2 * area[None, :]).sum(1)
     power = np.minimum(p_lf, p_hf)
     # far-field pressure amplitude of a source of that power radiating into a full sphere
+    return np.sqrt(2.0 * rho * c * power / (4 * np.pi * distance**2))
+
+
+MAX_SOURCES = 1200  # radiating patches a shell is gathered into for its radiated power
+
+
+def _patches(model: ModalModel, limit: int = MAX_SOURCES):
+    """Patch centres (p, 3) and the volume each mode moves there (k, p), gathering vertices on a grid."""
+    vn = np.einsum("skd,sd->ks", model.shapes, model.surface_normals)
+    x = model.surface_points
+    if len(x) <= limit:
+        return x, vn
+    lo, span = x.min(0), np.maximum(np.ptp(x, axis=0), 1e-12)
+    cells = 4
+    while True:
+        cell = span.max() / cells
+        ids = np.floor((x - lo) / cell).astype(np.int64)
+        _, inv = np.unique(ids, axis=0, return_inverse=True)
+        inv = inv.ravel()
+        n = int(inv.max()) + 1
+        if n > limit or cells > 4096:
+            break
+        best = (inv, n)
+        cells *= 2
+    inv, n = best
+    count = np.bincount(inv, minlength=n)[:, None]
+    centres = np.zeros((n, 3))
+    np.add.at(centres, inv, x)
+    out = np.zeros((vn.shape[0], n))
+    np.add.at(out.T, inv, vn.T)
+    return centres / count, out
+
+
+def _shell_radiation(model: ModalModel, distance: float, rho: float, c: float) -> np.ndarray:
+    """Far-field pressure per unit modal displacement for a thin shell.
+
+    The surface is cut into patches, each a small source pumping the volume it moves. The power of
+    many small sources is ``rho c k^2 w^2 / (8 pi) * sum_ij V_i V_j sin(k r_ij) / (k r_ij)``: patches
+    that move in opposite directions less than a wavelength apart cancel, which is why a panel is a
+    poor radiator below its coincidence frequency. It is capped by the plane-wave limit.
+
+    A loose sheet also radiates from its back, in opposite phase. Each lobe of the mode then acts as
+    a dipole, weaker than the one-faced source by ``(8 k a / 3 pi)^2 / 3`` for a lobe of radius ``a``
+    (a quarter of the bending wavelength, or the sheet itself if smaller).
+    """
+    w = model.omega
+    k = w / c
+    centres, vol = _patches(model)
+    r = np.linalg.norm(centres[:, None, :] - centres[None, :, :], axis=-1)
+    area = np.linalg.norm(model.surface_normals, axis=1)
+    vn = np.einsum("skd,sd->ks", model.shapes, model.surface_normals)
+    p_hf = 0.5 * rho * c * w**2 * (vn**2 / np.maximum(area, 1e-30)[None, :]).sum(1)
+    power = np.empty(len(w))
+    for i in range(len(w)):
+        s = np.sinc(k[i] * r / np.pi)  # sin(kr)/(kr)
+        power[i] = rho * c * k[i] ** 2 * w[i] ** 2 / (8 * np.pi) * max(float(vol[i] @ s @ vol[i]), 0.0)
+    if model.two_sided:
+        m = model.material
+        D = m.youngs * model.thickness**3 / (12.0 * (1.0 - m.poisson**2))
+        bending_wavelength = 2 * np.pi * (D / (m.density * model.thickness * np.maximum(w, 1e-9) ** 2)) ** 0.25
+        a = np.minimum(bending_wavelength / 4.0, np.sqrt(area.sum() / np.pi))
+        power = power * np.minimum(1.0, (8.0 * k * a / (3.0 * np.pi)) ** 2 / 3.0)
+        p_hf = 2.0 * p_hf
+    power = np.minimum(power, p_hf)
     return np.sqrt(2.0 * rho * c * power / (4 * np.pi * distance**2))
 
 

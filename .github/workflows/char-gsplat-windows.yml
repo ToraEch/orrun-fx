@@ -83,7 +83,7 @@ jobs:
             rm -rf "$ENV_DIR"; $UV venv -q -p 3.10 "$ENV_DIR"
           fi
           $UV pip install -q -p "$VPY" "torch==2.4.*" --index-url https://download.pytorch.org/whl/cu124
-          $UV pip install -q -p "$VPY" "numpy<2" ninja jaxtyping rich typing_extensions
+          $UV pip install -q -p "$VPY" "numpy<2" ninja jaxtyping rich typing_extensions packaging
           $UV pip install -q -p "$VPY" --no-deps --reinstall-package gsplat "gsplat==1.5.3+pt24cu124" --index-url https://docs.gsplat.studio/whl
           echo "VPY=$VPY" >> "$GITHUB_ENV"
       - name: gsplat's CUDA kernels load and rasterize

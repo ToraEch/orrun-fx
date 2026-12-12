@@ -3,12 +3,17 @@
 
 This is a stand-in so stems can be judged in a space instead of bone dry. Real
 set acoustics (Steam Audio baked from the Blender set) come from
-``orrunfx.audio.acoustics``; pass such an impulse response as ``ir`` to use it.
+``orrunfx.audio.acoustics`` (``acoustics_bake``): wherever a room is asked for,
+the path of such a baked impulse-response WAV can be given instead of a preset
+name, and the sound is placed in the set (stereo, binaural or ambisonic if the
+IR is).
 """
 
 from __future__ import annotations
 
 import numpy as np
+from pathlib import Path
+
 from scipy.signal import fftconvolve
 
 # preset: (reverb time to -60 dB in s, wet level, first reflection delay in s, brightness: decay-time ratio high/low)
@@ -18,6 +23,39 @@ ROOMS = {
     "workshop": (1.2, 0.45, 0.015, 0.7),
     "hangar": (3.0, 0.55, 0.040, 0.5),
 }
+
+
+def is_ir_file(room: str | None) -> bool:
+    return bool(room) and str(room).lower().endswith(".wav")
+
+
+def check(room: str | None) -> None:
+    """Raise ValueError unless ``room`` is empty, a preset, or an impulse-response WAV that exists."""
+    if not room or room in ROOMS:
+        return
+    if is_ir_file(room):
+        if not Path(room).is_file():
+            raise ValueError(f"no such impulse response: {room}")
+        return
+    raise ValueError(f"unknown room {room!r}; choose from {sorted(ROOMS)} or give a baked impulse-response .wav")
+
+
+def room_ir(room: str, rate: int = 48_000) -> np.ndarray:
+    """The impulse response for ``room``: a preset's synthetic one, or a WAV file's (frames, or frames x channels)."""
+    if not is_ir_file(room):
+        return impulse_response(room, rate)
+    from .. import wav
+
+    check(room)
+    h, sr = wav.read(room)
+    if sr != rate:
+        raise ValueError(f"the impulse response is {sr} Hz but the sound is {rate} Hz; bake it at {rate} Hz")
+    h = np.asarray(h, dtype=np.float64)
+    if h.ndim == 2 and h.shape[1] == 1:
+        h = h[:, 0]
+    if not np.isfinite(h).all() or h.size == 0:
+        raise ValueError(f"the impulse response {room} is empty or not finite")
+    return h
 
 
 def impulse_response(preset: str = "room", rate: int = 48_000, seed: int = 0) -> np.ndarray:
@@ -57,5 +95,8 @@ def impulse_response(preset: str = "room", rate: int = 48_000, seed: int = 0) ->
 
 def add_room(dry: np.ndarray, preset: str = "room", rate: int = 48_000, ir: np.ndarray | None = None) -> np.ndarray:
     """``dry`` heard in the room: same length plus the reverb tail."""
-    ir = impulse_response(preset, rate) if ir is None else np.asarray(ir, dtype=np.float64)
-    return fftconvolve(np.asarray(dry, dtype=np.float64), ir)
+    ir = room_ir(preset, rate) if ir is None else np.asarray(ir, dtype=np.float64)
+    dry = np.asarray(dry, dtype=np.float64)
+    if ir.ndim == 2:  # a multichannel IR (stereo, binaural, ambisonic) gives a multichannel result
+        return np.stack([fftconvolve(dry, ir[:, c]) for c in range(ir.shape[1])], axis=1)
+    return fftconvolve(dry, ir)

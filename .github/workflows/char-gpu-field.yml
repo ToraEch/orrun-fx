@@ -50,6 +50,7 @@ jobs:
   start:
     if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && contains(github.event.pull_request.labels.*.name, 'char-gpu-field'))
     runs-on: ubuntu-latest
+    timeout-minutes: 35
     outputs:
       target: ${{ steps.pick.outputs.target }}
       label: ${{ steps.pick.outputs.label }}
@@ -157,6 +158,7 @@ jobs:
     needs: [start, bench]
     if: always() && needs.start.outputs.pod_id != ''
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
