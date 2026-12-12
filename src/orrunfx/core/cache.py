@@ -39,6 +39,10 @@ class CacheRecorder:
             ch = sim.solvers["character"]
             f["skins"] = {r.obj.name: ch.skin_mesh(r.obj.name)[0].astype(np.float32) for r in ch.runs}
             self.faces = {r.obj.name: ch.skin_faces(r.obj.name) for r in ch.runs}
+        if "metal" in sim.solvers:
+            m = sim.solvers["metal"]
+            f["sheets"] = {sh.name: m.positions(sh.name).astype(np.float32) for sh in m.sheets}
+            self.sheet_faces = {sh.name: m.triangles(sh.name) for sh in m.sheets}
         if self.frames and self.frames[-1]["frame"] == f["frame"]:
             self.frames[-1] = f
         else:
@@ -100,6 +104,7 @@ class CacheRecorder:
             ]
         out += self._breakables_usda(scene, len(boxes), idents)
         out += self._debris_usda()
+        out += self._sheets_usda(scene, idents)
         if any("points" in f for f in self.frames):
             fluid = scene.fluids[0]
             width = fluid.spacing
@@ -120,6 +125,30 @@ class CacheRecorder:
         p.write_text("\n".join(out) + "\n", encoding="utf-8")
         return {"path": str(p), "frames": len(self.frames), "start": start, "end": end}
 
+
+    def _sheets_usda(self, scene, used: list[str]) -> list[str]:
+        """Each metal sheet as one animated Mesh (the dented plate; a renderer gives it its thickness)."""
+        faces = getattr(self, "sheet_faces", {})
+        names = [m.name for m in scene.metal_sheets if m.name in faces and any("sheets" in f for f in self.frames)]
+        if not names:
+            return []
+        idents = _unique_idents(list(used) + names)[len(used):]
+        thick = {m.name: m.thickness for m in scene.metal_sheets}
+        out: list[str] = []
+        for ident, name in zip(idents, names, strict=True):
+            tri = faces[name]
+            out += [f'    def Mesh "{ident}" (', '        customData = {string orrunfx = "metal_sheet"}', "    )", "    {",
+                    f"        int[] faceVertexCounts = [{', '.join('3' for _ in range(len(tri)))}]",
+                    f"        int[] faceVertexIndices = [{', '.join(str(int(i)) for i in tri.ravel())}]",
+                    "        uniform bool doubleSided = 1",
+                    f"        float primvars:orrunfx:thickness = {thick[name]:g}",
+                    "        point3f[] points.timeSamples = {"]
+            for f in self.frames:
+                pts = f.get("sheets", {}).get(name)
+                if pts is not None:
+                    out.append(f"            {f['frame']}: [{', '.join(f'({_v(x)})' for x in pts)}],")
+            out += ["        }", "    }"]
+        return out
 
     def _debris_usda(self) -> list[str]:
         """Debris chunks and dust as animated Points ("debris" with each chunk's width, "dust" with a fine

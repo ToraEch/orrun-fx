@@ -113,7 +113,7 @@ TOOLS = (("select", "select_set", "Select  (W): click an object"),
 FALLBACK_LABELS = {"position": "Position", "friction": "Friction", "hold": "Hold first pose"}
 FALLBACK_HELP = {"hold": "Seconds the body keeps its first pose before the shot plays (dressing sews in that time)",
                  "friction": "How much cloth grips the body (0 slides, 1 sticks)"}
-SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim"}
+SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim", "metal": "mesh_grid"}
 # Object properties grouped into panels, as Blender groups Transform, Physics...
 PANELS = {
     "rigid_box": (("Transform", ("position", "half_extents")), ("Rigid Body", ("density", "velocity")),
@@ -125,6 +125,9 @@ PANELS = {
                   ("Glue", ("glue", "strength", "anchored")), ("Debris", ("debris", "dust")),
                   ("Sound", ("sound_material",))),
     "mesh_collider": (("Transform", ("position",)), ("Collision", ("friction", "hold"))),
+    "metal_sheet": (("Transform", ("position", "size", "rotation")),
+                    ("Metal", ("material", "thickness", "resolution", "velocity")),
+                    ("Welds", ("welded", "weld_strength")), ("Sound", ("sound_material",))),
 }
 OBJECT_NODES = ("rigid_box", "fluid_block", "breakable")  # node types that make an object
 
@@ -1003,6 +1006,19 @@ class MainWindow(QMainWindow):
                 self._on_add([c[0], c[1], tank.lo[2] + 0.85 * (tank.hi[2] - tank.lo[2])])
             else:
                 self._on_add([0.0, 0.0, 1.0])
+            return
+        if kind == "metal_sheet":
+            name = self._new_name("plate")
+            tank = self.engine.scene.tank
+            floor = tank.lo[2] if tank is not None else 0.0
+            c = [(a + b) / 2 for a, b in zip(tank.lo, tank.hi, strict=True)] if tank is not None else [0.0, 0.0, 0.0]
+            target = self.slider.value()
+            self.cancel_cook()
+            self.stop()
+            self.send("create_object", kind="metal_sheet", name=name, position=[c[0], c[1], floor + 0.6],
+                      size=[1.0, 1.0], resolution=0.1)  # a quick preview; a finer resolution folds sharper
+            self._select_after = name
+            self._scene_changed(target)
             return
         if kind == "breakable":
             name = self._new_name("wall")
@@ -2008,6 +2024,7 @@ class MainWindow(QMainWindow):
             Entry("Add rigid box node", "Node", lambda: self.add_object("rigid_box"), "Tab"),
             Entry("Add fluid block node", "Node", lambda: self.add_object("fluid_block"), "Tab"),
             Entry("Add breakable wall node", "Node", lambda: self.add_object("breakable"), "Tab"),
+            Entry("Add metal sheet", "Object", lambda: self.add_object("metal_sheet")),
             Entry("Frame all nodes", "Node", self.node_view.frame_all, "Home"),
             Entry("Move tool", "Tool", lambda: self.set_tool("move"), "G"),
             Entry("Add box tool", "Tool", lambda: self.set_tool("add"), "Shift+A"),
@@ -2279,6 +2296,10 @@ class MainWindow(QMainWindow):
             broken = sum(b["broken"] for b in brk.values())
             bonds = sum(b["bonds"] for b in brk.values())
             parts.append(f"{pieces} pieces, {broken} of {bonds} glue bonds broken")
+        sheets = st.get("metal", {}).get("sheets", {})
+        if sheets:
+            dented = sum(1 for d in sheets.values() if d["max_fold"] > 0)
+            parts.append(f"{len(sheets)} metal {'sheet' if len(sheets) == 1 else 'sheets'}, {dented} dented")
         if fluid:
             parts.append(f"{fluid['particles']:,} particles")
             if fluid["mean_density"] > 0:  # not computed until the first step
@@ -2329,6 +2350,8 @@ class MainWindow(QMainWindow):
             group("Breakables", [b.name for b in scene.breakables], "rigid")
         if scene.fluids:
             group("Fluids", [f.name for f in scene.fluids], "fluid")
+        if scene.metal_sheets:
+            group("Metal Sheets", [m.name for m in scene.metal_sheets], "metal")
         chars = self.characters()
         if chars:  # each character lists its two outputs, so one body visibly feeds both pipelines
             g = QTreeWidgetItem(["Characters", ""])
@@ -3057,6 +3080,14 @@ class MainWindow(QMainWindow):
                 f"<span style='color:{TOKENS['text.faint']}'>pieces</span>&nbsp;&nbsp;{b['pieces']}<br>"
                 f"<span style='color:{TOKENS['text.faint']}'>glue</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"
                 f"{b['broken']} of {b['bonds']} bonds broken"
+            )
+        elif name in snap.stats.get("metal", {}).get("sheets", {}):
+            d = snap.stats["metal"]["sheets"][name]
+            self.live_label.setText(
+                f"<span style='color:{TOKENS['text.faint']}'>dent</span>&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;"
+                f"{d['out_of_plane'] * 1000:.0f} mm<br>"
+                f"<span style='color:{TOKENS['text.faint']}'>folds</span>&nbsp;&nbsp;&nbsp;&nbsp;"
+                f"{d['max_fold']:.2f} rad sharpest, {d['bend_energy']:.0f} J into bending"
             )
         elif name in [f.name for f in self.engine.scene.fluids] and snap.stats.get("fluid"):
             f = snap.stats["fluid"]

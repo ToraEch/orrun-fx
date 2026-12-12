@@ -144,6 +144,38 @@ material of its structural material (or its `sound_material`); impacts, slides a
 pieces move, plus a ground slab that rings too. A 20-piece concrete wall hit by a steel block renders 2 s
 (25 impacts, 50 slides, 18 stems) in about 30 s on a CPU.
 
+### 5. Metal sheets that dent and fold (`destruction/crumple.py`, `solvers/metal_shell.py`, D4)
+
+Hull plating is a `metal_sheet`: a flat plate (`size`, `thickness`, `material` sheet_steel, aluminium or
+titanium) meshed into triangles `resolution` across, placed by `position` and `rotation`. Its own solver,
+`metal`, is an XPBD thin shell (Macklin 2016 compliance form, with accumulated multipliers so the stiffness
+does not depend on the iteration count):
+
+- **Stretch:** each edge holds its length with compliance `1 / (E t)`; past 1 % strain its rest length
+  follows (the sheet stretches for good).
+- **Bend:** each pair of triangles holds its fold angle (discrete shells). The raw discrete-shell stiffness is
+  2.8 times too stiff on real triangle meshes, so every sheet is bent onto cylinders in three directions at
+  build time and each hinge is scaled until the mesh stores the plate's own energy `D kappa^2 A / 2`. The same
+  bends give each hinge's angle per unit curvature, so a hinge yields exactly where the plate reaches its yield
+  curvature `2 sigma_y / (E t)`; past it the rest angle follows (the dent stays) and the plastic work is
+  counted.
+- **Welds:** `welded` edges (all, none, or any of left, right, top, bottom) clamp their two outer rows of
+  vertices (one row alone acts as a hinge). Each welded vertex lets go when its force passes
+  `weld_strength` N per metre of seam (0 = never), so a hard hit tears a plate out of its frame.
+- **Steps:** 192 substeps a frame and 16 iterations; small steps converge better than more iterations.
+  Positions are kept about the sheets' middle so float32 keeps sub-micron steps.
+
+Checked against theory: a clamped 2 mm steel strip sags under its own weight within 30 % of plate theory, and
+stays elastic; a 62 kg steel block at 6 m/s leaves a dent that stays, and the steel hardens as it stretches (yield 250 MPa rising to 400 MPa at 25 % strain) so the dent spreads into a funnel instead of a tight cup.
+
+Rigid boxes and breakable pieces hit the sheets through the coupler (rule `rigid -> metal`, lagged two-way,
+added on its own when a scene has sheets): the sheet is pushed out of the boxes with friction, and the force
+it took goes back to the rigid bodies next sync step, so a plate slows a ram. Animated boxes push one way.
+`destruction_sound` adds a crumple stem per dented sheet (`sheet_<name>/crumple.wav`): the sound engine's
+crumple synthesis (`audio/modal/crumple.py`) turns the fold history into snaps that ring the plate's own modes.
+Caches write each sheet as an animated, double-sided `Mesh` (`customData orrunfx = "metal_sheet"`, with
+`primvars:orrunfx:thickness` for the renderer).
+
 ### In the app, the graph and the API
 
 - **Nodes:** Breakable (a box-shaped solid with all its settings), Fracture (sets piece count, style, impact and
@@ -154,6 +186,10 @@ pieces move, plus a ground slab that rings too. A 20-piece concrete wall hit by 
   wires). `get_scene_stats()["rigid"]["breakables"]` gives pieces, bonds and broken bonds;
   `list_materials()["structural"]` the materials. `add_joint`, `remove_joint`, `list_joints` (with bonds and
   broken bonds per joint) and `import_sim_ready` build constraint networks.
+- **Metal sheets:** `create_object(kind="metal_sheet", ...)`, then `set_param` or the Properties panels
+  (Transform, Metal, Welds, Sound); the palette has "Add metal sheet". `get_scene_stats()["metal"]` gives each
+  sheet's dent (`out_of_plane` m, `max_fold` and `total_fold` rad, `bend_energy` J, `plastic_stretch`) and the
+  broken welds. They live in the scene, not the node graph, until meshes travel on wires.
 - **Viewport:** pieces are drawn as they move, with broken faces in a darker tone. Every joint bond that still
   holds shows as a small cross in the accent colour; it vanishes when it breaks. The status bar counts broken
   bonds.
@@ -169,7 +205,7 @@ One pull request per finished phase.
 | D1 | Material fracture (styles, rough broken faces, proxies), breakable glue in the rigid solver, nodes, commands, caches, viewport | **Built** |
 | D2 | Constraint networks: hinges, ball and cone-twist joints, springs (soft glue), welds along seams and bolts that pop one by one; sim-ready USD import (UsdPhysics joints with `physics:breakForce` / `breakTorque`, `orrun:` materials) | **Built** (cone-twist limits and hinge angle limits later) |
 | D3 | Impact debris and dust: secondary chunks and dust points emitted where bonds break, feeding pyro later; breaking pieces drive the sound engine; pieces as colliders for fluid and cloth with their real shapes | **Built** except real-shape colliders for fluid and cloth (moved to D5, with the coupler work) and debris ticks in the sound |
-| D4 | Plastic metal crumple for hull damage: an elastoplastic thin-shell solver (stretch and bend yield, rest shape that remembers dents, tearing along welds) for sheet steel and aluminium plating, driving the sound engine's crumple synthesis (`audio/modal/crumple.py`, `shell.py`) | |
+| D4 | Plastic metal crumple for hull damage: an elastoplastic thin-shell solver (stretch and bend yield, rest shape that remembers dents, tearing along welds) for sheet steel and aluminium plating, driving the sound engine's crumple synthesis (`audio/modal/crumple.py`, `shell.py`) | **Built** (tearing through the plate itself, sheet-to-sheet contact and USD shell import later) |
 | D5 | Destruction gate: a hull section breaks apart on impact while a strapped-in pilot is thrown about; cloth collides with debris through the coupler (ROADMAP phase 2 gate) | |
 
 ## Known limits (now)
@@ -181,7 +217,10 @@ One pull request per finished phase.
   hull.
 - Pieces exist from frame 0 (pre-fracture). Fracture computed at the moment of impact (dynamic fracture) is a
   later step; `impact` gives the same look when the hit point is known.
-- Bonds break; they do not yet bend for good. Ductile metal comes in D4.
+- Glue bonds break; they do not bend for good. Bending for good is the metal sheets' (D4).
+- Metal sheets tear out of their welds but not through the plate: a hard hit stretches the plate (plastic
+  stretch is reported) instead of ripping it. They do not hit each other or themselves yet, and sheet parts
+  in a sim-ready USD are still skipped on import. The metal solver runs on the host's step loop (no frame graph).
 - Hinges and sliders have no angle or end-stop limits yet, and joints are added by command or USD import; a
   joint tool in the viewport (pick two parts) comes with the UI pass.
 - A weld across a whole face is laid along the face's longest direction (a seam), not round its edge.

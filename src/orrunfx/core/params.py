@@ -159,8 +159,34 @@ SPECS: dict[str, dict[str, ParamSpec]] = {
 }
 
 
+# Objects that live in the scene, not in the node graph: their specs label and limit the app's fields only
+# (commands check them with the object's own check, e.g. solvers/metal_shell.check_sheet).
+SCENE_SPECS: dict[str, dict[str, ParamSpec]] = {
+    "metal_sheet": {
+        "position": ParamSpec("Position", **_POS, help="Centre of the plate at frame 0"),
+        "size": ParamSpec("Size", "m", 0.01, 50.0, 0.1, 4.0, 0.01, vector=True, help="Width and height of the plate"),
+        "rotation": ParamSpec("Rotation", "°", -360.0, 360.0, -180.0, 180.0, 1.0, 1, vector=True,
+                              help="XYZ Euler angles in degrees; unrotated, the plate lies flat"),
+        "thickness": ParamSpec("Thickness", "m", 1e-4, 0.05, 5e-4, 0.01, 1e-4, 4,
+                               help="Hull plating is 1 to 6 mm; thinner dents and folds sooner"),
+        "material": ParamSpec("Material", choices=("sheet_steel", "aluminium", "titanium"),
+                              help="Sets weight, stiffness and where it starts to bend for good"),
+        "resolution": ParamSpec("Resolution", "m", 0.005, 1.0, 0.01, 0.2, 0.005, 3,
+                                help="Triangle size: smaller folds sharper, slower"),
+        "welded": ParamSpec("Welded edges", text=True, max_len=64,
+                            help="all, none, or any of left, right, top, bottom (comma separated)"),
+        "weld_strength": ParamSpec("Weld strength", "N/m", 0.0, 1e9, 0.0, 1e6, 1000.0, 0,
+                                   help="Force per metre of seam that tears a weld; 0 never lets go"),
+        "velocity": ParamSpec("Velocity", "m/s", -1000.0, 1000.0, -20.0, 20.0, 0.1, vector=True,
+                              help="Initial velocity of the whole plate"),
+        "sound_material": ParamSpec("Sound material", choices=SOUND_MATERIALS,
+                                    help="What its folds sound like; auto follows the material"),
+    },
+}
+
+
 def spec(kind: str, param: str) -> ParamSpec | None:
-    return SPECS.get(kind, {}).get(param)
+    return SPECS.get(kind, SCENE_SPECS.get(kind, {})).get(param)
 
 
 def validate(kind: str, param: str, value) -> None:

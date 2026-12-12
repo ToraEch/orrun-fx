@@ -97,11 +97,14 @@ void main() {
     wpos = w.xyz; n = mat3(model) * nrm;
     gl_Position = viewProj * w;
 }"""
+SHEET_METAL = (0.62, 0.64, 0.68)  # bare sheet metal, a cool grey
+
 _MESH_FS = """#version 330 core
 in vec3 n; in vec3 wpos; out vec4 color;
 uniform vec3 base; uniform vec3 eye; uniform vec3 light;
 void main() {
     vec3 N = normalize(n), V = normalize(eye - wpos), L = normalize(light);
+    if (dot(N, V) < 0.0) N = -N;  // thin sheets show both sides; closed meshes never see their back faces
     float diff = max(dot(N, L), 0.0);
     float hemi = 0.5 + 0.5 * N.z;
     vec3 H = normalize(L + V);
@@ -412,6 +415,8 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         prog = film.begin_shadow()
         if self.show_bodies:
             self._draw_boxes(film.light_vp, eye, None, prog=prog)
+            self._draw_pieces(film.light_vp, eye, None, prog=prog)
+            self._draw_sheets(film.light_vp, eye, None, prog=prog)
         self._draw_characters(film.light_vp, eye, None, mesh_what, prog=prog, surfels=False)
         self._draw_overlay_faces(film.light_vp, eye, None, prog=prog)
         if count:
@@ -429,6 +434,9 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         lit = film.lit_program(eye, rough=0.42)
         if self.show_bodies:
             self._draw_boxes(film.vp, eye, None, prog=lit)
+            self._draw_pieces(film.vp, eye, None, prog=lit)
+            lit = film.lit_program(eye, rough=0.3)  # bare metal is smoother
+            self._draw_sheets(film.vp, eye, None, prog=lit)
         lit = film.lit_program(eye, rough=0.6)
         self._draw_characters(film.vp, eye, None, what, prog=lit)
         self._draw_overlay_faces(film.vp, eye, None, prog=film.lit_program(eye, rough=0.5))
@@ -477,6 +485,8 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             self._draw_particles(view, proj, light)
         if self.show_bodies:
             self._draw_debris(view, proj, light)
+        if self.show_bodies:
+            self._draw_sheets(vp, eye, light)
         self._draw_characters(vp, eye, light, what)
         self._vp, self._view_px = vp, (w * self.devicePixelRatioF(), h * self.devicePixelRatioF())
         self._draw_overlay_faces(vp, eye, light)
@@ -556,6 +566,35 @@ class GLViewport(ViewportControls, QOpenGLWidget):
                     GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_surf[loc])
                     GL.glBufferData(GL.GL_ARRAY_BUFFER, data.nbytes, data, GL.GL_STREAM_DRAW)
                 GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, len(sf["centres"]))
+
+    def _draw_sheets(self, vp, eye, light, prog=None):
+        """Metal sheets (the "metal" solver), as lit two-sided meshes."""
+        sheets = getattr(self.snapshot, "sheets", None) if self.snapshot is not None else None
+        if not sheets:
+            return
+        pm = prog or self.p_mesh
+        GL.glUseProgram(pm)
+        self._mat(pm, "viewProj", vp)
+        self._mat(pm, "model", np.eye(4))
+        GL.glUniform3f(self._u(pm, "eye"), *eye)
+        if light is not None:
+            GL.glUniform3f(self._u(pm, "light"), *light)
+        GL.glBindVertexArray(self.vao_char)
+        for name, (pts, tris) in sheets.items():
+            if name in self.hidden:
+                continue
+            pts = np.ascontiguousarray(pts, np.float32)
+            idx = np.ascontiguousarray(tris, np.uint32)
+            for loc, data in ((0, pts), (1, CV.vertex_normals(pts, tris))):
+                GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_char[loc])
+                GL.glBufferData(GL.GL_ARRAY_BUFFER, data.nbytes, data, GL.GL_STREAM_DRAW)
+            GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, self.buf_char_idx)
+            GL.glBufferData(GL.GL_ELEMENT_ARRAY_BUFFER, idx.nbytes, idx, GL.GL_STREAM_DRAW)
+            base = SHEET_METAL
+            if name == self.selected:
+                base = tuple(0.75 * b + 0.25 * a for b, a in zip(base, _rgb("active"), strict=True))
+            GL.glUniform3f(self._u(pm, "base"), *base)
+            GL.glDrawElements(GL.GL_TRIANGLES, idx.size, GL.GL_UNSIGNED_INT, None)
 
     def _draw_joints(self, vp):
         """A small cross at every joint bond that still holds (welds, bolts, hinges...); broken ones vanish."""
@@ -724,15 +763,17 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         cache[b.name] = (key, entry)
         return entry, fr
 
-    def _draw_pieces(self, vp, eye, light):
+    def _draw_pieces(self, vp, eye, light, prog=None):
         if self.scene is None or not getattr(self.scene, "breakables", None):
             return
         bodies = self.snapshot.bodies if self.snapshot is not None else None
         first = sum(1 for b in self.scene.rigid_boxes if b.solver == "rigid")
-        GL.glUseProgram(self.p_mesh)
-        self._mat(self.p_mesh, "viewProj", vp)
-        GL.glUniform3f(self._u(self.p_mesh, "eye"), *eye)
-        GL.glUniform3f(self._u(self.p_mesh, "light"), *light)
+        pm = prog or self.p_mesh
+        GL.glUseProgram(pm)
+        self._mat(pm, "viewProj", vp)
+        GL.glUniform3f(self._u(pm, "eye"), *eye)
+        if light is not None:
+            GL.glUniform3f(self._u(pm, "light"), *light)
         outside, inside = _rgb("solver.rigid"), _rgb("text.dim")
         for b in self.scene.breakables:
             if b.solver != "rigid":
@@ -749,11 +790,11 @@ class GLViewport(ViewportControls, QOpenGLWidget):
                     m = np.eye(4)
                     m[:3, :3] = quat_to_matrix(xf[3:])
                     m[:3, 3] = xf[:3]
-                    self._mat(self.p_mesh, "model", m)
-                    GL.glUniform3f(self._u(self.p_mesh, "base"), *outside)
+                    self._mat(pm, "model", m)
+                    GL.glUniform3f(self._u(pm, "base"), *outside)
                     GL.glDrawArrays(GL.GL_TRIANGLES, start, n_out)
                     if n_in:
-                        GL.glUniform3f(self._u(self.p_mesh, "base"), *inside)
+                        GL.glUniform3f(self._u(pm, "base"), *inside)
                         GL.glDrawArrays(GL.GL_TRIANGLES, start + n_out, n_in)
             first += len(fr.pieces)
 
