@@ -420,3 +420,34 @@ def test_box_plunging_into_the_pool_makes_a_splash_and_a_plop(tmp_path):
 def test_liquid_only_bake_renders(tmp_path):
     r = bridge.render_bake(bridge.BakedScene([], FPS, liquid=pool()), tmp_path)
     assert list(r["stems"]) == ["water"] and r["impacts"] == 0 and r["bubbles"] > 0
+
+
+def test_roundness_tells_balls_and_wheels_from_boxes():
+    sphere = ball(0.1, 32)[0]
+    box = box_mesh((0.1, 0.1, 0.1))[0]
+    o = bridge.BakedObject("b", *box_mesh((0.1, 0.1, 0.1)), matrices(np.zeros((2, 3))))
+    box_pts = bridge._surface_points(o, 4000)[0]
+    assert bridge.roundness(sphere, (0, 0, 1)) > 0.95 and bridge.roundness(sphere, (1, 1, 0)) > 0.9
+    assert bridge.roundness(box_pts, (0, 0, 1)) == pytest.approx(2**-0.5, abs=0.03)
+    # a wheel (flattened ball) is round about its axle only
+    wheel = sphere * [1, 1, 0.3]
+    assert bridge.roundness(wheel, (0, 0, 1)) > 0.95 and bridge.roundness(wheel, (1, 0, 0)) < 0.4
+    assert bridge.roundness(np.zeros((3, 3)), (0, 0, 1)) == 0.0
+
+
+def test_a_box_tipping_over_does_not_roll():
+    """A cube pushed over its edge rotates a quarter turn while touching the ground: knocks, not a rolling rumble."""
+    n, he = 30, 0.1
+    pos, rot = [], []
+    for k in range(n):
+        a = np.clip((k - 5) / 15, 0, 1) * np.pi / 2  # tips about the edge at x = +he over 15 frames
+        c, s_ = np.cos(a), np.sin(a)
+        r = np.array([[c, 0, s_], [0, 1, 0], [-s_, 0, c]])
+        edge = np.array([he, 0, 0])
+        centre = edge + r @ (np.array([0, 0, he]) - edge)
+        pos.append(centre)
+        rot.append(r)
+    v, f = box_mesh((he, he, he))
+    cube = bridge.BakedObject("cube", v, f, matrices(np.array(pos), np.array(rot)), True, 8.0, "wood")
+    ev = bridge.events_from_motion(bridge.BakedScene([cube, ground(n)], FPS, gravity=(0, 0, -9.81)))
+    assert not ev.of_kind("roll")

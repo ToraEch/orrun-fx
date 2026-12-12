@@ -220,6 +220,7 @@ class MotionSettings:
     contact_gap: float = 0.0  # m; 0 = 2 % of the smaller object's size, at least 5 mm
     slide_speed: float = 0.05  # m/s
     roll_ratio: float = 0.3  # slip below this share of the speed: rolling
+    roundness: float = 0.9  # only objects this round about their spin axis roll (a box tipping over does not)
     min_duration: float = 0.08  # s, shortest slide or roll
     surface_samples: int = 4000  # points per object used to find what touches what
 
@@ -262,6 +263,27 @@ def _surface_points(o: BakedObject, n: int) -> tuple[np.ndarray, np.ndarray]:
         keep = np.random.default_rng(0).choice(len(pts), n, replace=False)
         pts, tri = pts[keep], tri[keep]
     return pts, tri
+
+
+def roundness(points: np.ndarray, axis) -> float:
+    """How round the outline of ``points`` is seen along ``axis``: smallest over largest outer radius in 36
+    angle bins (1 for a disc or ball, 0.71 for a square box, less for a plank). Only round things roll."""
+    a = np.asarray(axis, dtype=np.float64)
+    a = a / max(np.linalg.norm(a), 1e-12)
+    p = points - 0.5 * (points.min(0) + points.max(0))
+    p = p - np.outer(p @ a, a)
+    u = np.cross(a, [1.0, 0.0, 0.0] if abs(a[0]) < 0.9 else [0.0, 1.0, 0.0])
+    u /= np.linalg.norm(u)
+    w = np.cross(a, u)
+    x, y = p @ u, p @ w
+    r = np.hypot(x, y)
+    bins = ((np.arctan2(y, x) + np.pi) / (2 * np.pi) * 36).astype(int) % 36
+    outer = np.zeros(36)
+    np.maximum.at(outer, bins, r)
+    filled = outer[outer > 0]
+    if len(filled) < 30 or filled.max() <= 0:
+        return 0.0
+    return float(filled.min() / filled.max())
 
 
 def closest_on_triangle(p, a, b, c) -> np.ndarray:
@@ -481,6 +503,10 @@ def events_from_motion(scene: BakedScene, cfg: MotionSettings | None = None) -> 
             dur = (run["last"] - run["first"] + 1) * dt
             if dur < cfg.min_duration:
                 return
+            if run["kind"] == "roll":
+                spin = sum(o.dir_to_local(f, 0.5 * (w[f] + w[f - 1])) for f in run["frames"])
+                if roundness(surf[o.name][0], spin) < cfg.roundness:
+                    return  # a box rocking or tipping over: its knocks are impacts, not a rolling rumble
             f0 = run["first"]
             gap, other, pa, pb = partner[f0]
             n = run["n"]
