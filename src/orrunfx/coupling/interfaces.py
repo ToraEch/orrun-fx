@@ -19,6 +19,7 @@ import warp as wp
 class BoxColliders:
     """Oriented boxes another solver must not penetrate.
 
+    Boxes, or convex solids when ``planes`` is given (fracture pieces).
     Deforming meshes (a character's skin) come as :class:`MeshColliders`.
     ``body`` maps each collider to the owning solver's body index so reaction
     forces can be routed back.
@@ -30,6 +31,11 @@ class BoxColliders:
     velocity: wp.array  # wp.spatial_vector, (linear at centre, angular), world frame
     body: wp.array  # wp.int32, body index in the source solver
     mass: wp.array | None = None  # float per collider; None or 0 = immovable (infinite mass)
+    # Optional real shapes: each collider as a convex solid, the planes n . p <= d in its own frame (wp.vec4
+    # (nx, ny, nz, d)), collider k using planes[plane_range[k][0] : plane_range[k][0] + plane_range[k][1]].
+    # Consumers that understand them collide with the true shape (fracture pieces, not their bounding boxes).
+    planes: wp.array | None = None  # wp.vec4
+    plane_range: wp.array | None = None  # wp.vec2i (start, count)
 
 
 @dataclass
@@ -114,3 +120,23 @@ class SolverAdapter(Protocol):
     def reset(self) -> None: ...
 
     def stats(self) -> dict: ...
+
+
+def box_planes(half) -> list[tuple[float, float, float, float]]:
+    """The six planes of a box of half extents ``half``, centred on its frame."""
+    hx, hy, hz = (float(h) for h in half)
+    return [(1, 0, 0, hx), (-1, 0, 0, hx), (0, 1, 0, hy), (0, -1, 0, hy), (0, 0, 1, hz), (0, 0, -1, hz)]
+
+
+def hull_planes(points) -> list[tuple[float, float, float, float]]:
+    """The face planes of the convex hull of ``points`` (coplanar facets merged)."""
+    import numpy as np
+    from scipy.spatial import ConvexHull
+
+    eq = ConvexHull(np.asarray(points, float)).equations  # n . x + off <= 0 inside
+    out: list = []
+    for n0, n1, n2, off in eq:
+        if any(abs(n0 - a) < 1e-6 and abs(n1 - b) < 1e-6 and abs(n2 - c) < 1e-6 for a, b, c, _ in out):
+            continue
+        out.append((float(n0), float(n1), float(n2), float(-off)))
+    return out
