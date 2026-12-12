@@ -158,6 +158,11 @@ jobs:
             "$PY" -m venv .venv
             if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
             "$VPY" -m pip install -q -U pip
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              # packages without a wheel for this Python (OpenTimelineIO on 3.14) build from source, and MSBuild's
+              # paths under the user's long TEMP pass Windows' 260-character limit: build under a short TEMP
+              mkdir -p /c/t && export TMP='C:\t' TEMP='C:\t'
+            fi
             "$VPY" -m pip install -q -e ".[dev]"
           fi
           echo "VPY=$VPY" >> "$GITHUB_ENV"
