@@ -26,12 +26,21 @@ def check(h: Hardware) -> None:
         bars_y = 2 if h.slots == 1 else 3
         if not (0 < h.bar < hx and bars_y * h.bar < 2 * hy):
             raise ValueError(f"hardware {h.name!r}: the frame's bars leave no opening")
+        if h.prong and (h.slots != 1 or not 0 < h.prong < 2 * (hx - h.bar)):
+            raise ValueError(f"hardware {h.name!r}: a prong goes across a one-slot frame and must leave room beside it")
+    elif h.prong:
+        raise ValueError(f"hardware {h.name!r}: only a frame has a prong")
+    if h.keys and not h.fixed:
+        raise ValueError(f"hardware {h.name!r}: keys move a fixed piece; free pieces move with the cloth")
 
 
 def opening(h: Hardware) -> list[tuple[tuple[float, float], tuple[float, float]]]:
     """Each slot of a frame as ((x min, x max), (y min, y max)) in the frame's local coordinates."""
     hx, hy, _ = h.half_extents
     xr = (-hx + h.bar, hx - h.bar)
+    if h.slots == 1 and h.prong:
+        yr = (-hy + h.bar, hy - h.bar)
+        return [((xr[0], -h.prong / 2), yr), ((h.prong / 2, xr[1]), yr)]
     if h.slots == 1:
         return [(xr, (-hy + h.bar, hy - h.bar))]
     return [(xr, (-hy + h.bar, -h.bar / 2)), (xr, (h.bar / 2, hy - h.bar))]
@@ -52,6 +61,8 @@ def hardware_boxes(h: Hardware) -> list[tuple[tuple[float, float, float], tuple[
     ]
     if h.slots == 2:
         boxes.append(((0.0, 0.0, 0.0), (hx - b, b / 2, hz)))
+    if h.prong:
+        boxes.append(((0.0, 0.0, 0.0), (h.prong / 2, hy - b, hz)))  # the tongue, between the end bars
     return boxes
 
 
