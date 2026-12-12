@@ -58,6 +58,8 @@ class Component:
     preserve: tuple[str, ...] = ()  # folders (under dest) an update keeps, such as user models
     asset: str = ""
     skip_tags: tuple[str, ...] = ()
+    only_tags: tuple[str, ...] = ()  # keep only releases whose tag starts with one of these
+    fallback_repo: str = ""  # releases looked up here when ``repo`` has none for this machine yet
     approx_size: int = 0
     python: str = ""  # python-tool: the Python version for its own environment
     packages: tuple[str, ...] = ()  # python-tool: pip requirement specs
@@ -191,7 +193,8 @@ def _component(d: dict) -> Component:
         if ":" not in d["asset"]:
             raise ManifestError(f"{cid}: asset must name a picker as module:function")
     return Component(**{**d, "platforms": plats, "files": files, "modules": tuple(d.get("modules", ())),
-                        "skip_tags": tuple(d.get("skip_tags", ())), "drop": tuple(d.get("drop", ())),
+                        "skip_tags": tuple(d.get("skip_tags", ())), "only_tags": tuple(d.get("only_tags", ())),
+                        "drop": tuple(d.get("drop", ())),
                         "packages": tuple(d.get("packages", ())), "hf": tuple(d.get("hf", ())),
                         "manual": tuple(d.get("manual", ())),
                         "preserve": tuple(d.get("preserve", ()))})

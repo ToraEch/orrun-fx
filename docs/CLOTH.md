@@ -15,8 +15,19 @@ half of phase 2) comes later.
 Pick one with `set_settings(cloth_backend=...)` over MCP, `Scene.settings.cloth_backend`, or
 `python -m orrunfx.cloth.gate --backend zozo`.
 
-**Installing ZOZO.** On Windows, download the latest release from the
-[ZOZO releases page](https://github.com/st-tech/ppf-contact-solver/releases) and unzip it (no Python, CUDA toolkit or
+**Orrun FX's own ZOZO build.** Orrun FX ships ZOZO with its own patches (`packaging/zozo/*.patch`), which add
+buckling (Marvelous Designer's buckling ratio) to shell bending: `SheetMaterial.buckle_ratio` (share of the
+bending stiffness kept, 1 = off) and `buckle_curvature` (1/m, past which a fold softens). The force is exact; the
+Hessian is scaled by the same secant ratio, so it stays PSD and Newton converges to the buckled shape. Upstream
+does not take pull requests, so the patches stay ours (Tora's decision, 2026-12-12). `zozo-release.yml` builds
+the patched solver (Linux and Windows, CUDA and CPU) with upstream's own build scripts and publishes it as a
+`zozo-...` release of this repository; setup and `python -m orrunfx.solvers.cloth_zozo install` take it in
+preference to upstream's release. CI's ZOZO job applies the same patches. `cloth_zozo.has_buckling()` tells
+whether the loaded ZOZO carries them; a material that buckles is refused on one that does not.
+
+**Installing ZOZO.** Setup installs it (`python -m orrunfx.solvers.cloth_zozo install --dest DIR`). By hand on
+Windows, download the latest `zozo-...` release of this repository (or upstream's, without buckling, from the
+[ZOZO releases page](https://github.com/st-tech/ppf-contact-solver/releases)) and unzip it (no Python, CUDA toolkit or
 admin rights needed). From source (Linux, or any OS for the CPU backend): clone the repository and run
 `cargo build --release --features cpu` (or `cuda`) with `CARGO_TARGET_DIR=target/<backend>`. Then
 `pip install -e ".[zozo]"` for the Python packages its frontend imports, and set `ORRUNFX_ZOZO_ROOT` to the ZOZO

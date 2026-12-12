@@ -106,6 +106,18 @@ def available() -> tuple[bool, str]:
     return True, f"ZOZO contact solver at {root}"
 
 
+def has_buckling() -> bool:
+    """Whether the loaded ZOZO is Orrun FX's build, which adds buckling to shell bending.
+
+    Upstream ZOZO has no buckling; Orrun FX builds ZOZO with a small patch (packaging/zozo/buckling.patch)
+    that adds the ``bend-buckle-ratio`` and ``bend-buckle-curvature`` shell parameters.
+    """
+    _frontend()
+    from frontend import _param_  # type: ignore[import-not-found]
+
+    return "bend-buckle-ratio" in _param_.object_param("tri")
+
+
 GUARD_MARKER = ".ppf-selfcontained"
 
 
@@ -707,6 +719,12 @@ class ZozoClothSolver:
         o.param.set("bend", bend * base)
         if su != sv:
             o.param.set("bend-warp", bend * (su - base)).set("bend-weft", bend * (sv - base))
+        if not 0 < m.buckle_ratio <= 1 or m.buckle_curvature < 0:
+            raise ValueError(f"material {m.name!r}: buckle_ratio must be in (0, 1] and buckle_curvature >= 0")
+        if m.buckle_ratio < 1:
+            if not has_buckling():
+                raise ValueError(f"material {m.name!r} buckles, which needs Orrun FX's own ZOZO build; reinstall ZOZO")
+            o.param.set("bend-buckle-ratio", m.buckle_ratio).set("bend-buckle-curvature", m.buckle_curvature)
         o.param.set("friction", m.friction)
         o.param.set("contact-gap", min(1.0e-3, 0.25 * h))
 
@@ -1206,7 +1224,12 @@ class ZozoClothSolver:
 
 
 # -- installing a ZOZO release ----------------------------------------------------------------------
-RELEASES = "https://api.github.com/repos/st-tech/ppf-contact-solver/releases"
+# Orrun FX ships its own ZOZO build (upstream plus packaging/zozo/*.patch: buckling), released in the
+# orrun-fx repository under tags "zozo-..." by .github/workflows/zozo-release.yml. Until one exists for
+# this machine, the upstream release is used (it lacks buckling).
+RELEASES = "https://api.github.com/repos/ToraEch/orrun-fx/releases"
+RELEASE_TAG_PREFIX = "zozo-"
+UPSTREAM_RELEASES = "https://api.github.com/repos/st-tech/ppf-contact-solver/releases"
 
 
 def pick_asset(names: list[str], system: str | None = None, machine: str | None = None) -> str:
@@ -1252,13 +1275,20 @@ def install(dest: str, tag: str = "latest", token: str | None = None) -> str:
     headers = {"Accept": "application/vnd.github+json", "User-Agent": "orrunfx"}
     if token:
         headers["Authorization"] = f"Bearer {token}"
+    def listed(url: str) -> list[dict]:
+        with urllib.request.urlopen(urllib.request.Request(url, headers=headers)) as r:
+            return json.load(r)
+
     if tag == "latest":
-        # the repository also publishes Blender add-on releases (tags "addon-..."); take the newest solver release
-        with urllib.request.urlopen(urllib.request.Request(f"{RELEASES}?per_page=50", headers=headers)) as r:
-            releases = [x for x in json.load(r) if not x["draft"] and not x["tag_name"].startswith("addon")]
+        # ours first ("zozo-..." tags among the app's own releases), then upstream's newest solver release
+        # (it also publishes Blender add-on releases, tagged "addon-...")
+        releases = [x for x in listed(f"{RELEASES}?per_page=50")
+                    if not x["draft"] and x["tag_name"].startswith(RELEASE_TAG_PREFIX)]  # fmt: skip
+        releases += [x for x in listed(f"{UPSTREAM_RELEASES}?per_page=50")
+                     if not x["draft"] and not x["tag_name"].startswith("addon")]  # fmt: skip
     else:
-        with urllib.request.urlopen(urllib.request.Request(f"{RELEASES}/tags/{tag}", headers=headers)) as r:
-            releases = [json.load(r)]
+        base = RELEASES if tag.startswith(RELEASE_TAG_PREFIX) else UPSTREAM_RELEASES
+        releases = [listed(f"{base}/tags/{tag}")]
     seen = []
     for rel in releases:
         assets = {a["name"]: a["browser_download_url"] for a in rel["assets"]}

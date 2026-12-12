@@ -266,24 +266,30 @@ def resolve(c: Component) -> tuple[list[FileSpec], str]:
         name = f"{c.repo.split('/')[-1]}-{c.commit}.zip"
         url = f"https://codeload.github.com/{c.repo}/zip/{c.commit}"
         return [FileSpec(url=url, sha256="", size=0, path=name, extract=c.extract or {"keep": ["*"]})], c.commit[:12]
-    api = f"https://api.github.com/repos/{c.repo}/releases"
-    if c.tag == "latest":
-        releases = [r for r in _github_json(f"{api}?per_page=50") if not r.get("draft")
-                    and not any(r["tag_name"].startswith(s) for s in c.skip_tags)]
-    else:
-        releases = [_github_json(f"{api}/tags/{c.tag}")]
     pick = _picker(c.asset)
-    for rel in releases:
-        assets = {a["name"]: a for a in rel.get("assets", [])}
-        try:
-            name = pick(list(assets))
-        except (RuntimeError, ValueError):
+    for repo, only in ((c.repo, c.only_tags), (c.fallback_repo, ())):
+        if not repo:
             continue
-        a = assets[name]
-        digest = (a.get("digest") or "").removeprefix("sha256:") or None
-        spec = FileSpec(url=a["browser_download_url"], sha256=digest or "", size=int(a["size"]), path=name,
-                        extract=c.extract or {"strip": "", "keep": ["*"]})
-        return [spec], rel["tag_name"]
+        api = f"https://api.github.com/repos/{repo}/releases"
+        if c.tag == "latest":
+            releases = [r for r in _github_json(f"{api}?per_page=50") if not r.get("draft")
+                        and not any(r["tag_name"].startswith(s) for s in c.skip_tags)
+                        and (not only or any(r["tag_name"].startswith(s) for s in only))]
+        elif repo == c.repo:
+            releases = [_github_json(f"{api}/tags/{c.tag}")]
+        else:
+            continue  # a pinned tag names a release of the main repo only
+        for rel in releases:
+            assets = {a["name"]: a for a in rel.get("assets", [])}
+            try:
+                name = pick(list(assets))
+            except (RuntimeError, ValueError):
+                continue
+            a = assets[name]
+            digest = (a.get("digest") or "").removeprefix("sha256:") or None
+            spec = FileSpec(url=a["browser_download_url"], sha256=digest or "", size=int(a["size"]), path=name,
+                            extract=c.extract or {"strip": "", "keep": ["*"]})
+            return [spec], rel["tag_name"]
     raise fetch.DownloadError(f"{c.id}: no release of {c.repo} has a file for this machine")
 
 

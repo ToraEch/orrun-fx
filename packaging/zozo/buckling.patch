@@ -1,0 +1,302 @@
+diff --git a/crates/ppf-cts-core/src/datamodel/params.rs b/crates/ppf-cts-core/src/datamodel/params.rs
+index 4b62e3a..e84e4d5 100644
+--- a/crates/ppf-cts-core/src/datamodel/params.rs
++++ b/crates/ppf-cts-core/src/datamodel/params.rs
+@@ -384,6 +384,10 @@ pub fn object_param(kind: ObjectKind) -> ParamHolder {
+         "Extra bending stiffness for the warp (UV X) fibers of 'tri' shells, added on top of 'bend' in proportion to how much a hinge bends those fibers. Same units as 'bend'. 0.0 leaves bending isotropic. Must be non-negative. Requires a UV map when non-zero. Ignored by 'tet' and 'rod' elements."));
+     m.insert("bend-weft".into(), entry(0.0f64, "Bending Stiffness (Weft)",
+         "Extra bending stiffness for the weft (UV Y) fibers of 'tri' shells, added on top of 'bend' in proportion to how much a hinge bends those fibers. Same units as 'bend'. 0.0 leaves bending isotropic. Must be non-negative. Requires a UV map when non-zero. Ignored by 'tet' and 'rod' elements."));
++    m.insert("bend-buckle-ratio".into(), entry(1.0f64, "Buckling Ratio",
++        "Share of the bending stiffness a shell hinge keeps once it bends past 'bend-buckle-curvature', as Marvelous Designer's buckling ratio: fabric that has started to fold bends on more easily, which forms fine wrinkles. In (0, 1]; 1.0 turns buckling off. Shells only."));
++    m.insert("bend-buckle-curvature".into(), entry(0.0f64, "Buckling Curvature",
++        "Curvature (1/m) past which a shell hinge buckles, measured from its rest angle; resolution independent. 0.0 buckles from the start, so only 'bend-buckle-ratio' matters. Shells only."));
+     m.insert("deformation-damping".into(), entry(0.0f64, "Deformation Damping",
+         "Stiffness-proportional Rayleigh damping coefficient (beta) for stretch/membrane/solid deformation, in seconds. Damps high-frequency deformation by reusing the element tangent stiffness: it adds (beta/dt)*K to the system matrix. 0.0 disables it. Must be non-negative."));
+     m.insert("bending-damping".into(), entry(0.0f64, "Bending Damping",
+diff --git a/crates/ppf-cts-solver/src/backend.rs b/crates/ppf-cts-solver/src/backend.rs
+index 3ab24ea..d39b0e3 100644
+--- a/crates/ppf-cts-solver/src/backend.rs
++++ b/crates/ppf-cts-solver/src/backend.rs
+@@ -387,6 +387,8 @@ fn interp_material_params(
+             bend_damping: f(a.bend_damping, b.bend_damping),
+             bend_warp: f(a.bend_warp, b.bend_warp),
+             bend_weft: f(a.bend_weft, b.bend_weft),
++            buckle_ratio: f(a.buckle_ratio, b.buckle_ratio),
++            buckle_curvature: f(a.buckle_curvature, b.buckle_curvature),
+         })
+         .collect();
+ 
+@@ -442,6 +444,8 @@ fn interp_material_params(
+             bend_damping: f(a.bend_damping, b.bend_damping),
+             bend_warp: f(a.bend_warp, b.bend_warp),
+             bend_weft: f(a.bend_weft, b.bend_weft),
++            buckle_ratio: f(a.buckle_ratio, b.buckle_ratio),
++            buckle_curvature: f(a.buckle_curvature, b.buckle_curvature),
+         })
+         .collect();
+ 
+diff --git a/crates/ppf-cts-solver/src/builder.rs b/crates/ppf-cts-solver/src/builder.rs
+index b9f3679..3e52753 100644
+--- a/crates/ppf-cts-solver/src/builder.rs
++++ b/crates/ppf-cts-solver/src/builder.rs
+@@ -2801,6 +2801,8 @@ pub(crate) fn averaged_hinge_param(
+     let mut bend_damping_sum = 0.0;
+     let mut bend_warp_sum = 0.0;
+     let mut bend_weft_sum = 0.0;
++    let mut buckle_ratio_sum = 0.0;
++    let mut buckle_curvature_sum = 0.0;
+     let mut area_sum = 0.0;
+     let mut all_fixed = true;
+     let mut all_collider = true;
+@@ -2818,6 +2820,8 @@ pub(crate) fn averaged_hinge_param(
+         bend_damping_sum += face_prop.area * face_param.bend_damping;
+         bend_warp_sum += face_prop.area * face_param.bend_warp;
+         bend_weft_sum += face_prop.area * face_param.bend_weft;
++        buckle_ratio_sum += face_prop.area * face_param.buckle_ratio;
++        buckle_curvature_sum += face_prop.area * face_param.buckle_curvature;
+         area_sum += face_prop.area;
+         if face_param.bend_rest_from_geometry {
+             from_geometry = true;
+@@ -2837,6 +2841,8 @@ pub(crate) fn averaged_hinge_param(
+         },
+         bend_warp: bend_warp_sum / area_sum,
+         bend_weft: bend_weft_sum / area_sum,
++        buckle_ratio: buckle_ratio_sum / area_sum,
++        buckle_curvature: buckle_curvature_sum / area_sum,
+     };
+     (param, area_sum, all_fixed, all_collider, from_geometry)
+ }
+diff --git a/crates/ppf-cts-solver/src/data.rs b/crates/ppf-cts-solver/src/data.rs
+index 63b7ee5..e269e82 100644
+--- a/crates/ppf-cts-solver/src/data.rs
++++ b/crates/ppf-cts-solver/src/data.rs
+@@ -253,6 +253,11 @@ pub struct FaceParam {
+     // (repr(C) ABI).
+     pub bend_warp: f32,
+     pub bend_weft: f32,
++    // Buckling: past `buckle_curvature` (1/m) a hinge bends on at `buckle_ratio`
++    // of its stiffness. A ratio of 1.0 turns it off. Tail-appended; MUST mirror
++    // the C++ records (repr(C)).
++    pub buckle_ratio: f32,
++    pub buckle_curvature: f32,
+ }
+ 
+ // A device buffer is made of this, so `Pod` is stated where the layout is.
+@@ -280,6 +285,8 @@ impl std::hash::Hash for FaceParam {
+         self.bend_damping.to_bits().hash(state);
+         self.bend_warp.to_bits().hash(state);
+         self.bend_weft.to_bits().hash(state);
++        self.buckle_ratio.to_bits().hash(state);
++        self.buckle_curvature.to_bits().hash(state);
+     }
+ }
+ 
+@@ -305,6 +312,8 @@ impl PartialEq for FaceParam {
+             && self.bend_damping.to_bits() == other.bend_damping.to_bits()
+             && self.bend_warp.to_bits() == other.bend_warp.to_bits()
+             && self.bend_weft.to_bits() == other.bend_weft.to_bits()
++            && self.buckle_ratio.to_bits() == other.buckle_ratio.to_bits()
++            && self.buckle_curvature.to_bits() == other.buckle_curvature.to_bits()
+     }
+ }
+ 
+@@ -329,6 +338,11 @@ pub struct HingeParam {
+     // Tail-appended; MUST mirror the C++ HingeParam (repr(C)).
+     pub bend_warp: f32,
+     pub bend_weft: f32,
++    // Buckling: past `buckle_curvature` (1/m) a hinge bends on at `buckle_ratio`
++    // of its stiffness. A ratio of 1.0 turns it off. Tail-appended; MUST mirror
++    // the C++ records (repr(C)).
++    pub buckle_ratio: f32,
++    pub buckle_curvature: f32,
+ }
+ 
+ unsafe impl ppf_cts_compute::Pod for HingeParam {}
+@@ -343,6 +357,8 @@ impl std::hash::Hash for HingeParam {
+         self.bend_damping.to_bits().hash(state);
+         self.bend_warp.to_bits().hash(state);
+         self.bend_weft.to_bits().hash(state);
++        self.buckle_ratio.to_bits().hash(state);
++        self.buckle_curvature.to_bits().hash(state);
+     }
+ }
+ 
+@@ -356,6 +372,8 @@ impl PartialEq for HingeParam {
+             && self.bend_damping.to_bits() == other.bend_damping.to_bits()
+             && self.bend_warp.to_bits() == other.bend_warp.to_bits()
+             && self.bend_weft.to_bits() == other.bend_weft.to_bits()
++            && self.buckle_ratio.to_bits() == other.buckle_ratio.to_bits()
++            && self.buckle_curvature.to_bits() == other.buckle_curvature.to_bits()
+     }
+ }
+ 
+diff --git a/crates/ppf-cts-solver/src/kernels/data_records.hpp b/crates/ppf-cts-solver/src/kernels/data_records.hpp
+index 6969076..9c9a421 100644
+--- a/crates/ppf-cts-solver/src/kernels/data_records.hpp
++++ b/crates/ppf-cts-solver/src/kernels/data_records.hpp
+@@ -119,6 +119,8 @@ struct FaceParam {
+     // mirror the Rust FaceParam (repr(C) ABI).
+     float bend_warp;
+     float bend_weft;
++    float buckle_ratio;
++    float buckle_curvature;
+ };
+ 
+ struct HingeParam {
+@@ -136,6 +138,8 @@ struct HingeParam {
+     // mirror the Rust HingeParam (repr(C)).
+     float bend_warp;
+     float bend_weft;
++    float buckle_ratio;
++    float buckle_curvature;
+ };
+ 
+ struct TetParam {
+diff --git a/crates/ppf-cts-solver/src/kernels/energy/model/shell_bend.kernel.cpp b/crates/ppf-cts-solver/src/kernels/energy/model/shell_bend.kernel.cpp
+index b2e6d9b..62fe075 100644
+--- a/crates/ppf-cts-solver/src/kernels/energy/model/shell_bend.kernel.cpp
++++ b/crates/ppf-cts-solver/src/kernels/energy/model/shell_bend.kernel.cpp
+@@ -531,9 +531,30 @@ shell_bend_remap(const Vec4u &hinge) {
+     const Vec3f &x0, const Vec3f &x1,
+     const Vec3f &x2, const Vec3f &x3,
+     const HingeProp &prop, float live, float scale,
++    float buckle_ratio, float buckle_curvature,
+     Mat3x4f &force, Mat12x12f &hessian,
+     DiagHandle diag, unsigned element) {
+     const float rest_angle = prop.rest_angle;
++    // BUCKLING. Past a bend of `buckle_angle` from rest the hinge bends on at
++    // `buckle_ratio` of its stiffness: E = k (r d^2 / 2 + (1 - r) huber(d)), whose
++    // force is k d_eff grad(theta) with d_eff = r d + (1 - r) clamp(d). That is the
++    // quadratic energy's force with its stiffness scaled by the secant ratio
++    // d_eff / d, so the shared body is scaled by it. The Hessian scaled the same
++    // way lies between the exact one and the unbuckled one and stays PSD, so
++    // Newton converges to the buckled answer. The angle comes from a curvature
++    // through the hinge's dual length (2/3 of its area over its edge length;
++    // exact on an even mesh).
++    float buckle_scale = 1.0f;
++    if (buckle_ratio < 1.0f) {
++        const float buckle_angle =
++            buckle_curvature * fmath::div(2.0f * prop.area, 3.0f * prop.length);
++        const float difference = shell_bend_angle(x0, x1, x2, x3) - rest_angle;
++        const float magnitude = difference < 0.0f ? -difference : difference;
++        if (magnitude > buckle_angle) {
++            buckle_scale = buckle_ratio + (1.0f - buckle_ratio) *
++                                              fmath::div(buckle_angle, magnitude);
++        }
++    }
+     float normal1_squared = 0.0f;
+     float normal2_squared = 0.0f;
+     float shared_edge_norm = 0.0f;
+@@ -554,8 +575,8 @@ shell_bend_remap(const Vec4u &hinge) {
+     // iterate's on the bending stiffness and the start-of-step's on the
+     // damping, and both scale by the STIFFNESS. Folding them into one
+     // parameter would silently scale the damping pose by the wrong array.
+-    force *= scale;
+-    hessian *= scale;
++    force *= scale * buckle_scale;
++    hessian *= scale * buckle_scale;
+ }
+ 
+ // THE HINGE IS COMPUTED AND EMBEDDED IN ONE KERNEL: form the force and the
+@@ -637,9 +658,11 @@ shell_bend_remap(const Vec4u &hinge) {
+     Mat12x12f hessian;
+     // THE ITERATE, checked and scaled by the shared body, so the degeneracy
+     // verdict and the scaling have one statement.
++    const HingeParam buckling = hinge_param[prop.param_index];
+     shell_bend_force_hessian_checked(x0, x1, x2, x3, prop, stiffness,
+-                                     stiffness, gradient, hessian, diag,
+-                                     element);
++                                     stiffness, buckling.buckle_ratio,
++                                     buckling.buckle_curvature, gradient,
++                                     hessian, diag, element);
+     if (damping > 0.0f) {
+         // THE LAGGED POSE, scaled by the same stiffness, exactly as
+         // `energy.cu` forms `K_lag`. Its own degeneracy is gated on the
+@@ -649,6 +672,8 @@ shell_bend_remap(const Vec4u &hinge) {
+         Mat12x12f lagged;
+         shell_bend_force_hessian_checked(current0, current1, current2,
+                                          current3, prop, damping, stiffness,
++                                         buckling.buckle_ratio,
++                                         buckling.buckle_curvature,
+                                          lagged_gradient, lagged, diag,
+                                          element);
+         const Vec3f x[4] = {x0, x1, x2, x3};
+diff --git a/crates/ppf-cts-solver/src/scene.rs b/crates/ppf-cts-solver/src/scene.rs
+index e8e6cac..f6b755d 100644
+--- a/crates/ppf-cts-solver/src/scene.rs
++++ b/crates/ppf-cts-solver/src/scene.rs
+@@ -870,6 +870,8 @@ const ANIMATABLE_TRI_KEYS: &[&str] = &[
+     "bend",
+     "bend-warp",
+     "bend-weft",
++    "bend-buckle-ratio",
++    "bend-buckle-curvature",
+     "bending-damping",
+     "friction",
+     "contact-gap",
+@@ -3005,6 +3007,8 @@ impl Scene {
+                 let mut bend_damping = None;
+                 let mut bend_warp = None;
+                 let mut bend_weft = None;
++                let mut buckle_ratio = None;
++                let mut buckle_curvature = None;
+                 let mut skin_young_mod = None;
+                 let mut skin_poiss_rat = None;
+                 for (name, value) in tri_param {
+@@ -3050,6 +3054,10 @@ impl Scene {
+                         bend_warp = Some(as_value(value, i, name));
+                     } else if name == "bend-weft" {
+                         bend_weft = Some(as_value(value, i, name));
++                    } else if name == "bend-buckle-ratio" {
++                        buckle_ratio = Some(as_value(value, i, name));
++                    } else if name == "bend-buckle-curvature" {
++                        buckle_curvature = Some(as_value(value, i, name));
+                     } else if name == "skin-young-mod" {
+                         skin_young_mod = Some(as_value(value, i, name));
+                     } else if name == "skin-poiss-rat" {
+@@ -3081,6 +3089,14 @@ impl Scene {
+                 // to exactly today's isotropic behavior.
+                 let bend_warp = bend_warp.unwrap_or(0.0);
+                 let bend_weft = bend_weft.unwrap_or(0.0);
++                // 1.0 is no buckling, so a scene without these keys is unchanged.
++                let buckle_ratio = buckle_ratio.unwrap_or(1.0);
++                let buckle_curvature = buckle_curvature.unwrap_or(0.0);
++                assert!(
++                    buckle_ratio > 0.0 && buckle_ratio <= 1.0,
++                    "Buckling ratio must be in (0, 1]"
++                );
++                assert_ge!(buckle_curvature, 0.0, "Buckling curvature must be non-negative");
+                 assert_ge!(deform_damping, 0.0, "Deformation damping must be non-negative");
+                 assert_ge!(bend_damping, 0.0, "Bending damping must be non-negative");
+                 assert_gt!(density, 0.0, "Density must be positive");
+@@ -3191,6 +3207,8 @@ impl Scene {
+                     bend_damping,
+                     bend_warp,
+                     bend_weft,
++                    buckle_ratio,
++                    buckle_curvature,
+                 };
+                 // One entry per face when a face material is animated, so
+                 // `param_index` is the face index and stays valid however the
+@@ -3378,6 +3396,8 @@ impl Scene {
+                         // (bend is 0.0 above), so these add nothing.
+                         bend_warp: 0.0,
+                         bend_weft: 0.0,
++                        buckle_ratio: 1.0,
++                        buckle_curvature: 0.0,
+                     };
+                     let param_idx = dedup_param(&mut face_param_map, &mut face_params, param);
+ 
+diff --git a/frontend/_scene_.py b/frontend/_scene_.py
+index 65deb9b..5470a68 100644
+--- a/frontend/_scene_.py
++++ b/frontend/_scene_.py
+@@ -5331,7 +5331,7 @@ class Scene:
+         # key-set mismatch, so they have to be dropped here instead. Leaving
+         # them in trips the rod loop's "Unknown rod parameter" panic
+         # (scene.rs) and the tet loop's equivalent.
+-        for key in ["shrink-x", "shrink-y", "bend-warp", "bend-weft",
++        for key in ["shrink-x", "shrink-y", "bend-warp", "bend-weft", "bend-buckle-ratio", "bend-buckle-curvature",
+                     "skin-young-mod", "skin-poiss-rat"]:
+             concat_rod_param[key] = []
+             concat_tet_param[key] = []
