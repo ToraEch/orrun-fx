@@ -624,8 +624,17 @@ def run_bench(
             ch = mhr_proxy_character(assets, scale=scale)
         else:
             raise ValueError(f"field must be 'zanatomy' or 'proxy', not {field!r}")
+        from .cloud.gpu_state import quiet, snapshot, summary
+
+        before = snapshot(f"{name} before")
         report["sizes"][name] = bench_size(
             ch, sz["particles"], sz["splats"], frames=frames, render=render, out_dir=out / name
         )
+        after = snapshot(f"{name} after")
+        report["sizes"][name]["gpu_state"] = {
+            **quiet(before, after, idle_check=False),
+            "before": summary(before),
+            "after": summary(after),
+        }
         (out / "bench.json").write_text(json.dumps(report, indent=2))
     return report

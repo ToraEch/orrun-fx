@@ -266,17 +266,11 @@ def splat_slack(ch, s) -> np.ndarray | None:
 
 
 def slack_scale_for(ch) -> float:
-    """How much spare skin a character's joints carry, from ``measurements["age_years"]``
-    (default 30): 1 up to age 25, rising to 1.5 by 75. When the flesh solver's slack map is
-    available it already depends on age, so this is 1. More slack means deeper folds that
-    take more stretch to smooth out; it never becomes loose flaps (folds are shading only,
-    and their depth is capped at MAX_FOLD_TILT)."""
-    try:
-        from ..flesh import slack as _  # noqa: F401
-
-        return 1.0
-    except ImportError:
-        pass
+    """How deep a character's joint folds look, from ``measurements["age_years"]``
+    (default 30): 1 up to age 25, rising to 1.5 by 75 (older skin wrinkles more). How
+    much spare skin there is comes from the slack map (``flesh.slack.sheet_slack`` also
+    grows with age, up to its cap). Never loose flaps: folds are shading only, and their
+    depth is capped at MAX_FOLD_TILT."""
     age = float((getattr(ch, "measurements", None) or {}).get("age_years", 30.0))
     return 1.0 + 0.5 * float(np.clip((age - 25.0) / 50.0, 0.0, 1.0))
 

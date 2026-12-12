@@ -173,10 +173,16 @@ class BodyField:
     def at_pose(self, world=None, activations=None) -> PosedBody:
         f = self.field.at_pose(world, activations)
         fl = self.fat_layer
-        fat = fl.row_thickness(f.owner)
-        density = np.array([self._prop(o, "density", 1900.0, 1060.0) for o in f.owner])
-        soft = np.array([self._prop(o, "softness", 0.0, 0.3) for o in f.owner])
-        return PosedBody(f, fat, fl.skin_blend, density, soft)
+        # per-row fat, density and softness do not depend on the pose: worked out once
+        # (like MuscleField, the field reads the anatomy at its first pose; edit it -> new field)
+        key = tuple(f.owner)
+        if getattr(self, "_rows_key", None) != key:
+            fat = fl.row_thickness(f.owner)
+            density = np.array([self._prop(o, "density", 1900.0, 1060.0) for o in f.owner])
+            soft = np.array([self._prop(o, "softness", 0.0, 0.3) for o in f.owner])
+            self._rows_key, self._rows = key, (fat, density, soft)
+        fat, density, soft = self._rows
+        return PosedBody(f, fat.copy(), fl.skin_blend, density.copy(), soft.copy())
 
 
 # ---------------------------------------------------------------- surface extraction

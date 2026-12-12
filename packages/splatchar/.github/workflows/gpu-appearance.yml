@@ -109,7 +109,7 @@ jobs:
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           PYTHONPATH: src
-        run: python -m splatchar.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+        run: python -m splatchar.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 1500
 
   appearance:
     needs: start
@@ -137,6 +137,8 @@ jobs:
             "$VPY" -m pip install -q gsplat ninja -e ".[dev,gpu]"
           fi
           echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: GPU state before (other processes, clocks, temperature)
+        run: '"$VPY" -m splatchar.cloud.gpu_state --label before'
       - name: Full body, posed by the flesh solver (relight check and posed fit)
         if: inputs.task == 'full-body'
         run: |
@@ -170,6 +172,9 @@ jobs:
           for k in ("gsplat_known", "cpu_known", "cpu_unknown"):
               print(f"::notice::{k}: " + json.dumps({kk: (round(v, 4) if isinstance(v, float) else v) for kk, v in r[k].items() if kk != "loss_log"}))
           PY
+      - name: GPU state after
+        if: always()
+        run: '"$VPY" -m splatchar.cloud.gpu_state --label after'
       - if: always()
         uses: actions/upload-artifact@v4
         with:

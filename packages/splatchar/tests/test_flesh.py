@@ -175,7 +175,7 @@ def test_row_culling_matches_all_rows():
     ch = stub_arm(splats=False)
     out = []
     for margin in (0.03, 10.0):  # 10 m keeps every row
-        sol = FleshSolver(FleshSettings(cull_margin=margin))
+        sol = FleshSolver(FleshSettings(cull_margin=margin, max_slack=1.0))
         sol.build(ch, "cpu")
         for f in range(12):
             sol.set_pose(pose_at(ch, f / 24, 110.0, 35.0, 0.35))
@@ -230,3 +230,123 @@ def test_simulate_skin_yields_each_frame():
     frames = list(simulate_skin(ch, [{elbow: [10.0 * f, 0, 0]} for f in range(6)], device="cpu"))
     assert len(frames) == 6 and frames[-1].frames == 6
     assert np.abs(frames[-1].points - frames[0].points).max() > 0.01
+
+
+@pytest.mark.parametrize("level", ["hero", "background", "crowd", "far"])
+def test_lod_presets_follow_the_arm(level):
+    from splatchar.flesh.pose import pose_skin
+
+    ch = _sheet_arm()
+    elbow = ch.skeleton.joints[2]
+    rest = pose_skin(ch, {}, device="cpu", settings=FleshSettings.preset(level))
+    assert np.abs(rest.points - ch.sheet.rest).max() < 1e-4
+    bent = pose_skin(ch, {elbow: [90, 0, 0]}, device="cpu", settings=FleshSettings.preset(level))
+    assert np.isfinite(bent.points).all() and np.abs(bent.points - rest.points).max() > 0.05
+    assert np.allclose(np.linalg.norm(bent.normals, axis=1), 1, atol=1e-4)
+
+
+def test_background_preset_passes_the_gate():
+    r = run_gate(FleshSettings.preset("background"), "cpu")
+    assert r["passed"], r["metrics"]
+
+
+def test_joint_slack_unfolds_with_age():
+    from splatchar.flesh.slack import SLACK_LIMIT, sheet_slack, slack_for_age
+
+    assert slack_for_age(20) < slack_for_age(50) < slack_for_age(80) == SLACK_LIMIT == slack_for_age(120)
+    ch = _sheet_arm()
+    young, old = sheet_slack(ch, ch.sheet, age=20), sheet_slack(ch, ch.sheet, age=80)
+    assert (young > 1.05).any() and old.max() >= young.max() and old.max() <= SLACK_LIMIT
+    sol = FleshSolver(FleshSettings(max_slack=1.0))  # off
+    sol.build(ch, "cpu", sheet=ch.sheet)
+    assert np.all(sol.particle_slack() == 1.0)
+    sol = FleshSolver(FleshSettings(skin_age=50))
+    sol.build(ch, "cpu", sheet=ch.sheet)
+    loose = sol.particle_slack() > 1.05
+    assert np.allclose(sol.particle_slack(), sheet_slack(ch, ch.sheet, age=50))
+    sol.set_pose(pose_at(ch, 0.0, 110, 35, 0.35))
+    sol.step_frame()
+    straight = sol.particle_strain()[loose].mean()
+    for f in range(24):
+        sol.set_pose(pose_at(ch, f / 24, 110, 35, 0.35))
+        sol.step_frame()
+    assert straight < 0.97 < sol.particle_strain()[loose].mean() + 0.05  # folds when straight, unfold when bent
+    assert sol.particle_strain()[loose].mean() > straight
+
+
+def _post_in_the_way(ch):
+    """A rigid post (on the static root joint) that the forearm's skin swings into."""
+    from splatchar.flesh.gate import FLEX_AXIS
+    from splatchar.flesh.implants import Implant
+    from splatchar.skinning import axis_angle
+
+    sk = ch.skeleton
+    lo, wr = sk.bind[sk.index("lowerarm01.L")][:3, 3], sk.bind[sk.index("wrist.L")][:3, 3]
+    c = lo + axis_angle(FLEX_AXIS, np.radians(55.0))[:3, :3] @ ((lo + wr) / 2 - lo)
+    B = sk.bind[sk.index("root")]
+    to_local = lambda p: np.linalg.inv(B)[:3, :3] @ p + np.linalg.inv(B)[:3, 3]  # noqa: E731
+    a, b = to_local(c - 0.08 * FLEX_AXIS), to_local(c + 0.08 * FLEX_AXIS)
+    return Implant("post", "root", [(a, b, 0.015)]), c
+
+
+@pytest.mark.parametrize("collide", [False, True])
+def test_skin_cannot_pass_through_an_implant(collide):
+
+    from splatchar.flesh.implants import capped_cylinder_np
+
+    ch = _sheet_arm()
+    imp, _ = _post_in_the_way(ch)
+    sol = FleshSolver()
+    sol.build(ch, "cpu", sheet=ch.sheet, implants=[imp])
+    if not collide:
+        sol.implant_collide = False
+    w = sol.implants[0].world_cylinders(ch.skeleton.bind[0])[0]
+    deepest = 0.0
+    for f in range(24):
+        sol.set_pose(pose_at(ch, f / 24, 110.0, 0.0, 0.5))
+        sol.step_frame()
+        free = sol.inv_mass.numpy() > 0
+        deepest = min(deepest, capped_cylinder_np(sol.points()[free], w[:3], w[3:6], w[6]).min())
+    if collide:
+        assert deepest > -0.001  # skin stops at the post (gap 0.5 mm, a little give per substep)
+    else:
+        assert deepest < -0.01  # without it the forearm skin goes straight through
+
+
+def test_neck_plug_holds_its_rim_on_the_full_body():
+    """The field-modeling thread's neck plug on the full body: its rim and the skin under
+    it move rigidly with the neck, and no other skin ends up inside it."""
+    import math
+    from pathlib import Path
+
+    from splatchar.bench import skin_triangles
+    from splatchar.flesh.implants import Implant, capped_cylinder_np
+    from splatchar.full_body import zanatomy_body
+    from splatchar.sheet import seed_sheet
+    from splatchar.skinning import axis_angle, rotate_about_joint, world_transforms
+    from splatchar.surfels import triangle_areas
+
+    imp = Implant.load(Path(__file__).parent / "data" / "neck_plug_implant.json")
+    ch = zanatomy_body()
+    b = ch.body
+    tris = skin_triangles(ch)
+    sp = math.sqrt(triangle_areas(b.points, tris).sum() / 8000)
+    sheet = seed_sheet(b.points, tris, sp, b.joint_indices, b.joint_weights)
+    sol = FleshSolver(FleshSettings.preset("background"))
+    sol.build(ch, "cpu", sheet=sheet, implants=[imp])
+    sk = ch.skeleton
+    j = sk.index("c_neck")
+    held = sol.inv_mass.numpy() == 0
+    assert held.sum() >= 3
+    local = (sol.rest_points[held] - sk.bind[j][:3, 3]) @ sk.bind[j][:3, :3]
+    for f in range(12):
+        u = min(f / 8, 1.0)
+        rot = {"c_neck": axis_angle([0, 0, 1], math.radians(-35) * u) @ axis_angle([1, 0, 0], math.radians(-30) * u)}
+        W = world_transforms(sk, rotate_about_joint(sk, rot))
+        sol.set_pose(W)
+        sol.step_frame()
+    x = sol.points()
+    assert np.abs(x[held] - (local @ W[j][:3, :3].T + W[j][:3, 3])).max() < 1e-4
+    cyl = sol.implants[0].world_cylinders(W[j])
+    d = np.min([capped_cylinder_np(x[~held], c[:3], c[3:6], c[6]) for c in cyl], axis=0)
+    assert d.min() > -0.001
