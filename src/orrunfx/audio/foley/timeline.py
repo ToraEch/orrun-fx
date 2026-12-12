@@ -32,12 +32,14 @@ def media_url(path: str | Path) -> str:
 
 def url_to_path(url: str, base: str | Path) -> Path:
     """The file a clip's target_url names: a file:// URL, an absolute path, or a path relative to ``base``."""
-    from urllib.parse import unquote, urlparse
+    from urllib.parse import urlparse
     from urllib.request import url2pathname
 
     if url.startswith("file:"):
         u = urlparse(url)
-        p = url2pathname(unquote(u.path))
+        # url2pathname decodes %xx itself. Decoding first breaks names with '#' or '?' (Python 3.14's url2pathname
+        # cuts a decoded '#' off as a fragment) and decodes a literal '%41' in a name twice.
+        p = url2pathname(u.path)
         if u.netloc and u.netloc != "localhost":  # file://server/share/...
             p = f"//{u.netloc}{p}"
         return Path(p)

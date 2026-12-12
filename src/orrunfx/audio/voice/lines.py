@@ -5,12 +5,17 @@ A **voice profile** (JSON, one per character, kept in the film folder) says what
 lines::
 
     {"name": "Guard 2", "kind": "background", "tts": {"instruct": "a gruff middle-aged man, bored"}}
-    {"name": "Mara",    "kind": "actor"}                                   # the take as recorded
+    {"name": "Mara",    "kind": "actor", "cleanup": true}                  # the take, cleaned up
     {"name": "Creature", "kind": "creature", "reference": "creature_ref.wav", "fx": "large_creature"}
 
-* actor: the recorded take, levelled.
+* actor: the recorded take, levelled. ``cleanup`` (``true`` or settings, see ``cleanup.py``) first removes rumble,
+  steady room noise and harsh esses from takes recorded at home; it runs before conversion for creatures too.
 * creature (or any profile with a ``reference``): the take converted to the reference voice (MeanVC), then the
   effects chain (``fx``: a preset name, a dict or a JSON file).
+* creature with ``tts`` instead of ``reference``: Qwen3-TTS speaks the line's text straight in the creature's
+  voice (``tts.ref_audio`` + ``tts.ref_text``, a designed voice clip you liked), then ``fx``. Measured on the 4090,
+  this matches the target voice far better than converting a take to a designed creature (speaker similarity 0.77
+  against 0.39), but the model performs the line, not the actor. A take, if given, is ignored.
 * background: no take needed; Qwen3-TTS speaks the line's text, cloning ``tts.ref_audio`` when given (one voice for
   the whole film) or designing a voice from ``tts.instruct``.
 
@@ -30,6 +35,7 @@ from pathlib import Path
 
 import numpy as np
 
+from . import cleanup as CL
 from . import fx as FX
 from .loudness import DIALOGUE_LUFS, normalise
 
@@ -49,6 +55,7 @@ class VoiceProfile:
     fx: str | dict | None = None
     tts: dict = field(default_factory=dict)
     loudness: float = DIALOGUE_LUFS
+    cleanup: bool | dict | None = None
     folder: Path = Path(".")
 
     @classmethod
@@ -58,7 +65,7 @@ class VoiceProfile:
             d = json.loads(p.read_text(encoding="utf-8"))
         except (OSError, ValueError) as e:
             raise LineError(f"cannot read voice profile {p}: {e}") from None
-        unknown = set(d) - {"name", "kind", "reference", "fx", "tts", "loudness"}
+        unknown = set(d) - {"name", "kind", "reference", "fx", "tts", "loudness", "cleanup"}
         if unknown:
             raise LineError(f"{p.name}: unknown keys {sorted(unknown)}")
         v = cls(**d, folder=p.parent)
@@ -68,12 +75,20 @@ class VoiceProfile:
     def check(self) -> None:
         if self.kind not in KINDS:
             raise LineError(f"{self.name}: kind must be one of {KINDS}")
-        if self.kind == "creature" and not self.reference:
-            raise LineError(f"{self.name}: a creature voice needs a reference clip to convert to")
+        if self.kind == "creature" and not (self.reference or self.tts.get("ref_audio")):
+            raise LineError(f"{self.name}: a creature voice needs a reference clip to convert to, or tts.ref_audio "
+                            "to speak its lines in")
+        if self.kind == "creature" and self.reference and self.tts:
+            raise LineError(f"{self.name}: give a creature either reference (convert the take) or tts (speak the "
+                            "text), not both")
         if self.kind == "background" and not (self.tts.get("instruct") or self.tts.get("ref_audio")):
             raise LineError(f"{self.name}: a background voice needs tts.instruct or tts.ref_audio")
         if self.fx is not None:
             FX.load_chain(self._path_or(self.fx))
+        try:
+            CL.settings(self.cleanup)
+        except CL.CleanupError as e:
+            raise LineError(f"{self.name}: {e}") from None
         if not -40 <= self.loudness <= -10:
             raise LineError(f"{self.name}: loudness target {self.loudness} LUFS is out of range")
 
@@ -139,9 +154,10 @@ def process_line(line: Line, voice: VoiceProfile, work: Path, converter=None, tt
 
     converter = converter or CV.convert
     tts = tts or T
-    if voice.kind == "background" and not line.take:
+    spoken = voice.kind == "creature" and not voice.reference
+    if (voice.kind == "background" and not line.take) or spoken:
         if not line.text.strip():
-            raise LineError(f"line {line.id}: a background line needs text")
+            raise LineError(f"line {line.id}: a {voice.kind} line spoken by TTS needs text")
         if voice.tts.get("ref_audio"):
             x, sr = tts.clone(line.text, voice.resolve(voice.tts["ref_audio"]), voice.tts.get("ref_text", ""),
                               voice.tts.get("language", "English"))
@@ -152,6 +168,10 @@ def process_line(line: Line, voice: VoiceProfile, work: Path, converter=None, tt
         if not line.take or not Path(line.take).is_file():
             raise LineError(f"line {line.id}: take {line.take!r} not found")
         src = Path(line.take)
+        if CL.settings(voice.cleanup):
+            raw, rsr = read_wav(src)
+            src = work / f"{line.id}.clean.wav"
+            write_wav(src, CL.clean(raw, rsr, voice.cleanup, voice.folder).astype(np.float32), rsr)
         if voice.reference:
             src = converter(src, voice.resolve(voice.reference), work / f"{line.id}.converted.wav")
         x, sr = read_wav(src)

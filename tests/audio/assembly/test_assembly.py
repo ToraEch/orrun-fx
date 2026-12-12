@@ -488,7 +488,13 @@ def test_url_to_path(url, want):
 def test_media_urls_round_trip_with_spaces_and_unicode(tmp_path):
     from orrunfx.audio.foley.timeline import media_url
 
-    f = tmp_path / "scène 12" / "line #1.wav"
-    f.parent.mkdir()
-    f.write_bytes(b"")
-    assert url_to_path(media_url(f), "/elsewhere") == f.resolve()
+    names = ["line #1.wav", "take 100%41.wav", "why?.wav", "a&b;c=d.wav"]
+    import os
+
+    if os.name == "nt":
+        names.remove("why?.wav")  # '?' isn't allowed in Windows file names
+    (tmp_path / "scène 12").mkdir()
+    for name in names:
+        f = tmp_path / "scène 12" / name
+        f.write_bytes(b"")
+        assert url_to_path(media_url(f), "/elsewhere") == f.resolve(), name
