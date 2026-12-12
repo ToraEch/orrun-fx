@@ -204,7 +204,10 @@ def _check_gas(scene, seen: set) -> None:
         for name in ("ambient", "cfl"):
             if getattr(d, name) <= 0:
                 raise ValueError(f"gas domain {d.name!r}: {name} must be above 0")
-        for name in ("dissipation", "cooling", "vorticity"):
+        for name in ("burn_rate", "flame_lifetime", "heat", "max_temperature"):
+            if getattr(d, name) <= 0:
+                raise ValueError(f"gas domain {d.name!r}: {name.replace('_', ' ')} must be above 0")
+        for name in ("dissipation", "cooling", "vorticity", "soot", "expansion", "turbulence", "ignition"):
             if getattr(d, name) < 0:
                 raise ValueError(f"gas domain {d.name!r}: {name} cannot be negative")
         check_choice(d.solver, SOLVERS, "solver")
@@ -222,6 +225,8 @@ def _check_gas(scene, seen: set) -> None:
             raise ValueError(f"gas source {g.name!r}: size must be above 0")
         if not 0.0 <= g.noise <= 1.0:
             raise ValueError(f"gas source {g.name!r}: noise is between 0 and 1")
+        if g.fuel < 0 or g.density < 0:
+            raise ValueError(f"gas source {g.name!r}: fuel and density cannot be negative")
         if g.noise_size <= 0:
             raise ValueError(f"gas source {g.name!r}: noise size must be above 0")
         check_choice(g.solver, SOLVERS, "solver")

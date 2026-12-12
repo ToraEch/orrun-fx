@@ -12,7 +12,8 @@ Code: `src/orrunfx/gas/` (engine) and `src/orrunfx/solvers/gas.py` (the adapter 
 | --- | --- | --- |
 | Sparse tile grid | Space is cut into 8 x 8 x 8 voxel tiles; only tiles with smoke, heat, fuel or a source hold memory. A tile is exactly an OpenVDB leaf node, so export is a copy. Tiles wake ahead of the gas and sleep behind it every step. | `gas/grid.py` |
 | Advection | Second-order Runge-Kutta back-trace plus a MacCormack correction with a limiter: sharp detail without overshoots. | `gas/ops.py` |
-| Forces | Ideal-gas buoyancy (hot gas rises by 1/T_ambient times its heat, in real kelvin), smoke weight, vorticity confinement masked to where smoke or heat is. | `gas/ops.py` |
+| Forces | Ideal-gas buoyancy from the exact density deficit dT / (T_ambient + dT), in real kelvin (the usual Boussinesq dT / T_ambient makes a 2000 K flame rise at 7 g; this stays under 1 g), smoke weight, vorticity confinement masked to where smoke or heat is, and moving curl-noise turbulence where it is hot. | `gas/ops.py`, `gas/combustion.py` |
+| Combustion | Fuel burns above an ignition temperature as a first-order reaction (exact per step, never burns more than there is), releasing heat, soot, visible flame with its own lifetime, and expansion that the pressure solve turns into billowing and blast. | `gas/combustion.py` |
 | Pressure | Conjugate gradients with a multigrid V-cycle preconditioner (MGPCG) on the sparse tiles: about 7 to 10 iterations whatever the grid size. Coarse levels are sparse tile grids too. | `gas/pressure.py` |
 | Boundaries | Closed sides are walls, open sides let gas leave; the outer layer of the active region is open air (pressure 0), so the solve and the velocity update always see the same faces. | `gas/ops.py` |
 | Sources | Spheres and boxes (posable, so they can ride on rigid bodies), "max" or "add" emission, moving Perlin noise, start and end frames. | `gas/sources.py` |
@@ -36,7 +37,8 @@ reaction and a large-scale wind force; nothing in the grid, advection or pressur
 ## Scene objects
 
 - `GasDomain`: the box of air, voxel size, closed sides (`-z` is the ground), ambient temperature, buoyancy,
-  smoke weight, vorticity, dissipation, cooling, wind, CFL and the most steps per frame.
+  smoke weight, vorticity, dissipation, cooling, wind, CFL and the most steps per frame; combustion
+  (ignition, burn rate, heat, max temperature, soot, flame lifetime, expansion) and turbulence (strength, size).
 - `GasSource`: shape, centre, size, density, temperature (kelvin above ambient), fuel, velocity, mode,
   noise, start and end frames.
 
@@ -65,8 +67,8 @@ upres trained on our own sims, NanoVDB quantized caches, and art direction with 
 
 ## Phases
 
-1. **Gas core (this PR):** sparse grid, advection, buoyancy, vorticity, MGPCG pressure, sources, VDB export.
-2. **Combustion:** fuel, burn, flame, heat release, expansion, soot.
+1. **Gas core (PR 77):** sparse grid, advection, buoyancy, vorticity, MGPCG pressure, sources, VDB export.
+2. **Combustion (built):** fuel, burn, flame, heat release, expansion, soot, turbulence.
 3. **Coupling:** rigid bodies and colliders push the gas; gas pushes light debris; sources ride on bodies;
    debris and cloth sample the gas velocity.
 4. **Preset nodes:** campfire, torch, explosion, smoke trail, thruster, spell bursts, as node-graph presets

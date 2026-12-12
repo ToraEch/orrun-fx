@@ -234,9 +234,8 @@ class GasSolver:
                 temp.zero_()
             if "density" not in self.channels:
                 dens.zero_()
-            lift = s.buoyancy / max(s.ambient, 1.0)
-            wp.launch(ops.k_buoyancy, n, [g.view, temp, dens, g["u"], g["v"], g["w"], wp.vec3(*s.gravity), lift,
-                                          s.smoke_weight, dt], device=d)
+            wp.launch(ops.k_buoyancy, n, [g.view, temp, dens, g["u"], g["v"], g["w"], wp.vec3(*s.gravity),
+                                          max(s.ambient, 1.0), s.buoyancy, s.smoke_weight, dt], device=d)
         if s.vorticity > 0.0:
             self._confinement_mask()
             wp.launch(ops.k_curl, n, [g.view, g["u"], g["v"], g["w"], g["cx"], g["cy"], g["cz"], g["cmag"]], device=d)
