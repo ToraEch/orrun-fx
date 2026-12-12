@@ -36,7 +36,7 @@ permissions:
 
 concurrency:
   group: pod-crash-gate-${{ github.event_name == 'push' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'push' }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}  # a running gate always finishes (tests/cloud/test_workflow_runs.py)
 
 env:
   RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
