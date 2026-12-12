@@ -74,7 +74,10 @@ def reference() -> str:
             lim = f"{_num(spec.min)} to {_num(spec.max)}"
             unit = f" {spec.unit}" if spec.unit else ""
             kind = "x, y, z" if spec.vector else ("whole number" if spec.integer else "number")
-            out.append(f"- `{k}` ({kind}, {lim}{unit}, default {_plain(t.defaults[k])}): {spec.label}"
+            if spec.choices:
+                kind, lim, unit = "one of " + ", ".join(spec.choices), "", ""
+            rng = f"{kind}, {lim}{unit}" if lim else kind
+            out.append(f"- `{k}` ({rng}, default {_plain(t.defaults[k])}): {spec.label}"
                        + (f". {spec.help}" if spec.help else ""))
         out.append("")
     out += ["## Presets", ""] + [f"- `{k}`: {p.description}" for k, p in PRESETS.items()]

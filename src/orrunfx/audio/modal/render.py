@@ -65,6 +65,12 @@ class SoundSettings:
     events: EventSettings = field(default_factory=EventSettings)
 
 
+def material_of(box) -> str:
+    """A box's acoustic material: its own tag, or the one nearest its density when the tag is auto."""
+    tag = getattr(box, "sound_material", "auto") or "auto"
+    return guess_material(box.density) if tag == "auto" else tag
+
+
 def guess_material(density: float) -> str:
     """The library material whose density is closest (in ratio) to ``density``."""
     return min(M.MATERIALS.values(), key=lambda m: abs(np.log(m.density / max(density, 1e-9)))).name
@@ -257,7 +263,7 @@ def simulate_and_render(scene, seconds: float, out_dir: str | Path, materials: d
 
     s = s or SoundSettings()
     t0 = time.perf_counter()
-    mats = {b.name: (materials or {}).get(b.name) or guess_material(b.density) for b in scene.rigid_boxes}
+    mats = {b.name: (materials or {}).get(b.name) or material_of(b) for b in scene.rigid_boxes}
     for name, m in mats.items():
         M.acoustic(m)  # unknown names fail before the sim runs
     sim = Simulation(scene, substeps=substeps)
@@ -365,4 +371,5 @@ def simulate_and_render(scene, seconds: float, out_dir: str | Path, materials: d
 
 
 __all__ = ["SoundSettings", "SoundEvent", "box_models", "render", "simulate_and_render", "write_stems", "guess_material",
+           "material_of",
            "floor_model", "excite", "spectral_centroid"]

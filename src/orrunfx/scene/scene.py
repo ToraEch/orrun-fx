@@ -60,6 +60,7 @@ class RigidBox:
     density: float = 1000.0  # kg/m^3
     velocity: Vec3 = (0.0, 0.0, 0.0)
     solver: str = "rigid"
+    sound_material: str = "auto"  # acoustic material for the sound engine; auto = nearest by density
 
 
 @dataclass

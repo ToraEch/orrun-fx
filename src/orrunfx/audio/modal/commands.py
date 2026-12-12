@@ -24,12 +24,12 @@ class SoundCommands:
     def object_modes(self, name: str, material: str | None = None, max_modes: int = 16) -> dict:
         """Vibration modes of a rigid box: frequencies (Hz), damping ratios and ring times (s).
 
-        ``material`` is an acoustic material (default: the one nearest the box's density)."""
+        ``material`` is an acoustic material (default: the box's sound_material, or the one nearest its density)."""
         from ...core.commands import CommandError
         from ...scene.scene import RigidBox
         from .materials import acoustic
         from .model import compute_cached
-        from .render import SoundSettings, box_mesh, guess_material
+        from .render import SoundSettings, box_mesh, material_of
 
         obj = self._find(name)
         if not isinstance(obj, RigidBox):
@@ -37,7 +37,7 @@ class SoundCommands:
         if not (1 <= max_modes <= 256):
             raise CommandError("max_modes must be between 1 and 256")
         try:
-            mat = acoustic(material or guess_material(obj.density))
+            mat = acoustic(material or material_of(obj))
         except (KeyError, ValueError) as e:
             raise CommandError(str(e)) from None
         s = SoundSettings(max_modes=max_modes)
@@ -55,8 +55,8 @@ class SoundCommands:
         Writes one 48 kHz 32-bit float WAV stem per rigid box (pressure in pascals at 1 m, or at
         ``listener`` with distance and delay), mix.wav, events.json / events.csv (every impact,
         slide and roll) and markers.csv (REAPER markers) into ``out_dir`` (a new temp folder if empty).
-        ``materials`` maps box names to acoustic materials (see list_sound_materials); others are
-        guessed from density. Hits ring the objects, add a contact click and thud the floor (its own
+        ``materials`` maps box names to acoustic materials (see list_sound_materials); others use their
+        ``sound_material`` (set it with set_param or a Sound Material node) or are guessed from density. Hits ring the objects, add a contact click and thud the floor (its own
         stem; ``floor_material`` such as concrete or wood, ``floor=False`` for none); slides and drags
         scrape. Fluids make bubble sound (pours, splashes, bodies plunging in) as their own stem. ``room`` (booth, room, workshop, hangar) also writes mix_room.wav with a preview reverb.
         The scene and any running simulation are not changed."""

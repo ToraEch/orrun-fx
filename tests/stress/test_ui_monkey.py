@@ -162,6 +162,9 @@ def a_edit_param(r, w):
 
     key = r.choice([k for k in obj if P.spec(obj["kind"], k)])
     spec = P.spec(obj["kind"], key)
+    if spec.choices:  # a drop-down: a listed pick, or now and then one that must be refused
+        w._edit(name, key, None, r.choice(spec.choices) if r.random() < 0.9 else "teapot")
+        return
     value = r.uniform(spec.soft_min, spec.soft_max)
     if r.random() < 0.1:
         value = spec.max * 10 if spec.max != float("inf") else 1e9  # past the limit: must be refused, not crash
@@ -240,7 +243,7 @@ def a_node_param(r, w):
     t = G.NODE_TYPES[node["type"]]
     key = r.choice(list(t.params))
     spec = t.params[key]
-    value = r.uniform(spec.soft_min, spec.soft_max)
+    value = r.choice(spec.choices) if spec.choices else r.uniform(spec.soft_min, spec.soft_max)
     w.node_view.select_node(k)
     w._on_graph_node(k)
     w._edit("__node__:" + k, key, r.choice("xyz") if spec.vector else None, value)

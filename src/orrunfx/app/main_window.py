@@ -16,6 +16,7 @@ from PySide6.QtCore import QEvent, QSize, Qt, QThread, QTimer, Signal
 from PySide6.QtGui import QAction, QActionGroup, QColor, QCursor, QKeySequence
 from PySide6.QtWidgets import (
     QButtonGroup,
+    QComboBox,
     QDockWidget,
     QDoubleSpinBox,
     QFileDialog,
@@ -88,7 +89,8 @@ TOOLS = (("select", "select_set", "Select  (W): click an object"),
 SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim"}
 # Object properties grouped into panels, as Blender groups Transform, Physics...
 PANELS = {
-    "rigid_box": (("Transform", ("position", "half_extents")), ("Rigid Body", ("density", "velocity"))),
+    "rigid_box": (("Transform", ("position", "half_extents")), ("Rigid Body", ("density", "velocity")),
+                  ("Sound", ("sound_material",))),
     "fluid_block": (("Domain", ("lo", "hi")), ("Fluid", ("spacing", "density", "viscosity"))),
 }
 
@@ -1397,7 +1399,15 @@ class MainWindow(QMainWindow):
         row = 0
         for key in keys:
             spec = self._spec(kind, owner, key) or P.ParamSpec(key, vector=isinstance(values[key], list))
-            if spec.vector:
+            if spec.choices:
+                lab = QLabel(spec.label)
+                lab.setObjectName("fieldLabel")
+                lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
+                lab.setToolTip(spec.help)
+                grid.addWidget(lab, row, 0)
+                grid.addWidget(self._choice(owner, key, values[key], spec), row, 1)
+                row += 1
+            elif spec.vector:
                 for i, (axis, v) in enumerate(zip("XYZ", values[key], strict=False)):
                     lab = QLabel(f"{spec.label} {axis}" if i == 0 else axis)
                     lab.setObjectName("fieldLabel")
@@ -1501,6 +1511,14 @@ class MainWindow(QMainWindow):
             s.setSuffix(f" {spec.unit}")
         s.editingFinished.connect(lambda: self._edit(name, key, axis, s.value()))
         return s
+
+    def _choice(self, name, key, value, spec: P.ParamSpec) -> QComboBox:
+        c = QComboBox()
+        c.addItems(list(spec.choices))
+        c.setCurrentText(str(value))
+        c.setToolTip(spec.help)
+        c.currentTextChanged.connect(lambda text: self._edit(name, key, None, text))
+        return c
 
     def _edit(self, name, key, axis, value) -> None:
         settings = name == "__settings__"

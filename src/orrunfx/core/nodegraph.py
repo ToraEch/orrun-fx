@@ -37,6 +37,8 @@ from . import params as P
 from .params import ParamSpec
 
 COUPLING_MODES = ("one_way", "lagged", "strong")
+# parameters added after graphs were first saved: a file without them gets the default
+ADDED_PARAMS = {"rigid_box": ("sound_material",)}
 SOLVER_KINDS = ("rigid", "fluid")
 
 
@@ -182,10 +184,11 @@ def _check_box(ctx, lo, hi) -> None:
 @node("rigid_box", "Rigid Box", "source", "geometry", outputs=[OBJ_OUT], makes="rigid_box",
       params=P.SPECS["rigid_box"],
       defaults={"position": (0.0, 0.0, 0.5), "half_extents": (0.06, 0.06, 0.06), "density": 800.0,
-                "velocity": (0.0, 0.0, 0.0)})  # fmt: skip
+                "velocity": (0.0, 0.0, 0.0), "sound_material": "auto"})  # fmt: skip
 def _rigid_box(ctx, inputs, p):
     """One rigid box, named after the node."""
-    box = RigidBox(ctx.node_id, p["position"], p["half_extents"], p["density"], p["velocity"])
+    box = RigidBox(ctx.node_id, p["position"], p["half_extents"], p["density"], p["velocity"],
+                   sound_material=p["sound_material"])
     return {"objects": Bundle(rigid_boxes=(box,), makers=((ctx.node_id, ctx.node_id),))}
 
 
@@ -296,6 +299,14 @@ def _set_density(ctx, inputs, p):
     """Give every object on the wire the same density."""
     return {"objects": _need(inputs, "objects", ctx).map(box=lambda b: replace(b, density=p["density"]),
                                                          fluid=lambda f: replace(f, density=p["density"]))}
+
+
+@node("sound_material", "Sound Material", "modify", "attribute", inputs=[OBJ_IN], outputs=[OBJ_OUT],
+      params={"material": P.SPECS["rigid_box"]["sound_material"]}, defaults={"material": "steel"})
+def _sound_material(ctx, inputs, p):
+    """Say what everything on the wire sounds like when it hits, slides or rolls (steel, wood, glass...).
+    The sound engine reads it; the simulation does not."""
+    return {"objects": _need(inputs, "objects", ctx).map(box=lambda b: replace(b, sound_material=p["material"]))}
 
 
 # -- solvers and output -------------------------------------------------------------------------
@@ -487,6 +498,8 @@ class Graph:
             if n.get("type") not in NODE_TYPES:
                 raise GraphError(f"node {k!r} has unknown type {n.get('type')!r}")
             t = NODE_TYPES[n["type"]]
+            for p in ADDED_PARAMS.get(n["type"], ()):
+                n.setdefault("params", {}).setdefault(p, _plain(t.defaults[p]))
             if set(n.get("params", {})) != set(t.params):
                 raise GraphError(f"node {k!r}: parameters {sorted(n.get('params', {}))} do not match {sorted(t.params)}")
             for p, v in n["params"].items():
@@ -640,7 +653,8 @@ def graph_from_scene(scene: Scene) -> dict:
 
     for b in scene.rigid_boxes:
         g.add_node("rigid_box", b.name, {"position": b.position, "half_extents": b.half_extents,
-                                         "density": b.density, "velocity": b.velocity}, [0.0, 0.0])
+                                         "density": b.density, "velocity": b.velocity,
+                                         "sound_material": b.sound_material}, [0.0, 0.0])
     for f in scene.fluids:
         g.add_node("fluid_block", f.name, {"lo": f.lo, "hi": f.hi, "spacing": f.spacing, "density": f.density,
                                            "viscosity": f.viscosity}, [0.0, 0.0])
