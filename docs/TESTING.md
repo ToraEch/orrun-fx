@@ -71,18 +71,31 @@ CI should not need a person, or a Claude thread, to nurse it. What does the nurs
   rejects a raw `assert time.time() - t < N`. A loop that waits for something with a deadline is fine.
 - **CI Python is 3.12/3.13 only**, from setup-python or uv, never a machine's own Python (the PC has 3.14,
   where some dependencies have no wheels). apt installs retry three times (mirrors sometimes answer 403).
-- **The CI doctor** (`.github/workflows/ci-doctor.yml`, `src/orrunfx/cloud/ci_doctor.py`), every 15 minutes
-  on GitHub's runners:
+- **The CI doctor** (`.github/workflows/ci-doctor.yml`, `src/orrunfx/cloud/ci_doctor.py`) runs on GitHub's
+  runners every 15 minutes, on every merge to main, and at the end of every `tests` run (its last job wakes
+  the doctor). GitHub's cron never fired in this repo until December 2026, so the schedule alone can't be
+  trusted. Each tick it:
   - cancels a run whose job is far past its usual time (2.5x its median, at least 20 minutes over) and re-runs
     it once;
   - re-runs once a run that failed for an outside reason: a lost runner, apt or download errors, a pod that did
     not start, a crash (exit 137/139/134). A test that is still red after pytest's own rerun is a real failure
     and is not retried;
   - opens the `flaky` issues above;
-  - keeps one `CI broken on main` issue (label `ci-broken`) naming the failing tests while main is red, and
-    closes it when main is green again;
+  - keeps one `CI broken on main` issue (label `ci-broken`) while **any** workflow's newest finished run on
+    main is red: failing tests, a failed build or install step, or a workflow file so invalid it never started
+    (it then shows up under its path instead of its name). The issue lists each red workflow and why, and is
+    closed when all of them are green again;
+  - starts a nightly workflow by hand (`tests`, `gpu-tests` with `nightly`, `ui-stress`, `mutation`) when its
+    last nightly run is over 26 hours old, so a schedule that doesn't fire can't silently skip the nightly
+    tests;
   - once a day writes a short report (green first try, green after retry, failures by cause, stuck jobs,
     queue wait, PR run time, quarantined tests) to the `CI health` issue.
+- **A running check on main always finishes.** On a pull request a newer commit cancels the older run; on main
+  only a run still *waiting* is replaced by the newer merge (one at a time per workflow). Cancelling running
+  main runs at every merge left main with no finished `tests` or `gpu-tests` result for hours.
+- **Workflow files are checked before they land** (`tests/cloud/test_workflow_runs.py`): every workflow has a
+  name, and expressions only use contexts GitHub allows at that key (for example no `runner.temp` in a job's
+  `env`; set it in a step through `$GITHUB_ENV` instead).
   Try it by hand: `GITHUB_TOKEN=... python -m orrunfx.cloud.ci_doctor tick --repo ToraEch/orrun-fx --dry-run`
   or `... report --hours 24`.
 

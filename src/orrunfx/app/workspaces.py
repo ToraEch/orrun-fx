@@ -6,8 +6,8 @@ shows in the viewport, and a colour that tells you where you are. The main windo
 adding a workspace means adding a row (see docs/WORKSPACES.md).
 
 Characters have two first-class pipelines on one shared core (docs/characters/orrun-fx-merge-plan.md):
-the **Poly** workspace works on the posed mesh (Cycles, Substance, cloth colliders) and the **Splat**
-workspace on the posed surfels (splat renderer, painter, field modeling). The body, its shape, pose,
+the **Poly** workspace works on the posed mesh (Cycles, Paint on UDIM maps, cloth colliders) and the **Splat**
+workspace on the posed surfels (splat renderer, Paint on surfels, field modeling). The body, its shape, pose,
 skin and fat sim are the same object in both, so switching never copies or converts anything; it only
 changes what you look at and which tools are at hand.
 """
@@ -24,9 +24,9 @@ SHOW_MODES = (("mesh", "outliner_ob_mesh", "Mesh", "Show characters as their pos
 
 PIPELINES = {
     "poly": {"label": "Poly", "token": "pipe.poly", "icon": "outliner_ob_mesh", "output": "Posed mesh",
-             "uses": "Cycles finals, Substance texturing, cloth colliders"},
+             "uses": "Cycles finals, Paint (UDIM maps), cloth colliders"},
     "splat": {"label": "Splat", "token": "pipe.splat", "icon": "outliner_ob_pointcloud", "output": "Posed surfels",
-              "uses": "splat renderer, Splat Painter, field modeling"},
+              "uses": "splat renderer, Paint (surfels), field modeling"},
 }  # fmt: skip
 
 
@@ -45,12 +45,12 @@ class Workspace:
 
 WORKSPACES: tuple[Workspace, ...] = (
     Workspace("Layout", "view3d", "Build and simulate the scene: objects, nodes and the timeline",
-              ("Outliner", "Properties", "Activity", "Agent", "Node Editor"), shortcut="Ctrl+1"),
+              ("Outliner", "Properties", "Activity", "Agent", "Node Editor", "Spreadsheet"), shortcut="Ctrl+1"),
     Workspace("Character", "outliner_ob_armature",
               "Make characters: shape the body and face, pick hero or background, make background batches",
               ("Outliner", "Character", "Create"), group="character", shortcut="Ctrl+2"),
     Workspace("Poly", "outliner_ob_mesh",
-              "Characters as polygon meshes: the posed mesh for Cycles finals, Substance and cloth colliders",
+              "Characters as polygon meshes: the posed mesh for Cycles finals, Paint and cloth colliders",
               ("Outliner", "Character", "Properties"), group="character", pipeline="poly", show="mesh",
               shortcut="Ctrl+3"),
     Workspace("Splat", "outliner_ob_pointcloud",
@@ -60,7 +60,7 @@ WORKSPACES: tuple[Workspace, ...] = (
     Workspace("Cloth", "mod_cloth", "Cloth workspace arrives with cloth in the viewport", (), group="shot",
               enabled=False),
     Workspace("FX", "mod_physics", "Effects: the node network and its parameters",
-              ("Outliner", "Properties", "Agent", "Node Editor"), group="shot", shortcut="Ctrl+5"),
+              ("Outliner", "Properties", "Agent", "Node Editor", "Spreadsheet"), group="shot", shortcut="Ctrl+5"),
     Workspace("Review", "render_animation", "Watch the shot: the viewport and timeline only", (), group="shot",
               shortcut="Ctrl+6"),
 )

@@ -137,3 +137,11 @@ Texture artists already think in layers, masks and generators, so the model is f
 - Shadows and SSS in the lit preview, as soon as the shared renderer has them.
 - Densify field-model surfels under fine strokes, and stretch-aware density on posed skin.
 - Thickness bake and subsurface once the renderer has SSS.
+
+## Meshes too: one stack, two kinds of sample (Paint phase 1)
+
+The same engine now paints polygon meshes. `TexelScene` (`paint/texels.py`) turns every covered texel of a mesh's UDIM tiles into a paint sample with a position, a tangent frame, a uv and a one-texel footprint, so all layers, masks, smart materials and brushes run on meshes unchanged. Mesh projects bake on the mesh (curvature, AO, cavity, thickness, position, world normal) and export UDIM maps (`paint_export_maps`: EXR linear or PNG, padded islands, tangent-space normals). `paint/exr.py` reads and writes EXR itself (NONE/ZIPS/ZIP scanline, half/float).
+
+`PaintLink` (`paint/sync.py`) keeps a mesh and its splats painted alike: layers are paired by `meta.uid`, strokes and projections go to both through the same view, one-sided paint is carried across by a normal-aware resampler (`push`), mesh bakes can drive both (`share_bakes`), and `parity()` reports how far the two results differ. Surfels get the mesh's uvs, so the `udim` fill source and `udim` mask (UDIM maps such as AI painted albedo and its confidence) reach them too. AI layers are ordinary layers with `meta.made_by = "ai"` and a `recipe`.
+
+Demo and screenshots: `python scripts/paint_parity_demo.py --out-dir out/paint_parity`. Feature checklist and phases: [../PAINTER_PARITY.md](../PAINTER_PARITY.md).

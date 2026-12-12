@@ -2,7 +2,7 @@
 
 This maps what the reference tools do to the Orrun FX roadmap, so nothing important is missed. It is built from the tools' **public documentation and release notes only** (links at the end). No binaries were inspected.
 
-Garment features (Marvelous Designer) have their own checklist, [GARMENT_PARITY.md](GARMENT_PARITY.md), kept by the cloth work, and are not repeated here.
+Garment features (Marvelous Designer) have their own checklist, [GARMENT_PARITY.md](GARMENT_PARITY.md), kept by the cloth work, and are not repeated here. Texture painting (Substance 3D Painter, for meshes and splats) has its own checklist too, [PAINTER_PARITY.md](PAINTER_PARITY.md).
 
 ## How to read it
 
@@ -25,8 +25,8 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Feature | What it is | Orrun FX | Phase |
 | --- | --- | --- | --- |
 | Procedural node graph with lazy cooking | Every step is a node; only dirty nodes re-cook | **Covered** (core cook engine) | 1 |
-| Attributes on points, prims, vertices, detail | Any data on any element, flowing between nodes | **Add**: attribute model on geometry with typed point / prim / detail attributes in Warp arrays | 2 |
-| Groups | Named subsets of points or prims used by any node | **Add** with attributes | 2 |
+| Attributes on points, prims, vertices, detail | Any data on any element, flowing between nodes | **Covered**: typed point / vertex / prim / detail attributes ([GEOMETRY.md](GEOMETRY.md)) | 2 |
+| Groups | Named subsets of points or prims used by any node | **Covered**: point, vertex and prim groups; numbers and `!name` in group fields | 2 |
 | Wrangles (VEX snippets) | Write a few lines of code per point inside a node | **Better**: Warp kernel wrangle node, compiled to GPU, plus "describe it in words" so an agent writes the kernel | 2 |
 | VOPs (visual programming) | Node-based version of wrangles | **Add** later; agents and wrangles cover most use first | 4 |
 | For-each loops and compile blocks | Run a sub-network per piece, fast | **Add**: for-each subnet node | 2 |
@@ -35,7 +35,7 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Keyframes and animation curves on any parameter | Animate stiffness, wind, emission rate | **Add**: keyframable parameters with a curve editor | 2 |
 | Takes | Variations of parameter values in one scene | **Covered** by wedging and scene version control | 2 |
 | Viewport handles and tool states | Drag gizmos in the viewport to edit parameters | **Add**: handles for transforms, emitters, pins, fracture centres | 2 |
-| Spreadsheet (geometry inspector) | Table of every attribute value | **Add** | 2 |
+| Spreadsheet (geometry inspector) | Table of every attribute value | **Covered**: Spreadsheet panel, `get_geometry` for agents | 2 |
 | Modeling SOPs (PolyExtrude, Boolean, Quad Remesh, Subdivide) | General modeling | **Blender** for modeling. **Add** only the few that sims need: boolean, remesh, tetrahedralize, VDB from mesh, scatter, smooth | 2 |
 | Heightfield terrain tools | Terrain generation and erosion | **Skip** for now (Blender or World Creator); revisit for Orrun landscapes | later |
 | CHOPs (motion channels) | Signal processing on animation | **Skip**; a few filters (smooth, lag, noise) on parameters cover it | later |
@@ -69,7 +69,7 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Grains | Particle sand and gravel with friction | **Covered** by MPM Lite (better for large volumes) | 4 |
 | Vellum fluids | Small-scale PBD liquids | **Skip**; FLIP and MPM cover it | n/a |
 | Rest-shape blending and target animation | Blend cloth toward animated shapes | **Add**: soft targets on cloth and soft bodies | 2 |
-| ML deformer (trained on sims) | Fast learned deformation for many shots | **Better**: NeDO is already learned cloth; add a "train a fast model from my sims" node later | 5 |
+| ML deformer (trained on sims) | Fast learned deformation for many shots | **In progress**: Orrun Drape, our own small drape network trained on our ZOZO sims (instant garment preview, ZOZO for finals; [NEURAL_CLOTH.md](NEURAL_CLOTH.md)). Training on your own sims comes in phase N4 | 5 |
 
 ## 4. Houdini: RBD and destruction
 
@@ -150,7 +150,7 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Solaris / LOPs (USD stage editing) | Layout, lighting and look dev in USD | **Blender** for layout and lighting. Orrun FX writes clean USD layers that Blender or any USD tool opens | 1 to 3 |
 | Karma renderer | Production renderer | **Blender** (Cycles) for finals. An experimental splat-and-mesh path tracer is being built alongside (see ROADMAP), kept separate until it beats Cycles on our shots | n/a |
 | Copernicus (GPU image and texture nodes) | 2D GPU compositing and texture work | **Add**, narrower: the built-in painter (poly and splat, Substance-class) needs GPU texture nodes for masks, generators, blur, curvature and bakes. Build those as a 2D node set shared by the painter and the flipbook; full compositing stays out | 3 |
-| ML training nodes (ML Deformer, Neural Point Surface); ONNX inference over 2 GB, SAM2 masks, MoGe depth (H22) | Train and run models inside the app | **Add**, sooner: an ONNX inference node (runs our own shipped models, such as the neural cloth trained on our ZOZO drapes) and "train from my sims" nodes. SAM2-style masks help the painter's region masks | 2 to 5 |
+| ML training nodes (ML Deformer, Neural Point Surface); ONNX inference over 2 GB, SAM2 masks, MoGe depth (H22) | Train and run models inside the app | **Add**, sooner: an ONNX inference node (runs our own shipped models, such as the neural cloth trained on our ZOZO drapes) and "train from my sims" nodes. **In progress**: Orrun Drape, `orrunfx-drape gen/train` ([NEURAL_CLOTH.md](NEURAL_CLOTH.md)); its network runs on numpy, so it needs no ONNX runtime. SAM2-style masks help the painter's region masks | 2 to 5 |
 | APEX / KineFX rigging | Procedural rigging | **Blender** for custom rigs. Characters made in Orrun FX already carry their own skeleton (MHR), so **Add** retargeting of mocap and Blender actions onto it | 3 |
 | Theme editor, searchable preferences, rich tooltips (H22) | UI polish | **Covered** in [UI_DESIGN.md](UI_DESIGN.md); **Add** user themes and searchable prefs | 2 |
 | Visual ramp and colour picker editing (H22) | Edit ramps in place | **Add**: ramp widget used by every node with a ramp | 2 |

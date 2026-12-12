@@ -52,9 +52,11 @@ permissions:
   actions: read  # to see which jobs are already queued for the local 4090
 
 concurrency:
-  # PR runs replace older runs of the same PR; every other run gets its own group, so none waits behind another
-  group: gpu-tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
-  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+  # PR runs replace older runs of the same PR. On main a running check always finishes and the newest merge
+  # replaces only a waiting one (cancelling running ones left main with no GPU result for hours). The nightly
+  # and hand-started runs get their own groups, so a merge never knocks them out.
+  group: gpu-tests-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
