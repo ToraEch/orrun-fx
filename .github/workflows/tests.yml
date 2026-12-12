@@ -18,6 +18,7 @@ concurrency:
 permissions:
   contents: read
   pull-requests: read  # list a PR's files (docs-only check)
+  issues: read  # open `flaky` issues = quarantined tests (orrunfx.cloud.ci_doctor)
   actions: read  # pick-ci reads the job queue for the PC's spare runner
 
 jobs:
@@ -29,10 +30,22 @@ jobs:
     # LICENSE). A skipped job counts as passed for branch protection, so such PRs merge in a minute.
     name: plan (docs-only? Windows runner)
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       windows: ${{ steps.pick.outputs.windows }}
       code: ${{ steps.files.outputs.code }}
+      quarantine: ${{ steps.quarantine.outputs.ids }}
     steps:
+      - id: quarantine
+        # tests with an open `flaky` issue (titled "Flaky test: <test id>", opened by the CI doctor) are skipped
+        # on pull requests and still run nightly; closing the issue ends it (docs/TESTING.md "Self-healing CI")
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          ids=$(gh api "repos/${{ github.repository }}/issues?state=open&labels=flaky&per_page=100" \
+            --jq '.[] | select(.pull_request | not) | .title | select(startswith("Flaky test: ")) | ltrimstr("Flaky test: ")' || true)
+          { echo "ids<<QUARANTINE_EOF"; echo "$ids"; echo "QUARANTINE_EOF"; } >> "$GITHUB_OUTPUT"
+          [ -z "$ids" ] || { echo "Quarantined on this PR (run nightly):"; echo "$ids"; }
       - id: files
         env:
           GH_TOKEN: ${{ github.token }}
@@ -59,6 +72,7 @@ jobs:
     # Matrix jobs must run (not be skipped) to report their check names; on docs-only PRs every step skips.
     needs: where
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45  # usually 12-20 minutes
     strategy:
       fail-fast: false
       matrix:
@@ -66,6 +80,12 @@ jobs:
         python: ["3.12", "3.13"]
     env:
       QT_QPA_PLATFORM: offscreen
+      ORRUNFX_QUARANTINE: ${{ needs.where.outputs.quarantine }}
+      # speed limits fail only on the nightly run; on PRs they warn (tests/orrunfx_testing.check_speed)
+      ORRUNFX_STRICT_TIMING: ${{ github.event_name == 'schedule' && '1' || '' }}
+      # one rerun of a failed test (a pass then is reported as flaky); a hung test fails after 10 minutes
+      # and dumps its stacks instead of holding the runner
+      PYTEST_CI: --reruns 1 --timeout=600 --timeout-method=thread
     steps:
       - uses: actions/checkout@v4
         if: needs.where.outputs.code == 'true'
@@ -76,7 +96,8 @@ jobs:
           cache: pip
       - name: Qt system libraries
         if: needs.where.outputs.code == 'true'
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3
+        # mirrors sometimes answer 403/5xx for a minute: retry instead of failing the job
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && for i in 1 2 3; do sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 libegl1 libgl1 libxkbcommon0 libfontconfig1 libdbus-1-3 && break; [ "$i" = 3 ] && exit 1; sleep 30; done
       - name: Install
         if: needs.where.outputs.code == 'true'
         run: python -m pip install -e ".[dev]"
@@ -94,14 +115,14 @@ jobs:
         env:
           WARP_CACHE_PATH: ${{ runner.temp }}/warp-cache
           COV: ${{ matrix.python == '3.13' && '--cov=orrunfx --cov-report=' || '' }}
-        run: python -m pytest -q -n auto --dist loadgroup --durations=15 -m "not serial" $COV
+        run: python -m pytest -q -n auto --dist loadgroup --durations=15 $PYTEST_CI -m "not serial" $COV
         shell: bash
       - name: Timing-sensitive tests (alone, so other tests cannot slow them)
         if: needs.where.outputs.code == 'true'
         env:
           WARP_CACHE_PATH: ${{ runner.temp }}/warp-cache
           COV: ${{ matrix.python == '3.13' && '--cov=orrunfx --cov-append --cov-report=term-missing --cov-report=xml --cov-fail-under=80' || '' }}
-        run: python -m pytest -q -m serial $COV
+        run: python -m pytest -q $PYTEST_CI -m serial $COV
         shell: bash
       - name: Golden image differences
         if: failure()
@@ -121,6 +142,8 @@ jobs:
     # Same check names as before ("windows-latest / Python 3.x"): main's branch protection requires them.
     name: windows-latest / Python ${{ matrix.python }}
     needs: where
+    # a full Windows run takes about 25 minutes; a hung test must not hold the PC's runner for GitHub's 6 hours
+    timeout-minutes: 60
     # Docs-only PRs: the steps are skipped, so a cheap Linux runner reports the required check names.
     runs-on: ${{ needs.where.outputs.code == 'true' && fromJSON(needs.where.outputs.windows) || 'ubuntu-latest' }}
     strategy:
@@ -129,6 +152,9 @@ jobs:
         python: ${{ fromJSON(github.event_name == 'pull_request' && '["3.13"]' || '["3.12", "3.13"]') }}
     env:
       QT_QPA_PLATFORM: offscreen
+      ORRUNFX_QUARANTINE: ${{ needs.where.outputs.quarantine }}
+      ORRUNFX_STRICT_TIMING: ${{ github.event_name == 'schedule' && '1' || '' }}
+      PYTEST_CI: --reruns 1 --timeout=600 --timeout-method=thread
     defaults:
       run:
         shell: bash
@@ -163,15 +189,19 @@ jobs:
         if: needs.where.outputs.code == 'true'
         env:
           WARP_CACHE_PATH: ${{ runner.temp }}/warp-cache
+          # CPU check: on the PC hide the RTX 4090, so xdist workers don't each open a CUDA context
+          # beside the GPU runner's job, and the PC runs the same CPU paths as GitHub's Windows machines.
+          CUDA_VISIBLE_DEVICES: ${{ runner.environment == 'self-hosted' && '-1' || '' }}
           # quick check on PRs (no slow simulations); main and the nightly run it all
           QUICK: ${{ github.event_name == 'pull_request' && 'not slow and ' || '' }}
-        run: python -m pytest -q -n auto --dist loadgroup --durations=15 -m "${QUICK}not serial"
+        run: python -m pytest -q -n auto --dist loadgroup --durations=15 $PYTEST_CI -m "${QUICK}not serial"
       - name: Timing-sensitive tests (alone, so other tests cannot slow them)
         if: needs.where.outputs.code == 'true'
         env:
           WARP_CACHE_PATH: ${{ runner.temp }}/warp-cache
+          CUDA_VISIBLE_DEVICES: ${{ runner.environment == 'self-hosted' && '-1' || '' }}
           QUICK: ${{ github.event_name == 'pull_request' && 'not slow and ' || '' }}
-        run: python -m pytest -q -m "${QUICK}serial"
+        run: python -m pytest -q $PYTEST_CI -m "${QUICK}serial"
       - name: Golden image differences
         if: failure()
         uses: actions/upload-artifact@v4
@@ -187,6 +217,7 @@ jobs:
     needs: where
     if: needs.where.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 30  # usually 8-11 minutes
     env:
       ZOZO_COMMIT: 950c2ff28af056ed07ce277ff2f9f6e071d9de15
       ORRUNFX_ZOZO_ROOT: ${{ github.workspace }}/zozo
@@ -216,7 +247,7 @@ jobs:
       - name: Install
         run: python -m pip install -e ".[dev,zozo]"
       - name: ZOZO tests
-        run: python -m pytest -q -m zozo tests/cloth tests/solvers  # ZOZO tests live here; tests/app needs Qt libs these jobs lack
+        run: python -m pytest -q --reruns 1 --timeout=900 -m zozo tests/cloth tests/solvers  # ZOZO tests live here; tests/app needs Qt libs these jobs lack
 
   blender:
     # Final renders go through Blender: build a scene from a small cache and render a frame with Cycles
@@ -225,6 +256,7 @@ jobs:
     needs: where
     if: needs.where.outputs.code == 'true'
     runs-on: ubuntu-latest
+    timeout-minutes: 15  # usually 1 minute
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -232,11 +264,11 @@ jobs:
           python-version: "3.13"
           cache: pip
       - name: Blender's system libraries
-        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update && sudo apt-get install -y libegl1 libgl1 libxi6 libxkbcommon0 libsm6 libxrender1 libxxf86vm1 libxfixes3
+        run: sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && for i in 1 2 3; do sudo apt-get update -o Acquire::Retries=3 && sudo apt-get install -y -o Acquire::Retries=3 libegl1 libgl1 libxi6 libxkbcommon0 libsm6 libxrender1 libxxf86vm1 libxfixes3 && break; [ "$i" = 3 ] && exit 1; sleep 30; done
       - name: Install
-        run: python -m pip install "bpy==5.3.*" numpy pytest && python -m pip install --no-deps -e .
+        run: python -m pip install "bpy==5.3.*" numpy pytest pytest-rerunfailures pytest-timeout && python -m pip install --no-deps -e .
       - name: Render tests
-        run: python -m pytest -q tests/render tests/core/test_cache.py
+        run: python -m pytest -q --reruns 1 --timeout=600 tests/render tests/core/test_cache.py
 
   audio:
     # Set acoustics with the real engines: Steam Audio (pinned, fetched and cached) and Blender's bpy module
@@ -245,6 +277,7 @@ jobs:
     needs: where
     if: needs.where.outputs.code == 'true'
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 25  # usually 3-8 minutes
     strategy:
       fail-fast: false
       matrix:
@@ -267,4 +300,4 @@ jobs:
       - name: Fetch Steam Audio
         run: orrunfx-audio fetch-steam-audio
       - name: Audio tests (with the slow million-triangle checks)
-        run: python -m pytest -q tests/audio
+        run: python -m pytest -q --reruns 1 --timeout=900 tests/audio

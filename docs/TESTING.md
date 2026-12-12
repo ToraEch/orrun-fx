@@ -42,6 +42,7 @@ protection requires only the checks every pull request reports; a skipped instal
 
 CI runs the suite in parallel with pytest-xdist, one worker per core. Tests marked `serial` measure time or
 speed (soak, huge scenes, "the UI never blocks"), so they run alone afterwards where nothing else slows them.
+On pull requests their speed limits only warn (see "Self-healing CI").
 ZOZO tests share one worker, because ZOZO runs one simulation per machine at a time. Coverage is measured on
 one CI job only (it slows a run by about a fifth), and compiled Warp kernels are cached between CI runs.
 No test is skipped to save time.
@@ -49,6 +50,46 @@ No test is skipped to save time.
 Every night the whole suite also runs in a new shuffled order (pytest-randomly, seeded with the run
 number), so a test that only passes after another one shows up. CI fails if line coverage drops
 below 80% (measured without the ZOZO, Blender and GPU jobs, which test their code separately).
+
+## Self-healing CI
+
+CI should not need a person, or a Claude thread, to nurse it. What does the nursing instead:
+
+- **Every job has `timeout-minutes`** (about 2-3x its usual time), and every CPU/GPU test run has
+  pytest-timeout (10 minutes per test, thread method), so a hang fails with the stuck test's stack instead of
+  holding a runner for hours. On the PC the Windows CPU job hides the RTX 4090 (`CUDA_VISIBLE_DEVICES=-1`) so
+  its workers never open CUDA contexts beside the GPU runner's job.
+- **One rerun of a failed test** (pytest-rerunfailures, `--reruns 1`). A test that fails and then passes is
+  reported as a `flaky test` warning on the job.
+- **Flaky tests are quarantined, not retried forever.** The CI doctor turns each `flaky test` warning into an
+  issue titled `Flaky test: <test id>` (label `flaky`). While it is open, the `tests` workflow skips that test
+  on pull requests and pushes (`ORRUNFX_QUARANTINE`); the nightly run still runs it. Fix the cause, close the
+  issue, and the test is back.
+- **No wall-clock asserts in PR tests.** Shared runners slow a job 2-5x at random. Speed limits go through
+  `check_speed` / `assert_fast` (`tests/orrunfx_testing.py`): they fail on the nightly run
+  (`ORRUNFX_STRICT_TIMING=1`, or `--nightly`) and only warn on pull requests. `tests/cloud/test_ci_health.py`
+  rejects a raw `assert time.time() - t < N`. A loop that waits for something with a deadline is fine.
+- **CI Python is 3.12/3.13 only**, from setup-python or uv, never a machine's own Python (the PC has 3.14,
+  where some dependencies have no wheels). apt installs retry three times (mirrors sometimes answer 403).
+- **The CI doctor** (`.github/workflows/ci-doctor.yml`, `src/orrunfx/cloud/ci_doctor.py`), every 15 minutes
+  on GitHub's runners:
+  - cancels a run whose job is far past its usual time (2.5x its median, at least 20 minutes over) and re-runs
+    it once;
+  - re-runs once a run that failed for an outside reason: a lost runner, apt or download errors, a pod that did
+    not start, a crash (exit 137/139/134). A test that is still red after pytest's own rerun is a real failure
+    and is not retried;
+  - opens the `flaky` issues above;
+  - keeps one `CI broken on main` issue (label `ci-broken`) naming the failing tests while main is red, and
+    closes it when main is green again;
+  - once a day writes a short report (green first try, green after retry, failures by cause, stuck jobs,
+    queue wait, PR run time, quarantined tests) to the `CI health` issue.
+  Try it by hand: `GITHUB_TOKEN=... python -m orrunfx.cloud.ci_doctor tick --repo ToraEch/orrun-fx --dry-run`
+  or `... report --hours 24`.
+
+**One owner per shared failure.** When a failure is not caused by your own change (it fails on main or on
+other PRs too), check the open `ci-broken` and `flaky` issues first. If one exists and is assigned, do not fix
+it again in your PR: wait for it, or rebase once it lands. If none exists, open one, assign yourself, and fix
+it in a small PR of its own.
 
 ## Extreme tests
 

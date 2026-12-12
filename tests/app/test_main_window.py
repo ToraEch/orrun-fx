@@ -5,6 +5,7 @@ import os
 import time
 
 import pytest
+from orrunfx_testing import assert_fast
 
 os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
@@ -87,12 +88,12 @@ def test_ui_never_blocks_while_stepping(app, window):
     # sending a step returns at once: the simulation runs on the worker thread
     t0 = time.perf_counter()
     window.step(6)
-    assert time.perf_counter() - t0 < 0.05
+    assert_fast(time.perf_counter() - t0, 0.05, "sending a step")
     # while it runs, the event loop keeps turning (each pass only paints a frame)
     while window.busy:
         t0 = time.perf_counter()
         app.processEvents()
-        assert time.perf_counter() - t0 < 0.5
+        assert_fast(time.perf_counter() - t0, 0.5, "one pass of the event loop while stepping")
         time.sleep(0.01)
 
 

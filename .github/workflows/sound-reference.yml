@@ -29,6 +29,7 @@ jobs:
     # Adding some other label to the PR doesn't start a second run.
     if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'sound-reference') && (github.event.action != 'labeled' || github.event.label.name == 'sound-reference'))
     runs-on: ubuntu-latest
+    timeout-minutes: 5  # lists batches
     outputs:
       list: ${{ steps.b.outputs.list }}
     steps:
@@ -66,6 +67,7 @@ jobs:
     needs: extract
     if: always() && needs.extract.result != 'skipped'
     runs-on: ubuntu-latest
+    timeout-minutes: 30  # usually 2-4 minutes
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
