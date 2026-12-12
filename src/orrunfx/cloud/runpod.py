@@ -339,6 +339,43 @@ def wait_for(predicate: Callable[[], bool], timeout_s: float, interval_s: float 
         sleep(interval_s)
 
 
+def launch_runner(
+    client: RunPodClient,
+    make_spec: Callable[[str], dict[str, Any]],
+    online: Callable[[], bool],
+    wait_online_s: float,
+    retries: int,
+    clouds: tuple[str, ...] = ("SECURE", "COMMUNITY"),
+    wait: Callable[[Callable[[], bool], float], bool] | None = None,
+    log: Callable[[str], None] = lambda m: print(m, file=sys.stderr),
+) -> str:
+    """Start a runner pod; if its runner is not online within ``wait_online_s``, terminate it and
+    try again (alternating secure and community cloud), up to ``retries`` more times. A normal
+    start takes about 2.3 minutes with the prebuilt image, so a pod still offline after 5 is
+    usually stuck pulling or queued on a busy host (seen 12 December 2026: one took 14 minutes).
+    Returns the id of the pod whose runner came online (or of the last one tried).
+    Came with packages/splatchar; ``wait_online_s=0`` keeps the old one-pod behaviour."""
+    wait = wait or (lambda pred, t: wait_for(pred, t))
+    pod_id = ""
+    for attempt in range(retries + 1):
+        cloud = clouds[attempt % len(clouds)]
+        try:
+            pod_id = client.create_pod(make_spec(cloud))["id"]
+        except RunPodError as exc:  # e.g. HTTP 400 "This machine does not have the resources"
+            log(f"::warning::could not create a pod on {cloud}: {str(exc)[:200]}")
+            if attempt == retries:
+                raise
+            continue
+        if wait_online_s <= 0:
+            return pod_id
+        if wait(online, wait_online_s):
+            log(f"pod {pod_id} ({cloud}) online on attempt {attempt + 1}")
+            return pod_id
+        log(f"::warning::pod {pod_id} ({cloud}) not online after {wait_online_s:.0f} s; terminating it")
+        client.terminate_pod(pod_id)
+    raise RunPodError(f"no runner came online after {retries + 1} pods")
+
+
 def _env(name: str) -> str:
     value = os.environ.get(name, "")
     if not value:
@@ -358,6 +395,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--image", default=DEFAULT_IMAGE)
     s.add_argument("--minutes", type=int, default=60)
     s.add_argument("--cloud", default="SECURE", choices=["SECURE", "COMMUNITY"])
+    s.add_argument("--wait-online", type=float, default=0.0,
+                   help="seconds to wait for the runner (needs GH_RUNNER_PAT); a pod not online by then is replaced")
+    s.add_argument("--retries", type=int, default=2, help="replacement pods to try after a stuck one")
     w = sub.add_parser("wait-runner", help="wait until the runner shows online on GitHub")
     w.add_argument("--repo", required=True)
     w.add_argument("--label", required=True)
@@ -439,10 +479,15 @@ def main(argv: list[str] | None = None) -> int:
     if a.cmd == "start-runner":
         if not a.token:
             raise SystemExit("runner registration token missing")
-        spec = runner_pod_spec(repo=a.repo, label=a.label, token=a.token, gpu=a.gpu,
-                               image=a.image, minutes=a.minutes, cloud=a.cloud)
-        pod = client.create_pod(spec)
-        print(pod["id"])
+
+        def make_spec(cloud: str) -> dict[str, Any]:
+            return runner_pod_spec(repo=a.repo, label=a.label, token=a.token, gpu=a.gpu,
+                                   image=a.image, minutes=a.minutes, cloud=cloud)
+
+        pat = os.environ.get("GH_RUNNER_PAT", "") if a.wait_online > 0 else ""
+        other = "COMMUNITY" if a.cloud == "SECURE" else "SECURE"
+        print(launch_runner(client, make_spec, lambda: github_runner_online(a.repo, a.label, pat),
+                            a.wait_online if pat else 0.0, a.retries, clouds=(a.cloud, other)))
         return 0
     if a.cmd == "terminate":
         gone = client.terminate_pod(a.pod_id)

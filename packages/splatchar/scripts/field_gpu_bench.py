@@ -17,7 +17,7 @@ import numpy as np
 
 from splatchar.model import view
 from splatchar.model.contour import contour
-from splatchar.model.gpu import GpuField
+from splatchar.model.gpu import GpuField, contour_gpu
 from splatchar.model.recipe import Recipe
 
 
@@ -75,13 +75,20 @@ def main() -> None:
         row["gpu_eval_1M_s"], dg = timed(lambda g=g: g.distance(pts), 3)
         row["gpu_preview_512_s"], _ = timed(lambda r=r: view.render(r, None, "three_quarter", 512, gpu=True), 3)
         lo, hi = r.bounds()
-        row["gpu_export_1.5mm_s"], (v, f) = timed(
+        row["gpu_sample_cpu_contour_1.5mm_s"], _ = timed(
             lambda g=g, lo=lo, hi=hi: contour(g.distance, g.gradient, lo, hi, 0.0015)
         )
+        row["gpu_export_1.5mm_s"], (v, f) = timed(lambda g=g, lo=lo, hi=hi: contour_gpu(g, lo, hi, 0.0015), 3)
         row["tris"] = len(f)
+        row["surface_err_max_m"] = float(np.abs(r.distance(v[:: max(1, len(v) // 20000)])).max())
+        row["gpu_export_0.5mm_s"], (_, f5) = timed(lambda g=g, lo=lo, hi=hi: contour_gpu(g, lo, hi, 0.0005))
+        row["tris_0.5mm"] = len(f5)
         if not a.skip_cpu:
             row["cpu_eval_1M_s"], dc = timed(lambda r=r: r.distance(pts))
             row["cpu_preview_512_s"], _ = timed(lambda r=r: view.render(r, None, "three_quarter", 512))
+            row["cpu_export_1.5mm_s"], _ = timed(
+                lambda r=r, lo=lo, hi=hi: contour(r.distance, r.gradient, lo, hi, 0.0015)
+            )
             near = np.abs(dg) < 0.0015  # CPU culling clamps values deeper than 2 mm inside
             row["max_diff_near_surface_m"] = float(np.abs(dc[near] - dg[near]).max())
         row["gpu_load_at_end"] = gpu_load()

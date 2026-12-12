@@ -33,7 +33,10 @@ jobs:
           cache: pip
           cache-dependency-path: packages/splatchar/pyproject.toml
       - name: Install
-        run: pip install -e ".[dev]"
+        run: |
+          pip install -e ".[dev]"
+          # CPU torch runs the film renderer's shading tests (G-buffers from the numpy rasterizer)
+          pip install torch --index-url https://download.pytorch.org/whl/cpu
       - name: Lint
         run: |
           ruff check .

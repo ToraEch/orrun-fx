@@ -151,9 +151,12 @@ def fit_appearance_gsplat(
     log_every: int = 250,
     view_fn=None,
     sheet=None,
+    fit_material: bool = True,
 ) -> tuple[SplatSet, dict]:
     """Optimise per-splat material against the captures with gsplat. Captures with
-    lighting None share one learnable environment (SH plus one sun)."""
+    lighting None share one learnable environment (SH plus one sun). ``fit_material``
+    False keeps roughness and specular as given (AI-painted views bake their highlights in,
+    so fitting gloss to them makes skin look wet)."""
     import torch
     from gsplat import rasterization_2dgs
 
@@ -173,7 +176,7 @@ def fit_appearance_gsplat(
     s_p = logit(np.full(N, 0.5) if s.specular is None else s.specular).requires_grad_()
     nl0 = np.tile([0.0, 0.0, 1.0], (N, 1)) if s.normal is None else np.asarray(s.normal)
     tilt_p = torch.tensor(nl0[:, :2] / np.maximum(nl0[:, 2:3], 1e-3), **f32).requires_grad_()
-    params = [a_p, r_p, s_p, tilt_p]
+    params = [a_p, r_p, s_p, tilt_p] if fit_material else [a_p, tilt_p]
     # lighting
     unknown = [i for i, c in enumerate(captures) if c.lighting is None]
     lt0 = (init_lighting or {}).get(0) or Lighting.from_spec("flat")
@@ -276,7 +279,7 @@ def fit_appearance_gsplat(
         out.roughness = torch.sigmoid(r_p).cpu().numpy().astype(np.float64)
         out.specular = torch.sigmoid(s_p).cpu().numpy().astype(np.float64)
         out.normal = nl
-        report = {"steps": steps, "log": log, "seconds": round(time.time() - t0, 1)}
+        report = {"steps": steps, "log": log, "seconds": round(time.time() - t0, 1), "final_loss": float(loss.detach())}
         if unknown:
             d = (sun_d / sun_d.norm()).cpu().numpy()
             report["estimated_lighting"] = Lighting(sh_p.cpu().numpy(), [], "estimated").to_json()

@@ -76,6 +76,62 @@ matrices. `pose_skin` eases in from rest over `ramp_s` (0.5 s) and holds until t
 particle is under `settle_speed` (1 mm/s). Results index `ch.sheet` when the character has a
 skin sheet, otherwise `ch.body.points`.
 
+## Levels of detail
+
+`FleshSettings.preset(level)`:
+
+| Level | What runs | Use |
+| --- | --- | --- |
+| `hero` | full sim, 16 substeps | close-ups |
+| `background` | full sim, 10 substeps, tighter row lists, use `zanatomy_body(detail="background")` (5k rows) | mid-ground; still slides and jiggles, passes the gate |
+| `crowd` | no sim: skin sits on its rest point on the posed field (`mode="skinned"`) | crowds; muscles still bulge |
+| `far` | plain linear blend skinning, no field (`mode="lbs"`) | far crowds |
+
+What makes them cheap:
+
+- **Rest point once per frame.** The rig-only rest point and its normal (3 field
+  projections over the particle's rows) are found once per frame and blended across the
+  substeps, instead of every substep. The gate metrics did not change.
+- **Regions.** At build each particle keeps the rows within `region_margin` (10 cm) of it;
+  refreshes only scan those (about 560 of 11k rows on the full body), and one limb's
+  anatomy cannot reshape another limb's skin (that is contact, not the surface).
+- **Adaptive substeps** (`min_substeps`, `substep_travel`) exist but are off: edge
+  passes dominate the sim, and fewer substeps need more passes each to slide as far.
+- Host posing caches the field body's per-row fat, density and softness.
+
+`scripts/tune_flesh.py` times every level on the full Z-Anatomy body (walk cycle) at 20k
+and 200k particles, split into host posing, `set_pose` on the GPU (with per-stage times)
+and the sim.
+
+## Spare skin over joints
+
+Skin over the back of an elbow, a knee or a knuckle lies in folds when the joint is
+straight and unfolds when it bends (see `flesh/slack.py`). At build the solver bends every
+hinge-like joint to the ends of its range of motion, measures how far each sheet edge would
+stretch, and gives it that much spare length, capped by age (`skin_age`:
+`slack_for_age` is about 1.4 at 20, 1.7 at 50, 2.0 from 80, never more: folds, not flaps).
+Each frame an edge's rest length follows its rig-only stretch up to its slack, so the skin
+unfolds instead of stretching, and nothing chatters. `particle_slack()` and
+`particle_strain()` (below 1 = loose and folded) feed phase 4's wrinkles and splat density;
+`slack.sheet_slack(ch, sheet, age)` gives the same numbers without a solver.
+
+## Rigid implants
+
+`build(..., implants=[Implant.load("neck_plug_implant.json")])`: a part bound rigidly to one
+joint (capped cylinders and a rim curve in the joint's bind frame). It is seated along its
+axis onto the sheet, the skin under it and within about a particle of its rim moves rigidly
+with the joint (`implant_covered` marks the hidden particles), and every other particle is
+pushed out of its cylinders each substep, so skin bunches and slides around it. The
+implant is not part of the field. Tests: a post the forearm swings into, and the field
+modeling thread's neck plug on the full body through a neck turn.
+
+## GPU state
+
+Every GPU workflow logs `python -m splatchar.cloud.gpu_state` before and after its work
+(other compute processes, utilisation, SM clock against its maximum, temperature, power,
+throttle reasons) as annotations, and `tune_flesh` and the frame benchmark mark each timed
+run `gpu_quiet`. A run that shares the card is flagged, not trusted.
+
 ## Gate
 
 `splatchar run-flesh-gate` (also an MCP tool): the stub arm flexes the elbow 110

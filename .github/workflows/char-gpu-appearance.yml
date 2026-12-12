@@ -95,14 +95,14 @@ jobs:
           IMAGE=$(python -m orrunfx.cloud.runpod pick-image --image ghcr.io/toraech/splatchar-gpu-runner:latest)
           GPU=$(python -m orrunfx.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
           POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
-            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE" --wait-online 360 --retries 3)
           echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
           echo "Started pod $POD_ID ($GPU, $IMAGE)"
       - if: steps.pick.outputs.target == 'cloud'
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           PYTHONPATH: src
-        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 1500
 
   appearance:
     needs: start
@@ -131,6 +131,8 @@ jobs:
             "$VPY" -m pip install -q gsplat ninja -e ".[dev,gpu]"
           fi
           echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: GPU state before (other processes, clocks, temperature)
+        run: '"$VPY" -m splatchar.cloud.gpu_state --label before'
       - name: Full body, posed by the flesh solver (relight check and posed fit)
         if: inputs.task == 'full-body'
         run: |
@@ -154,14 +156,19 @@ jobs:
               print("::warning::no report.json"); raise SystemExit
           r = json.loads(p.read_text())
           if "gate" in r:
-              g = r["gate"]
-              print(f"::notice::full body: {r['splats']} splats on {r['sheet_particles']} particles; gate ok={g['ok']} holes={g['worst_holes']} by pose {g['worst_holes_by_pose']} leak={g['shading_leak']}; pose s {g['pose_seconds']}; gate {r['gate_s']} s")
+              for tag in ("gate", "gate_densified"):
+                  g = r[tag]
+                  print(f"::notice::{tag}: ok={g['ok']} holes={g['worst_holes']} leak={g['shading_leak']} growth={g['splat_growth']}; pose s {g['pose_seconds']}; {g['seconds']} s")
+              print(f"::notice::densify: {r['splats']} -> " + json.dumps(r["densify"]))
               print(f"::notice::posed fit ({r['fit_backend']}, {r['captures']} captures, {r['fit_s']} s): " + json.dumps(r["fit"]))
               raise SystemExit
           print(f"::notice::{r['gpu']}: {r['splats']} splats, {r['captures_known']} captures; parity {[round(x, 4) for x in r['parity_mean_abs']]}; 1080p {r['render_ms_1080p_incl_transfer']} ms; peak {r['peak_gpu_mb']} MB")
           for k in ("gsplat_known", "cpu_known", "cpu_unknown"):
               print(f"::notice::{k}: " + json.dumps({kk: (round(v, 4) if isinstance(v, float) else v) for kk, v in r[k].items() if kk != "loss_log"}))
           PY
+      - name: GPU state after
+        if: always()
+        run: '"$VPY" -m splatchar.cloud.gpu_state --label after'
       - if: always()
         uses: actions/upload-artifact@v4
         with:

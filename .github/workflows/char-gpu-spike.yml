@@ -92,14 +92,14 @@ jobs:
           IMAGE=nvidia/cuda:12.8.1-devel-ubuntu24.04
           GPU=$(python -m orrunfx.cloud.runpod pick-gpu --tier "$TIER" --est-minutes 20)
           POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
-            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE" --wait-online 360 --retries 3)
           echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
           echo "Started pod $POD_ID ($GPU, $IMAGE)"
       - if: steps.pick.outputs.target == 'cloud'
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           PYTHONPATH: src
-        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 1500
 
   spike:
     needs: start
@@ -118,14 +118,23 @@ jobs:
       - run: nvidia-smi
       - name: Install torch, gsplat, mhr
         run: |
-          apt-get install -y -qq build-essential ninja-build >/dev/null || true
-          python3 -m venv .venv
-          VPY=$PWD/.venv/bin/python
-          "$VPY" -m pip install -q -U pip
-          "$VPY" -m pip install -q torch --index-url https://download.pytorch.org/whl/cu128
-          "$VPY" -m pip install -q gsplat mhr ninja -e ".[dev,spike,gpu]"
+          if [ -x /opt/venv/bin/python ]; then
+            # prebuilt pod image (docker/gpu-runner): torch, AOT gsplat (no nvcc in the image), mhr
+            VPY=/opt/venv/bin/python
+            "$VPY" -m pip install -q -e ".[dev,spike,gpu]"
+            echo "/opt/venv/bin" >> "$GITHUB_PATH"
+          else
+            apt-get install -y -qq build-essential ninja-build >/dev/null || true
+            python3 -m venv .venv
+            VPY=$PWD/.venv/bin/python
+            "$VPY" -m pip install -q -U pip
+            "$VPY" -m pip install -q torch --index-url https://download.pytorch.org/whl/cu128
+            "$VPY" -m pip install -q gsplat mhr ninja -e ".[dev,spike,gpu]"
+            echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+          fi
           echo "VPY=$VPY" >> "$GITHUB_ENV"
-          echo "$PWD/.venv/bin" >> "$GITHUB_PATH"
+      - name: GPU state before (other processes, clocks, temperature)
+        run: '"$VPY" -m splatchar.cloud.gpu_state --label before'
       - name: MHR assets (LOD 1)
         run: mhr-download-assets --lod 1
       - name: Loader matches Meta's MHR model
@@ -176,6 +185,9 @@ jobs:
               print(f"::notice::{name} ms: " + ", ".join(f"{k}={v}" for k, v in ms.items()))
               print(f"::notice::{name} frame: gpu_path={s['frame_ms_gpu_path']} ms, today={s['frame_ms_today']} ms; culled error mm {s.get('culled_error_mm')}; build s {s['build_s']}; sim {s['sim_check']}")
           PY
+      - name: GPU state after
+        if: always()
+        run: '"$VPY" -m splatchar.cloud.gpu_state --label after'
       - if: always()
         uses: actions/upload-artifact@v4
         with:

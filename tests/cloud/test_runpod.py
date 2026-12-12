@@ -316,3 +316,37 @@ def test_cli_pick_ci(monkeypatch, capsys):
     runpod.main(["pick-ci", "--repo", "o/r"])
     out = capsys.readouterr()
     assert json.loads(out.out) == "windows-latest" and "could not check" in out.err
+
+
+class _FakePods:
+    def __init__(self, full=()):
+        self.made, self.killed, self.full = [], [], set(full)
+
+    def create_pod(self, spec):
+        self.made.append(spec["cloud"])
+        if spec["cloud"] in self.full:
+            raise runpod.RunPodError("POST /pods -> HTTP 400: does not have the resources")
+        return {"id": f"pod{len(self.made)}"}
+
+    def terminate_pod(self, pod_id):
+        self.killed.append(pod_id)
+        return True
+
+
+def test_launch_runner_replaces_a_stuck_pod():
+    c = _FakePods()
+    tries = iter([False, True])  # first pod never comes online, second does
+    pod = runpod.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: True, 300, 2, wait=lambda p, t: next(tries))
+    assert pod == "pod2" and c.killed == ["pod1"] and c.made == ["SECURE", "COMMUNITY"]
+    c = _FakePods()
+    with pytest.raises(runpod.RunPodError):
+        runpod.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: False, 300, 1, wait=lambda p, t: False)
+    assert c.killed == ["pod1", "pod2"]  # nothing left running
+    c = _FakePods()
+    assert runpod.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: False, 0, 2) == "pod1"  # no wait: one pod
+
+
+def test_launch_runner_moves_on_when_a_cloud_has_no_capacity():
+    c = _FakePods(full={"SECURE"})
+    pod = runpod.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: True, 300, 2, wait=lambda p, t: True)
+    assert pod == "pod2" and c.made == ["SECURE", "COMMUNITY"]

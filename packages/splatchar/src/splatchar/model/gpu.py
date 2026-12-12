@@ -27,7 +27,8 @@ vecS = wp.types.vector(length=STACK, dtype=wp.float32)
 vecP = wp.types.vector(length=8, dtype=wp.float32)
 
 OP_SHAPE, OP_BOOL, OP_SHELL, OP_OFFSET, OP_XPUSH, OP_XPOP, OP_MIRROR = range(7)
-SHAPE_IDS = {"box": 0, "sphere": 1, "cylinder": 2, "torus": 3, "capsule": 4, "cone": 5, "halfspace": 6}
+SHAPE_IDS = {"box": 0, "sphere": 1, "cylinder": 2, "torus": 3, "capsule": 4, "cone": 5, "halfspace": 6, "edge": 7}
+SHAPE_RIM = 8  # an edge node on a cylinder's rim
 BOOL_IDS = {"union": 0, "intersect": 1, "subtract": 2}
 BLEND_IDS = {"sharp": 0, "smooth": 1, "round": 2, "chamfer": 3}
 
@@ -91,6 +92,10 @@ def _compile(r: Recipe, nid: str, prog: Program) -> None:
     if k in SHAPES:
         if k not in SHAPE_IDS:
             raise NotImplementedError(f"{k} is not on the GPU yet")
+        if k == "edge":
+            kind, params, R, t = _edge_params(r, n)
+            prog.emit(OP_SHAPE, kind, 0, params, R, t, 1.0, push=1)
+            return
         x = _xform(n.get("transform"))
         R, t, s = x if x else (None, None, 1.0)
         prog.emit(OP_SHAPE, SHAPE_IDS[k], 0, _shape_params(n), R, t, s, push=1)
@@ -138,6 +143,34 @@ def _compile(r: Recipe, nid: str, prog: Program) -> None:
         prog.emit(OP_XPOP, xpush=-1)
 
 
+def _edge_params(r: Recipe, n: dict):
+    """An edge node, resolved against the faces it follows as they are now, in its own frame."""
+    rad_ = float(n["radius"])
+    blend = BLEND_IDS[n.get("mode", "round")]
+    convex = 1.0 if n.get("convex", True) else 0.0
+    rim = r.rim_geometry(n)
+    if rim is not None:
+        plane, wall, centre, axis, rad, n0, p0 = rim
+        R = _frame_z(axis)
+        c = centre + ((p0 - centre) @ axis) * axis
+        sw = -1.0 if wall.get("inside") else 1.0
+        return SHAPE_RIM, (float(np.sign(n0 @ axis)), rad, sw, rad_, blend, convex), R, c
+    E, d, n0, n1, s0, s1 = r.edge_geometry(n)
+    inward = -(n0 + n1) if convex else n0 + n1
+    inward = inward / np.linalg.norm(inward)
+    R = np.stack([d, inward, np.cross(d, inward)], 1)
+    a0, a1 = R.T @ n0, R.T @ n1
+    t = E + 0.5 * (s0 + s1) * d
+    return SHAPE_IDS["edge"], (a0[1], a0[2], a1[1], a1[2], max(s1 - s0, 1e-9), rad_, blend, convex), R, t
+
+
+def _frame_z(z: np.ndarray) -> np.ndarray:
+    z = z / np.linalg.norm(z)
+    x = np.cross(z, [1.0, 0.0, 0.0] if abs(z[0]) < 0.9 else [0.0, 1.0, 0.0])
+    x /= np.linalg.norm(x)
+    return np.stack([x, np.cross(z, x), z], 1)
+
+
 def _shape_params(n: dict) -> tuple:
     k = n["kind"]
     if k == "box":
@@ -162,7 +195,31 @@ def _shape_params(n: dict) -> tuple:
 
 
 @wp.func
+def _edge_profile(h0: float, h1: float, blend: int, r: float, convex: float) -> float:
+    if convex > 0.5:  # material to take away: inside both faces, outside their blended intersection
+        return wp.max(wp.max(h0, h1), -_bool(1, blend, h0, h1, r))
+    return wp.max(_bool(0, blend, h0, h1, r), -wp.min(h0, h1))  # material to add in the corner
+
+
+@wp.func
+def _box_sd(q: wp.vec3, h: wp.vec3) -> float:
+    d = wp.vec3(wp.abs(q[0]) - h[0], wp.abs(q[1]) - h[1], wp.abs(q[2]) - h[2])
+    o = wp.vec3(wp.max(d[0], 0.0), wp.max(d[1], 0.0), wp.max(d[2], 0.0))
+    return wp.length(o) + wp.min(wp.max(d[0], wp.max(d[1], d[2])), 0.0)
+
+
+@wp.func
 def _shape(kind: int, q: wp.vec3, p: vecP) -> float:
+    if kind == 7:  # straight edge in its frame (x along the edge)
+        h0 = q[1] * p[0] + q[2] * p[1]
+        h1 = q[1] * p[2] + q[2] * p[3]
+        body = _edge_profile(h0, h1, wp.int32(p[6]), p[5], p[7])
+        return wp.max(body, _box_sd(q, wp.vec3(0.5 * p[4], 2.0 * p[5], 2.0 * p[5])))
+    if kind == 8:  # circular rim in the cylinder's frame (z along its axis, origin on the flat face)
+        h0 = q[2] * p[0]
+        dr = wp.sqrt(q[0] * q[0] + q[1] * q[1]) - p[1]
+        body = _edge_profile(h0, dr * p[2], wp.int32(p[4]), p[3], p[5])
+        return wp.max(body, wp.sqrt(h0 * h0 + dr * dr) - 2.5 * p[3])
     if kind == 0:  # box
         rr = wp.min(p[3], wp.min(0.5 * p[0], wp.min(0.5 * p[1], 0.5 * p[2])))
         h = wp.vec3(0.5 * p[0] - rr, 0.5 * p[1] - rr, 0.5 * p[2] - rr)
@@ -337,7 +394,8 @@ def _trace_kernel(
         if f < -tol:  # overshot: bisect back to the surface
             a = tp
             b = t
-            for _k in range(24):
+            n_bisect = wp.int32(24)  # runtime bound: no unrolling of the inlined field
+            for _k in range(n_bisect):
                 m = 0.5 * (a + b)
                 if field(o + m * direction, code, params, rot, trans, scale) > 0.0:
                     a = m
@@ -402,3 +460,213 @@ class GpuField:
             device=self.device,
         )
         return t.numpy().astype(np.float64), h.numpy().astype(bool)
+
+
+# ---------------------------------------------------------------- dual contouring on the GPU
+
+
+@wp.kernel
+def _grid_kernel(
+    origin: wp.vec3,
+    voxel: float,
+    ny: int,
+    nz: int,
+    code: wp.array(dtype=wp.vec4i),
+    params: wp.array(dtype=vecP),
+    rot: wp.array(dtype=wp.mat33),
+    trans: wp.array(dtype=wp.vec3),
+    scale: wp.array(dtype=wp.float32),
+    out: wp.array(dtype=wp.float32),
+):
+    i = wp.tid()
+    ix = i // (ny * nz)
+    iy = (i // nz) % ny
+    iz = i % nz
+    x = origin + voxel * wp.vec3(float(ix), float(iy), float(iz))
+    out[i] = field(x, code, params, rot, trans, scale)
+
+
+@wp.func
+def _corner(D: wp.array(dtype=wp.float32), ix: int, iy: int, iz: int, ny: int, nz: int) -> float:
+    return D[(ix * ny + iy) * nz + iz]
+
+
+@wp.kernel
+def _active_kernel(D: wp.array(dtype=wp.float32), ny: int, nz: int, active: wp.array(dtype=wp.int8)):
+    """Cell (cx, cy, cz) of an (nx-1)(ny-1)(nz-1) grid is active when its corners change sign."""
+    c = wp.tid()
+    cy_n = ny - 1
+    cz_n = nz - 1
+    cx = c // (cy_n * cz_n)
+    cy = (c // cz_n) % cy_n
+    cz = c % cz_n
+    n_in = wp.int32(0)
+    for k in range(8):
+        if _corner(D, cx + (k & 1), cy + ((k >> 1) & 1), cz + ((k >> 2) & 1), ny, nz) < 0.0:
+            n_in += 1
+    if n_in > 0 and n_in < 8:
+        active[c] = wp.int8(1)
+
+
+@wp.kernel
+def _vertex_kernel(
+    cells: wp.array(dtype=wp.int32),
+    D: wp.array(dtype=wp.float32),
+    ny: int,
+    nz: int,
+    origin: wp.vec3,
+    voxel: float,
+    sharp: int,
+    svd_tol: float,
+    code: wp.array(dtype=wp.vec4i),
+    params: wp.array(dtype=vecP),
+    rot: wp.array(dtype=wp.mat33),
+    trans: wp.array(dtype=wp.vec3),
+    scale: wp.array(dtype=wp.float32),
+    verts: wp.array(dtype=wp.vec3),
+):
+    """One vertex per active cell: exact zero crossings on its sign-changing edges (bisection on the
+    field), normals by finite differences, then the QEF minimiser with a truncated SVD around the mass
+    point, clamped to the (slightly padded) cell. Same as model.contour, in float32."""
+    t = wp.tid()
+    c = cells[t]
+    cy_n = ny - 1
+    cz_n = nz - 1
+    cx = c // (cy_n * cz_n)
+    cy = (c // cz_n) % cy_n
+    cz = c % cz_n
+    base = origin + voxel * wp.vec3(float(cx), float(cy), float(cz))
+    A = wp.mat33(0.0)
+    bb = wp.vec3(0.0)
+    msum = wp.vec3(0.0)
+    cnt = wp.float32(0.0)
+    e = wp.float32(1.0e-5)
+    n_edges = wp.int32(12)  # a runtime bound keeps Warp from unrolling (and inlining the field 200 times)
+    n_bisect = wp.int32(12)
+    for edge in range(n_edges):
+        axis = edge // 4
+        u = edge % 4
+        a0 = wp.vec3i(0, 0, 0)
+        o1 = (axis + 1) % 3
+        o2 = (axis + 2) % 3
+        a0[o1] = u & 1
+        a0[o2] = (u >> 1) & 1
+        a1 = wp.vec3i(a0[0], a0[1], a0[2])
+        a1[axis] = 1
+        fa = _corner(D, cx + a0[0], cy + a0[1], cz + a0[2], ny, nz)
+        fb = _corner(D, cx + a1[0], cy + a1[1], cz + a1[2], ny, nz)
+        if (fa < 0.0) == (fb < 0.0):
+            continue
+        pa = base + voxel * wp.vec3(float(a0[0]), float(a0[1]), float(a0[2]))
+        step = wp.vec3(0.0)
+        step[axis] = voxel
+        t0 = wp.float32(0.0)
+        t1 = wp.float32(1.0)
+        f0 = fa
+        for _k in range(n_bisect):
+            tm = 0.5 * (t0 + t1)
+            fm = field(pa + tm * step, code, params, rot, trans, scale)
+            if (fm < 0.0) == (f0 < 0.0):
+                t0 = tm
+                f0 = fm
+            else:
+                t1 = tm
+        x = pa + (0.5 * (t0 + t1)) * step
+        d0 = field(x + e * wp.vec3(1.0, -1.0, -1.0), code, params, rot, trans, scale)
+        d1 = field(x + e * wp.vec3(-1.0, -1.0, 1.0), code, params, rot, trans, scale)
+        d2 = field(x + e * wp.vec3(-1.0, 1.0, -1.0), code, params, rot, trans, scale)
+        d3 = field(x + e * wp.vec3(1.0, 1.0, 1.0), code, params, rot, trans, scale)
+        g = d0 * wp.vec3(1.0, -1.0, -1.0) + d1 * wp.vec3(-1.0, -1.0, 1.0)
+        g = g + d2 * wp.vec3(-1.0, 1.0, -1.0) + d3 * wp.vec3(1.0, 1.0, 1.0)
+        n = wp.normalize(g)
+        A = A + wp.outer(n, n)
+        bb = bb + n * wp.dot(n, x)
+        msum = msum + x
+        cnt += 1.0
+    mass = msum / wp.max(cnt, 1.0)
+    v = mass
+    if sharp == 1:
+        rhs = bb - A * mass
+        U = wp.mat33()
+        s = wp.vec3()
+        V = wp.mat33()
+        wp.svd3(A, U, s, V)
+        smax = wp.max(s[0], wp.max(s[1], s[2]))
+        inv = wp.vec3(0.0)
+        for k in range(3):
+            if s[k] > svd_tol * smax:
+                inv[k] = 1.0 / s[k]
+        ut = wp.transpose(U) * rhs
+        dx = V * wp.vec3(ut[0] * inv[0], ut[1] * inv[1], ut[2] * inv[2])
+        v = mass + dx
+        lo = base - 0.5 * voxel * wp.vec3(1.0, 1.0, 1.0)
+        hi = base + 1.5 * voxel * wp.vec3(1.0, 1.0, 1.0)
+        v = wp.vec3(wp.clamp(v[0], lo[0], hi[0]), wp.clamp(v[1], lo[1], hi[1]), wp.clamp(v[2], lo[2], hi[2]))
+    verts[t] = v
+
+
+def contour_gpu(
+    g: GpuField, lo, hi, voxel: float, mode: str = "sharp", svd_tol: float = 0.1, max_cells: int = 400_000_000
+) -> tuple[np.ndarray, np.ndarray]:
+    """``model.contour`` on the GPU: the grid, the active cells and every vertex are computed in Warp;
+    only the quad list is assembled on the CPU. Memory is per grid point (4 bytes) and per cell (1 byte),
+    plus per active cell, so grids far past the CPU limit fit."""
+    from .contour import grid_for
+
+    origin, (nx, ny, nz) = grid_for(lo, hi, voxel)
+    if nx * ny * nz > max_cells:
+        raise ValueError(
+            f"voxel {voxel * 1000:.3g} mm needs {nx * ny * nz / 1e6:.0f}M grid points; use a coarser voxel"
+        )
+    dev = g.device
+    D = wp.empty(nx * ny * nz, dtype=wp.float32, device=dev)
+    wp.launch(_grid_kernel, nx * ny * nz, [wp.vec3(*origin.astype(np.float32)), float(voxel), ny, nz, *g.arrays, D],
+              device=dev)  # fmt: skip
+    ncell = (nx - 1) * (ny - 1) * (nz - 1)
+    act = wp.zeros(ncell, dtype=wp.int8, device=dev)
+    wp.launch(_active_kernel, ncell, [D, ny, nz, act], device=dev)
+    cells = np.flatnonzero(act.numpy()).astype(np.int32)
+    if len(cells) == 0:
+        return np.zeros((0, 3)), np.zeros((0, 3), np.int64)
+    verts_d = wp.empty(len(cells), dtype=wp.vec3, device=dev)
+    wp.launch(_vertex_kernel, len(cells), [
+        wp.array(cells, dtype=wp.int32, device=dev), D, ny, nz, wp.vec3(*origin.astype(np.float32)), float(voxel),
+        1 if mode == "sharp" else 0, float(svd_tol), *g.arrays, verts_d,
+    ], device=dev)  # fmt: skip
+    verts = verts_d.numpy().astype(np.float64)
+    inside = (D.numpy() < 0).reshape(nx, ny, nz)
+    # cell id -> vertex index, as a sorted lookup (no dense per-cell array)
+    quads = []
+    cdims = np.array([nx - 1, ny - 1, nz - 1])
+    for axis in range(3):
+        sl0 = [slice(None)] * 3
+        sl1 = [slice(None)] * 3
+        sl0[axis] = slice(0, -1)
+        sl1[axis] = slice(1, None)
+        s0 = inside[tuple(sl0)]
+        cross = s0 != inside[tuple(sl1)]
+        idx = np.argwhere(cross)
+        if len(idx) == 0:
+            continue
+        o1, o2 = [a for a in range(3) if a != axis]
+        ring = []
+        for d1, d2 in ((0, 0), (-1, 0), (-1, -1), (0, -1)):
+            c = idx.copy()
+            c[:, o1] += d1
+            c[:, o2] += d2
+            ring.append(c)
+        valid = np.ones(len(idx), bool)
+        for c in ring:
+            valid &= (c >= 0).all(1) & (c < cdims).all(1)
+        ids = np.stack([(c[valid][:, 0] * cdims[1] + c[valid][:, 1]) * cdims[2] + c[valid][:, 2] for c in ring], 1)
+        q = np.searchsorted(cells, ids)
+        flip = s0[tuple(idx[valid].T)] ^ (axis == 1)
+        quads.append(np.where(flip[:, None], q, q[:, ::-1]))
+    if not quads:
+        return verts, np.zeros((0, 3), np.int64)
+    from .contour import _split_quads
+
+    q = np.concatenate(quads)
+    tris = _split_quads(q, verts, g.distance)
+    used, tris = np.unique(tris, return_inverse=True)  # cells reached only by edges on the grid border
+    return verts[used], tris.reshape(-1, 3)

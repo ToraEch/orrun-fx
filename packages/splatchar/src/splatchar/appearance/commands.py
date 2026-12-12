@@ -42,7 +42,7 @@ def render_character(
     {"preset": "sunset", "rotate_deg": 90}. pose: JSON {joint: [x, y, z] degrees};
     field-riding (sheet) skin is posed by the flesh solver, so it slides and sags."""
     from ..package import read_character
-    from .bindings import make_view_fn, posed_nodes, rest_points_of
+    from .bindings import posed_nodes, render_view_fn, rest_points_of
     from .camera import frame_points
     from .color import write_png
     from .lighting import Lighting
@@ -56,7 +56,7 @@ def render_character(
     posed, posed_n = posed_nodes(ch, _json(pose, {}))
     pts = rest_points_of(ch) if posed is None else posed
     cam = frame_points(pts, float(azimuth), float(elevation), int(size), int(size))
-    view = make_view_fn(rest_points_of(ch), ch.sheet, fitting=False)(posed, posed_n, ch.splats)
+    view = render_view_fn(ch)(posed, posed_n, ch.splats)
     img, alpha = render(cam, view, ch.splats, lt)
     write_png(out_png, img, alpha=alpha)
     return {"image": str(out_png), "lighting": lt.name, "size": int(size), "coverage": float((alpha > 0.5).mean())}
@@ -78,7 +78,7 @@ def render_captures(
     single-light frames per camera, for fitting roughness, specular and normals. pose:
     JSON {joint: [x, y, z] degrees} to capture the character posed (recorded per capture)."""
     from ..package import read_character
-    from .bindings import make_view_fn, posed_nodes, rest_points_of
+    from .bindings import posed_nodes, render_view_fn, rest_points_of
     from .camera import orbit
     from .color import write_png
     from .lighting import Lighting
@@ -91,7 +91,7 @@ def render_captures(
     pose_spec = _json(pose, {})
     posed, posed_n = posed_nodes(ch, pose_spec)
     pts = rest_points_of(ch) if posed is None else posed
-    sv = make_view_fn(rest_points_of(ch), ch.sheet, fitting=False)(posed, posed_n, ch.splats)
+    sv = render_view_fn(ch)(posed, posed_n, ch.splats)
     rng = np.random.default_rng(0)
     entries = []
     for i, cam in enumerate(orbit(pts, int(views), int(size), int(size), elevations=tuple(_json(elevations, [10])))):
@@ -185,30 +185,35 @@ def make_concept_kit(path: str, out_dir: str, views: int = 4, size: int = 768, a
 def densify_for_stretch(path: str, poses: str = "", max_factor: int = 9, out_dir: str = "", note: str = "") -> dict:
     """Add splats where the skin stretches most over the given poses (JSON list of
     {joint: [x, y, z] degrees}; default: the character's extreme poses), so splats are
-    no bigger at full stretch than at rest. Publishes a new version."""
+    no bigger at full stretch than at rest. Field-riding (sheet) skin is posed by the flesh
+    solver and split along the direction it stretches. Publishes a new version."""
     from ..package import publish, read_character
     from ..splats import SplatSet
+    from .bindings import is_sheet_bound
     from .gate import default_poses
     from .render import pose_points
-    from .stretch import densify, plan_density
+    from .stretch import densify, densify_sheet_for_stretch, plan_density
 
     ch = read_character(path)
-    if not isinstance(ch.splats, SplatSet):
-        raise ValueError(
-            "densify_for_stretch supports triangle-bound splats only so far; sheet skin is seeded by the sheet"
-        )
     pose_list = _json(poses, None) or list(default_poses(ch).values())
-    posed = [p for p in (pose_points(ch, ps) for ps in pose_list) if p is not None]
-    factor = plan_density(ch.body.points, ch.splats, posed, int(max_factor))
     before = len(ch.splats)
-    ch.splats, _ = densify(ch.splats, factor)
+    if is_sheet_bound(ch):
+        ch.splats, rep = densify_sheet_for_stretch(ch, pose_list, int(max_factor))
+        used = rep["max_factor_used"]
+    elif isinstance(ch.splats, SplatSet):
+        posed = [p for p in (pose_points(ch, ps) for ps in pose_list) if p is not None]
+        factor = plan_density(ch.body.points, ch.splats, posed, int(max_factor))
+        ch.splats, _ = densify(ch.splats, factor)
+        used = int(factor.max())
+    else:
+        raise ValueError("this package has no skin splats to densify")
     pub = publish(ch, out_dir or _char_root(path), note=note or "splats densified for stretch")
     return {
         "path": str(pub.path),
         "version": pub.version,
         "splats_before": before,
         "splats_after": len(ch.splats),
-        "max_factor_used": int(factor.max()),
+        "max_factor_used": used,
     }
 
 

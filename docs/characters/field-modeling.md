@@ -74,7 +74,7 @@ Gate (agent half of experiment 1): all five done through MCP with no human edits
 - Cage fields are exact distances to the subdivided cage, so cost grows with subdivision level. Rendering a level 3 helmet takes about 10 s on CPU. A baked sparse grid or a Warp kernel is the next speed step.
 - Displacement (`knurl`) breaks the distance property a little. Sphere tracing slows down by 10%, and the thickness check reads the knurl's peaks as thin walls if it is very deep.
 - No Blender front end yet. Tora skipped the hands-on comfort test (experiment 1a), so no human has modeled with this. Proposed front end if one is built: Blender's own mesh tools as the cage editor and Boolean modifiers as the operations, read into a recipe.
-- Experiment 5 (live speed on a 4090) is not run yet. Experiment 3 was replaced by the mesh and UV checks below; Substance itself was not opened.
+- Experiment 5 (live speed on a 4090) is done: see "GPU speed" below. Experiment 3 was replaced by the mesh and UV checks below; Substance itself was not opened.
 
 ## Reality check (12 December 2026)
 
@@ -138,7 +138,8 @@ Bottom line: this is a real improvement for robust, AI-driven hard-surface props
 
 `model/gpu.py` compiles the recipe to a flat program for a small stack machine that each GPU thread runs
 for its own point (Warp). It covers primitives, booleans with every blend, shell, offset, mirror,
-array, radial and transforms; cages, profiles, groove, displace and edge nodes stay on the CPU. It matches
+array, radial, transforms and edge nodes (bevels and fillets); cages, profiles, groove and displace stay on
+the CPU. It matches
 the CPU field to 1e-8 m. `model_render` and `model_export_mesh` take `gpu=true`.
 
 Run by `scripts/field_gpu_bench.py` in the `gpu-field` workflow, on this run's own RunPod RTX 4090. The
@@ -160,6 +161,23 @@ includes shading on the CPU and copies to and from the card, so the kernels alon
 Verdict: the speed objection to field modeling goes away on a GPU. Interactive editing of hundreds of
 cutters is comfortably real-time; meshing for export would need dual contouring on the GPU too.
 
+**Dual contouring on the GPU** (`contour_gpu`, `model_export_mesh gpu=true`). The grid sampling, the
+sign-change test and the vertex placement (exact edge crossings by bisection, normals, the QEF solve)
+run in Warp kernels; only the quad assembly stays in numpy. It gives the same mesh as the CPU mesher
+(same triangle count and volume to 1e-4, closed and oriented). Second 4090 run (run 48933825421, again
+only the benchmark's own process on the card, 0% use before):
+
+| Cutters | 1.5 mm mesh, all GPU | 1.5 mm mesh, GPU sampling + CPU contour | 1.5 mm mesh, pod CPU | 0.5 mm mesh, all GPU |
+|---|---|---|---|---|
+| 10 | 0.08 s (185k tris) | 0.51 s | 1.07 s | 1.27 s (1.7M tris) |
+| 100 | 0.14 s (256k tris) | 0.67 s | 3.28 s | 1.54 s (2.3M tris) |
+| 400 | 0.40 s (380k tris) | 0.90 s | 10.9 s | 3.43 s (3.4M tris) |
+
+At 400 cutters the export is 27 times faster than the pod CPU and now close to Blender Manifold (0.26 s),
+though Blender's mesh is 1,180 triangles of flat panels and ours is 380k triangles of exact, sharp-edged
+surface ready for splats or baking. The worst vertex is 0.66 mm off the surface at the 1.5 mm voxel,
+the same as the CPU mesher (sharp corners within one cell).
+
 ## Gestures: edit what you see (12 December 2026)
 
 Prior art: dragging the surface of a procedural field so its parameters re-solve is published
@@ -172,8 +190,14 @@ of the recipe and work on sharp edges:
   on a cutter (a pocket floor) the cut gets shallower.
 - `model_bevel`: round or chamfer the edge under a pixel. A straight edge between two flat faces gets an
   `edge` node that names the faces (`{shape, face}`), so the bevel or inside-corner fillet follows later
-  pulls; only that edge changes. A curved seam (a drilled hole's rim) gets the blend on its boolean.
+  pulls; only that edge changes. A circular rim (a cylinder's cap, a drilled hole's rim, the foot of a
+  post standing on a plate) gets an `edge` node on the flat face and the cylinder's `wall`, so it also
+  follows later changes to the cylinder's radius, height or position. Other curved seams between two
+  shapes get the blend on their boolean.
 - `model_cut`: cut a slot along a stroke of pixels, or drill a hole at one pixel.
+- `model_loopcut`: a short stroke across a box face splits the box in two along the line it draws (square
+  to the box, or at an exact `fraction`). The box's id becomes a union of the two halves, so each half
+  pulls on its own, the way a polygon loop cut lets one end of a bar be raised.
 
 Each is one undo step, writes ordinary nodes and says what it changed. `model_render` returns the frame
 its view was fitted to; passing it to the gestures keeps pixels valid after the model's size changes.
@@ -194,6 +218,7 @@ joint plus a pinned rim ring.
 
 ![Neck plug](images/field-modeling/neck_plug.png) ![Seated on the field body](images/field-modeling/neck_plug_seated.png)
 
-Limits: face-following bevels only for box faces and cylinder caps (others fall back to fixed planes and
-say `follows_edits: false`); no bevel of a curved edge on a single shape; pulls through rotated, mirrored
-or repeated operations are refused; the seated render shows the fitted body's lumpy skin.
+Limits: face-following bevels for box faces, cylinder caps and cylinder rims (others, such as a cone's
+rim or a torus, fall back to fixed planes or the boolean's blend and say so); loop cut works on sharp
+boxes only and is refused while a bevel follows that box's faces; pulls through rotated, mirrored or
+repeated operations are refused; the seated render shows the fitted body's lumpy skin.

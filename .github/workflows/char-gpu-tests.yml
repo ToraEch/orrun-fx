@@ -106,14 +106,14 @@ jobs:
           if [ -n "$GPU_INPUT" ]; then GPU="$GPU_INPUT"
           else GPU=$(python -m orrunfx.cloud.runpod pick-gpu --tier "$TIER" --est-minutes "$EST" $([ "$APPROVED" = "true" ] && echo --approved)); fi
           POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
-            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE" --wait-online 360 --retries 3)
           echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
           echo "Started pod $POD_ID ($GPU, $IMAGE)"
       - if: steps.pick.outputs.target == 'cloud'
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
           PYTHONPATH: src
-        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 1500
 
   test:
     needs: start
@@ -142,6 +142,8 @@ jobs:
             "$VPY" -m pip install -q -e ".[dev,gpu]"
           fi
           echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: GPU state before (other processes, clocks, temperature)
+        run: '"$VPY" -m splatchar.cloud.gpu_state --label before'
       - name: Warp sees the GPU
         run: |
           "$VPY" -c "import warp as wp; wp.init(); assert wp.is_cuda_available(), 'no CUDA device'; print(wp.get_cuda_device())"
@@ -152,6 +154,9 @@ jobs:
         if: always()
         run: |
           "$VPY" scripts/tune_flesh.py --device cuda:0 --out flesh_tuning.json
+      - name: GPU state after
+        if: always()
+        run: '"$VPY" -m splatchar.cloud.gpu_state --label after'
       - uses: actions/upload-artifact@v4
         if: always()
         with:

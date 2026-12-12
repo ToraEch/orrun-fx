@@ -259,6 +259,12 @@ def edge_at(r: Recipe, p: np.ndarray, reach: float) -> dict:
             if miss < 0.5 * reach and (best is None or miss < best[0]):
                 best = (miss, a, b)
     out["planar"] = best is not None
+    if groups:
+        j = groups[0]
+        out["plane"] = (nrm[lab == j].mean(0) / np.linalg.norm(nrm[lab == j].mean(0)), q[lab == j].mean(0),
+                        ids[int(np.bincount(owners[lab == j]).argmax())])  # fmt: skip
+    out["all_owners"] = sorted({ids[i] for i in owners})
+    out["point"] = p
     if best is not None:
         for k, j in enumerate(best[1:]):
             m = lab == j
@@ -266,7 +272,7 @@ def edge_at(r: Recipe, p: np.ndarray, reach: float) -> dict:
             out[f"c{k}"] = q[m].mean(0)
             out[f"owner{k}"] = ids[int(np.bincount(owners[m]).argmax())]
         out["convex"] = bool((out["c0"] - out["c1"]) @ out["n1"] < 0)
-    if len(out["owners"]) < 2 and not out["planar"]:
+    if len(out["owners"]) < 2 and not out["planar"] and "plane" not in out:
         raise RecipeError("no sharp edge there: click on or right next to an edge")
     return out
 
@@ -289,6 +295,9 @@ def bevel(
     lo, hi = r.bounds()
     reach = max(3.0 * radius, 0.01 * float(np.max(hi - lo)))
     e = edge_at(r, np.asarray(hit["point"], np.float64), reach)
+    rim = _rim_refs(r, e, reach)
+    if rim is not None:  # a circular edge where a flat face meets a cylinder: follows both from now on
+        return _bevel_rim(r, rim, e, radius, mode)
     if e["planar"]:
         try:  # a straight edge between two flat faces: bevel that edge alone, whatever made it
             return _bevel_edge(r, e, radius, mode)
@@ -298,6 +307,80 @@ def bevel(
     if len(e["owners"]) >= 2:
         return _bevel_seam(r, e["owners"][0], e["owners"][1], radius, mode)
     raise RecipeError("no sharp edge there: click on or right next to an edge")
+
+
+def _rim_refs(r: Recipe, e: dict, reach: float) -> list[dict] | None:
+    if "plane" not in e:
+        return None
+    n_pl, c_pl, owner_pl = e["plane"]
+    p = e["point"]
+    for cyl in e["all_owners"]:
+        c = r.nodes[cyl]
+        if c["kind"] != "cylinder":
+            continue
+        try:
+            pol, off = _polarity_and_offset(r, _path(r, cyl))
+        except RecipeError:
+            continue
+        t = c.get("transform") or {}
+        R = sdf.rotation_matrix(t["rotate"]) if "rotate" in t else np.eye(3)
+        s = float(t.get("scale", 1.0))
+        centre = np.asarray(t.get("translate", (0, 0, 0)), np.float64) + off
+        axis = R[:, 2]
+        if abs(axis @ n_pl) < 0.999:
+            continue
+        q = p - centre
+        rho = np.linalg.norm(q - (q @ axis) * axis)
+        if abs(rho - float(c["radius"]) * s) > reach:
+            continue
+        wall = {"shape": cyl, "face": "wall"}
+        if np.any(off):
+            wall["offset"] = [float(v) for v in off]
+        if pol < 0:
+            wall["inside"] = True
+        if owner_pl == cyl:
+            plane = {"shape": cyl, "face": "+z" if pol * (n_pl @ axis) > 0 else "-z"}
+            if np.any(off):
+                plane["offset"] = wall["offset"]
+            if pol < 0:
+                plane["inside"] = True
+        else:
+            refs = _face_refs(r, {"owner0": owner_pl, "n0": n_pl, "c0": c_pl, "owner1": owner_pl, "n1": n_pl,
+                                  "c1": c_pl})  # fmt: skip
+            if refs is None:
+                continue
+            plane = refs[0]
+        nrm, pt, *_ = r.face_plane(plane)
+        if nrm @ n_pl < 0.999 or abs((c_pl - pt) @ nrm) > 1e-4:
+            continue
+        return [plane, wall]
+    return None
+
+
+def _bevel_rim(r: Recipe, refs: list[dict], e: dict, radius: float, mode: str) -> dict:
+    # convex if only the quadrant behind both faces is solid; concave (a fillet) if the quadrant
+    # in front of the flat face but behind the wall is solid too
+    plane, wall = refs
+    probe = {"kind": "edge", "faces": refs, "radius": float(radius), "mode": mode, "convex": True}
+    _, _, centre, axis, rad, n0, p0 = r.rim_geometry(probe)
+    p = e["point"]
+    q = p - centre
+    radial = q - (q @ axis) * axis
+    radial /= max(np.linalg.norm(radial), 1e-12)
+    rim_pt = centre + ((p0 - centre) @ axis) * axis + rad * radial
+    wall_out = -radial if wall.get("inside") else radial
+    probe_pt = rim_pt + 0.5 * radius * (n0 - wall_out)
+    convex = bool(r.distance(probe_pt[None])[0] > 0)
+    probe["convex"] = convex
+    ed = _Edit(r, "bevel", {"faces": refs, "radius": radius, "mode": mode})
+    base = _new_id(r, "bevel" if convex else "fillet")
+    ed.add(base, {**probe, "gesture": "bevel"})
+    if convex:
+        _attach_cutter(r, ed, base)
+    else:
+        nid = ed.add(_new_id(r, "fillets"), {"kind": "union", "children": [r.root, base]})
+        r.root = nid
+    return ed.done(edge="rim", node=base, faces=refs, convex=convex, follows_edits=True)
 
 
 def _bevel_seam(r: Recipe, a: str, b: str, radius: float, mode: str) -> dict:
@@ -524,3 +607,68 @@ def cut(
                            "depth": float(depth)})  # fmt: skip
     _attach_cutter(r, ed, cutter)
     return ed.done(node=base, points=len(P), length_m=float(np.sum(np.linalg.norm(np.diff(P, axis=0), axis=1))))
+
+
+# ---------------------------------------------------------------- loop cut
+
+
+def loopcut(
+    r: Recipe, stroke: list, fraction: float | None = None, view="three_quarter", size: int = 512, zoom=1.0,
+    frame=None,
+) -> dict:  # fmt: skip
+    """Split the box under a short stroke into two boxes along the line the stroke draws, so each half
+    can be pulled on its own (a polygon loop cut). The cut is square to the box: the box axis lying in
+    the face that is most across the stroke. ``fraction`` (0..1 along that axis) places it exactly
+    instead of where the stroke crossed."""
+    if len(stroke) != 2:
+        raise RecipeError("stroke must be two pixels: [[x0, y0], [x1, y1]]")
+    hits = [pick_pixel(r, x, y, view=view, size=size, zoom=zoom, frame=frame) for x, y in stroke]
+    if not all(h["hit"] for h in hits):
+        raise RecipeError("the stroke must start and end on the model")
+    shape = hits[0]["shape"]
+    if hits[1]["shape"] != shape:
+        raise RecipeError("the stroke must stay on one shape's face")
+    n = r.nodes[shape]
+    if n["kind"] != "box":
+        raise RecipeError(f"loop cut works on boxes for now; {shape} is a {n['kind']}")
+    if float(n.get("round", 0.0)) > 0:
+        raise RecipeError("loop cut needs a sharp box (round 0): a rounded box would show a seam")
+    users = [i for i, m in r.nodes.items() if m["kind"] == "edge" and any(f["shape"] == shape for f in m["faces"])]
+    if users:
+        raise RecipeError(f"{shape} has bevels that follow its faces ({', '.join(users)}); remove them first")
+    pol, off = _polarity_and_offset(r, _path(r, shape))
+    t = dict(n.get("transform") or {})
+    R = sdf.rotation_matrix(t["rotate"]) if "rotate" in t else np.eye(3)
+    s = float(t.get("scale", 1.0))
+    tr = np.asarray(t.get("translate", (0, 0, 0)), np.float64) + off
+    a, b = (R.T @ (np.asarray(h["point"], np.float64) - tr) / s for h in hits)
+    p = np.asarray(hits[0]["point"], np.float64)
+    face_ax = int(np.argmax(np.abs(R.T @ _shape_normal(r, shape, p, off))))
+    size_ = np.asarray(n["size"], np.float64)
+    in_face = [i for i in range(3) if i != face_ax]
+    d = b - a
+    if np.linalg.norm(d[in_face]) < 1e-3 * float(size_.max()):
+        raise RecipeError("draw the stroke across the face, not a single click")
+    ax = min(in_face, key=lambda i: abs(d[i]))
+    if fraction is None:
+        c = 0.5 * (a[ax] + b[ax])
+    else:
+        if not 0 < float(fraction) < 1:
+            raise RecipeError("fraction must be between 0 and 1")
+        c = (float(fraction) - 0.5) * size_[ax]
+    half = 0.5 * size_[ax]
+    if not -half + 1e-4 * half < c < half - 1e-4 * half:
+        raise RecipeError("the cut must fall inside the box")
+    ed = _Edit(r, "loopcut", {"shape": shape, "axis": "xyz"[ax], "at": float(c)})
+    parts = []
+    for lo, hi, tag in ((-half, c, "a"), (c, half, "b")):
+        sz = size_.copy()
+        sz[ax] = hi - lo
+        o = np.zeros(3)
+        o[ax] = 0.5 * (lo + hi)
+        ct = {**t, "translate": [round(float(v), 9) for v in np.asarray(t.get("translate", (0, 0, 0))) + R @ (s * o)]}
+        part = {k: v for k, v in n.items() if k not in ("size", "transform")}
+        nid = ed.add(_new_id(r, f"{shape}_{tag}"), {**part, "size": [round(float(v), 9) for v in sz], "transform": ct})
+        parts.append(nid)
+    ed.change(shape, {"kind": "union", "children": parts, "gesture": "loopcut"})
+    return ed.done(shape=shape, parts=parts, axis="xyz"[ax], at_fraction=float(c / size_[ax] + 0.5))

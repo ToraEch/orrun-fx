@@ -6,8 +6,10 @@ known albedo pattern, then:
 
 1. poses the skin with the flesh solver (``pose_skin``) in the gate's extreme poses (elbow,
    shoulder, hip and knee) and times it;
-2. runs the relight check (three lightings x poses x two views): holes and shading leak;
-3. renders captures of the rest pose and two bent poses under flat light and fits albedo
+2. runs the relight check (three lightings x poses x two views, plus close-ups of the bent
+   elbow and knee): holes, shading leak and posed splat growth;
+3. densifies the skin for stretch over those poses and runs the relight check again;
+4. renders captures of the rest pose and two bent poses under flat light and fits albedo
    back from them (gsplat when it is there, else the numpy solver), against the truth.
 
 Writes report.json, the contact sheet and PNGs to --out.
@@ -64,6 +66,7 @@ def main() -> None:
     from splatchar.appearance.fit import Capture, FitOptions, fit_appearance
     from splatchar.appearance.gate import default_poses, relight_check
     from splatchar.appearance.render import render, splat_radiance
+    from splatchar.appearance.stretch import densify_sheet_for_stretch
 
     out = Path(a.out)
     out.mkdir(parents=True, exist_ok=True)
@@ -83,16 +86,29 @@ def main() -> None:
     except ImportError:
         renderer = "numpy"
     rep["renderer"] = renderer
-    gate = relight_check(ch, out / "gate", size=a.size, device=a.device, renderer=renderer)
-    rep["gate_s"] = round(time.perf_counter() - t, 1)
-    rep["gate"] = {k: v for k, v in gate.items() if k != "renders"}
-    worst = {}
-    for r in gate["renders"]:
-        worst[r["pose"]] = max(worst.get(r["pose"], 0.0), r["holes"])
-    rep["gate"]["worst_holes_by_pose"] = worst
-    print(json.dumps(rep["gate"]), flush=True)
 
-    # 3. posed captures -> fit -> compare with the truth
+    def gate(tag):
+        t = time.perf_counter()
+        g = relight_check(ch, out / tag, size=a.size, device=a.device, renderer=renderer)
+        r = {k: v for k, v in g.items() if k != "renders"}
+        r["seconds"] = round(time.perf_counter() - t, 1)
+        worst = {}
+        for x in g["renders"]:
+            worst[x["pose"]] = max(worst.get(x["pose"], 0.0), x["holes"])
+        r["worst_holes_by_pose"] = worst
+        print(json.dumps({tag: r}), flush=True)
+        return r
+
+    rep["gate"] = gate("gate")
+    t = time.perf_counter()
+    ch.splats, dens = densify_sheet_for_stretch(ch, list(default_poses(ch).values()), device=a.device)
+    dens.pop("parent")
+    dens["seconds"] = round(time.perf_counter() - t, 1)
+    rep["densify"] = dens
+    print(json.dumps(dens), flush=True)
+    rep["gate_densified"] = gate("gate_densified")
+
+    # 4. posed captures (of the densified skin) -> fit -> compare with the truth
     truth = ch.splats
     view_fn = make_view_fn(None, ch.sheet, fitting=True)
     poses = {k: v for k, v in default_poses(ch).items() if k in ("rest", "elbow_flexed_120", "hip_90_knee_110")}

@@ -235,7 +235,9 @@ class Recipe:
             blend, r = n.get("blend", "sharp"), float(n.get("radius", 0.0))
             cull, bound = None, None
             if kind == "subtract" and len(ch) > 2 and len(p) >= 256:
-                cull, bound = self._culler(ch[1:], p, 2.0 * r + 1e-5, kind)
+                blo, bhi = self._bounds_cached(ch[0])
+                # exact for 0.5% of the part's size below the surface too, so gradients there stay clean
+                cull, bound = self._culler(ch[1:], p, 2.0 * r + 0.005 * float(np.max(bhi - blo)) + 1e-5, kind)
             for c in ch[1:]:
                 if cull is not None:
                     # Bounding-box culling: a child's field is at least its box distance, so points outside
@@ -396,9 +398,42 @@ class Recipe:
         s0, s1 = max(spans[0][0], spans[1][0]), min(spans[0][1], spans[1][1])
         return E, d, n0, n1, s0, s1
 
+    def rim_geometry(self, n: dict):
+        """A circular edge where a flat face meets a cylinder's wall: (plane ref, wall ref, the
+        cylinder's centre, axis, radius and scale), checking that the plane is square to the axis."""
+        walls = [f for f in n["faces"] if f["face"] == "wall"]
+        if len(walls) != 1:
+            return None
+        wall = walls[0]
+        plane = next(f for f in n["faces"] if f is not wall)
+        c = self.nodes[wall["shape"]]
+        if c["kind"] != "cylinder":
+            raise RecipeError("edge: a wall face must belong to a cylinder")
+        t = c.get("transform") or {}
+        R = sdf.rotation_matrix(t["rotate"]) if "rotate" in t else np.eye(3)
+        s = float(t.get("scale", 1.0))
+        centre = np.asarray(t.get("translate", (0, 0, 0)), np.float64) + np.asarray(wall.get("offset", (0, 0, 0)))
+        axis = R[:, 2]
+        n0, p0, *_ = self.face_plane(plane)
+        if abs(n0 @ axis) < 0.999:
+            raise RecipeError("edge: the flat face must be square to the cylinder's axis")
+        return plane, wall, centre, axis, float(c["radius"]) * s, n0, p0
+
     def _edge_field(self, n: dict, p: np.ndarray) -> np.ndarray:
-        E, d, n0, n1, s0, s1 = self.edge_geometry(n)
         r, mode = float(n["radius"]), n.get("mode", "round")
+        rim = self.rim_geometry(n)
+        if rim is not None:  # circular rim: the same 2D profile, swept around the cylinder's axis
+            plane, wall, centre, axis, rad, n0, p0 = rim
+            h0 = (p - p0) @ n0
+            q = p - centre
+            rho = np.linalg.norm(q - np.outer(q @ axis, axis), axis=1)
+            h1 = (rad - rho) if wall.get("inside") else (rho - rad)
+            if n.get("convex", True):
+                body = np.maximum(np.maximum(h0, h1), -sdf.intersect(h0, h1, mode, r))
+            else:
+                body = np.maximum(sdf.union(h0, h1, mode, r), -np.minimum(h0, h1))
+            return np.maximum(body, np.sqrt(h0 * h0 + (rho - rad) ** 2) - 2.5 * r)
+        E, d, n0, n1, s0, s1 = self.edge_geometry(n)
         h0, h1 = (p - E) @ n0, (p - E) @ n1
         if n.get("convex", True):
             body = np.maximum(np.maximum(h0, h1), -sdf.intersect(h0, h1, mode, r))
@@ -487,6 +522,11 @@ class Recipe:
     def _node_bounds_local(self, nid: str) -> tuple[np.ndarray, np.ndarray]:
         n = self.nodes[nid]
         k = n["kind"]
+        if k == "edge" and self.rim_geometry(n) is not None:
+            plane, wall, centre, axis, rad, n0, p0 = self.rim_geometry(n)
+            c = centre + ((p0 - centre) @ axis) * axis
+            ext = rad + 3.0 * float(n["radius"])
+            return c - ext, c + ext
         if k == "edge":
             E, d, n0, n1, s0, s1 = self.edge_geometry(n)
             r = 2.0 * float(n["radius"])
@@ -576,10 +616,12 @@ def check_node(node_id: str, n: dict, existing: dict) -> None:
         for f in fs:
             if f.get("shape") not in existing:
                 raise RecipeError(f"{node_id}: face shape {f.get('shape')!r} does not exist")
-            if f.get("face") not in ("+x", "-x", "+y", "-y", "+z", "-z"):
-                raise RecipeError(f"{node_id}: face must be one of +x -x +y -y +z -z")
+            if f.get("face") not in ("+x", "-x", "+y", "-y", "+z", "-z", "wall"):
+                raise RecipeError(f"{node_id}: face must be one of +x -x +y -y +z -z, or wall (a cylinder's side)")
         try:
-            Recipe(nodes={**existing, node_id: n}).edge_geometry(n)
+            probe = Recipe(nodes={**existing, node_id: n})
+            if probe.rim_geometry(n) is None:
+                probe.edge_geometry(n)
         except (RecipeError, KeyError, np.linalg.LinAlgError) as e:
             raise RecipeError(f"{node_id}: {e}") from e
         if n.get("mode", "round") not in ("round", "chamfer"):

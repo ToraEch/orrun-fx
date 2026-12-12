@@ -26,6 +26,8 @@ Shapes (centred at the origin before the transform):
           | revolve: points are [r, z], revolved around Z}
   cage {cage: {verts, faces, creases}, levels}  use model_cage_new and model_cage_edit
   halfspace {normal: [x,y,z], offset}  everything below the plane dot(p, normal) = offset; use under intersect
+  edge {faces: [{shape, face: +x|-x|+y|-y|+z|-z|wall, offset, inside}, ...2], radius, mode: round|chamfer, convex}
+          a bevel (convex, subtract it) or fillet (concave, union it) that follows two faces; model_bevel writes it
 Operations:
   union | intersect {children: [...], blend: sharp|smooth|round|chamfer, radius}
   subtract {children: [base, cutter, ...], blend, radius}   blends shape only the seams between children
@@ -37,8 +39,9 @@ Operations:
   displace {child, pattern: knurl|ripples|bumps, amplitude, scale}
 An operation added on top of the current root becomes the new root (or pass make_root).
 Gestures edit what you see instead of the tree: model_pull (move a face), model_bevel (round or chamfer the edge
-under a pixel), model_cut (cut a slot along pixels). Each writes ordinary nodes, is one undo step, and says what
-it changed, so every gesture stays editable afterwards with model_set."""
+under a pixel: straight edges and circular rims follow later edits), model_cut (cut a slot along pixels),
+model_loopcut (split a box in two so each half pulls on its own). Each writes ordinary nodes, is one undo step,
+and says what it changed, so every gesture stays editable afterwards with model_set."""
 
 
 def _load(path: str) -> Recipe:
@@ -351,21 +354,20 @@ def _components(nv: int, f: np.ndarray) -> int:
 @command
 def model_export_mesh(path: str, out: str, voxel: float = 0.0, sharp: bool = True, gpu: bool = False) -> dict:
     """Export a closed triangle mesh (OBJ) at any resolution. sharp=True keeps hard edges (dual
-    contouring); sharp=False is the rounded surface-nets baseline. gpu=True samples the field with
-    Warp (primitives and operations only; cages and profiles stay on the CPU)."""
+    contouring); sharp=False is the rounded surface-nets baseline. gpu=True runs the whole dual contouring
+    in Warp (primitives and operations only; cages, profiles and edge nodes stay on the CPU)."""
     from .contour import contour
 
     r = _load(path)
     lo, hi = r.bounds()
     voxel = voxel or float(np.max(hi - lo)) / 200.0
     t = time.time()
-    dist, grad = r.distance, r.gradient
     if gpu:
-        from .gpu import GpuField
+        from .gpu import GpuField, contour_gpu
 
-        g = GpuField(r)
-        dist, grad = g.distance, g.gradient
-    v, f = contour(dist, grad, lo, hi, voxel, mode="sharp" if sharp else "smooth")
+        v, f = contour_gpu(GpuField(r), lo, hi, voxel, mode="sharp" if sharp else "smooth")
+    else:
+        v, f = contour(r.distance, r.gradient, lo, hi, voxel, mode="sharp" if sharp else "smooth")
     write_obj(out, v, f)
     return {
         "mesh": str(out),
@@ -480,5 +482,21 @@ def model_cut(
 
     r = _load(path)
     out = cut(r, stroke, width, depth, view=view, size=size, zoom=zoom, frame=frame)
+    r.save(path)
+    return {**out, **_summary(r)}
+
+
+@command
+def model_loopcut(
+    path: str, stroke: list, fraction: float | None = None, view: str = "three_quarter", size: int = 512,
+    zoom: float = 1.0, frame: list | None = None,
+) -> dict:  # fmt: skip
+    """Gesture: split the box under a short stroke [[x0, y0], [x1, y1]] into two boxes along the line it draws,
+    so each half can be pulled on its own (a polygon loop cut). The cut is square to the box; pass fraction
+    (0..1 along the cut axis) to place it exactly. The box's id becomes a union of the two halves."""
+    from .gesture import loopcut
+
+    r = _load(path)
+    out = loopcut(r, stroke, fraction=fraction, view=view, size=size, zoom=zoom, frame=frame)
     r.save(path)
     return {**out, **_summary(r)}

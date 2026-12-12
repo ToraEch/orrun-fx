@@ -29,6 +29,9 @@ from .render import render
 
 MAX_HOLES = 0.005
 MAX_LEAK = 0.3
+MAX_GROWTH = 1.5  # posed splats' 99th-percentile in-plane size over the rest pose's
+EDGE_TOLERANCE = 0.003  # metres of silhouette band not counted as holes
+CLOSEUP_RADIUS = 0.12  # metres of skin around the joint a close-up frames
 DEFAULT_LIGHTINGS = ("studio", "sunset", "overcast")
 
 
@@ -72,6 +75,36 @@ def default_poses(ch) -> dict[str, dict]:
     return poses
 
 
+def default_closeups(ch, poses: dict[str, dict]) -> dict[str, str]:
+    """{pose name: joint} for close-ups of the bent joints in the default poses."""
+    j = set(ch.skeleton.joints)
+    pick = {
+        "elbow_flexed_120": ("lowerarm01.L", "l_lowarm"),
+        "arm_raised_elbow_60": ("lowerarm01.L", "l_lowarm"),
+        "hip_90_knee_110": ("l_lowleg",),
+    }
+    out = {}
+    for pname, names in pick.items():
+        if pname in poses:
+            hit = next((n for n in names if n in j), None)
+            if hit:
+                out[pname] = hit
+    return out
+
+
+def _joint_position(ch, spec: dict | None, joint: str) -> np.ndarray:
+    from ..skinning import rotate_about_joint, world_transforms
+    from .render import euler_xyz
+
+    sk = ch.skeleton
+    local = rotate_about_joint(sk, {k: euler_xyz(v) for k, v in (spec or {}).items()})
+    return world_transforms(sk, local)[sk.index(joint)][:3, 3]
+
+
+def _splat_size(sv) -> np.ndarray:
+    return np.asarray(sv.scales)[:, :2].max(1)
+
+
 def _open_border_triangles(tris: np.ndarray) -> np.ndarray:
     """Triangles touching an open border (an edge used by only one triangle). Their pixels
     are not counted as holes: a cut edge, like the stub arm's ends, is not a hole in the skin."""
@@ -92,6 +125,31 @@ def _erode(mask: np.ndarray, r: int) -> np.ndarray:
     return m
 
 
+def _gate_shot(cam, pts, tris, border, sv, s, names, lts, renderer):
+    """[(lighting name, image, hole fraction)] for one camera."""
+    mr = rasterize_mesh(cam, pts, tris)
+    # leave out open borders, and the inside of an open surface seen through its opening
+    facing = np.einsum("hwi,hwi->hw", mr.normal, cam.center - mr.position) > 0
+    # the mask mesh only approximates the skin's silhouette (by about EDGE_TOLERANCE when it is
+    # carried along by a posed sheet), so leave that band out: 2 px, more in close-ups
+    r = 2
+    if mr.mask.any():
+        depth = float(np.median(np.linalg.norm(mr.position[mr.mask] - cam.center, axis=1)))
+        r = max(2, int(np.ceil(EDGE_TOLERANCE * float(cam.K[0, 0]) / max(depth, 1e-6))))
+    mask = _erode(mr.mask & facing, r) & ~np.where(mr.mask, border[np.maximum(mr.triangle, 0)], False)
+    out = []
+    for lname, lt in zip(names, lts, strict=True):
+        if renderer == "gsplat":  # same image within ~0.005 (docs/appearance.md), much faster
+            from .gsplat_backend import render_gsplat
+            from .render import splat_radiance
+
+            img, alpha = render_gsplat(cam, sv, splat_radiance(cam, sv, s, lt), background=(0.02, 0.02, 0.02))
+        else:
+            img, alpha = render(cam, sv, s, lt, background=(0.02, 0.02, 0.02))
+        out.append((lname, img, float((alpha[mask] < 0.9).mean()) if mask.any() else 0.0))
+    return out
+
+
 def relight_check(
     ch,
     out_dir: str | Path,
@@ -102,24 +160,37 @@ def relight_check(
     base_dir: str | Path = ".",
     device: str | None = None,
     renderer: str = "numpy",
+    closeups: dict[str, str] | None = None,
 ) -> dict:
+    """Render the character relit in extreme poses (plus close-ups of the bent joints), write
+    a contact sheet, and report holes, lighting baked into the albedo, and how much bigger
+    splats get when posed (``splat_growth``: 99th percentile in-plane size over rest)."""
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    from .bindings import body_points_from_sheet, is_sheet_bound, make_view_fn, posed_nodes, rest_points_of
+    from .bindings import (
+        body_points_from_sheet,
+        is_sheet_bound,
+        make_view_fn,
+        posed_nodes,
+        render_view_fn,
+        rest_points_of,
+    )
 
     sheet_bound = is_sheet_bound(ch)
     poses = poses or default_poses(ch)
-    view_fn = make_view_fn(rest_points_of(ch), ch.sheet, fitting=False)
+    closeups = default_closeups(ch, poses) if closeups is None else closeups
+    view_fn = render_view_fn(ch)
     lts = [Lighting.from_spec(lt, base_dir) for lt in lightings]
     names = [lt if isinstance(lt, str) else Lighting.from_spec(lt, base_dir).name for lt in lightings]
     s = ch.splats
     rest = ch.body.points
     tris = triangulate(ch.body.face_counts, ch.body.face_indices)
     border = _open_border_triangles(tris)
-    rows, results = [], []
+    rows, results, row_names = [], [], []
     worst_holes = 0.0
     smin, smax = np.inf, 0.0
-    timings = {}
+    timings, growth = {}, {}
+    rest_size = None
     for pname, spec in poses.items():
         t0 = time.perf_counter()
         posed, posed_n = posed_nodes(ch, spec, device)
@@ -128,40 +199,48 @@ def relight_check(
         pts = body_points_from_sheet(ch, posed) if sheet_bound else (rest if posed is None else posed)
         sv = view_fn(posed, posed_n, s)
         smin, smax = min(smin, float(sv.stretch.min())), max(smax, float(sv.stretch.max()))
-        row = []
-        for az in views:
-            cam = frame_points(pts, az, 10.0, size, size, name=f"{pname}_az{az:g}")
-            mr = rasterize_mesh(cam, pts, tris)
-            # leave out open borders, and the inside of an open surface seen through its opening
-            facing = np.einsum("hwi,hwi->hw", mr.normal, cam.center - mr.position) > 0
-            mask = _erode(mr.mask & facing, 2) & ~np.where(mr.mask, border[np.maximum(mr.triangle, 0)], False)
-            for lname, lt in zip(names, lts, strict=True):
-                if renderer == "gsplat":  # same image within ~0.005 (docs/appearance.md), much faster
-                    from .gsplat_backend import render_gsplat
-                    from .render import splat_radiance
-
-                    img, alpha = render_gsplat(cam, sv, splat_radiance(cam, sv, s, lt), background=(0.02, 0.02, 0.02))
-                else:
-                    img, alpha = render(cam, sv, s, lt, background=(0.02, 0.02, 0.02))
-                holes = float((alpha[mask] < 0.9).mean()) if mask.any() else 0.0
-                worst_holes = max(worst_holes, holes)
-                results.append({"pose": pname, "view": az, "lighting": lname, "holes": round(holes, 5)})
-                row.append(img)
-        rows.append(np.concatenate(row, 1))
+        if rest_size is None:
+            rest_size = float(np.percentile(_splat_size(view_fn(None, None, s)), 99))
+        growth[pname] = round(float(np.percentile(_splat_size(sv), 99)) / max(rest_size, 1e-12), 3)
+        shots = [(pname, pts)]
+        if pname in closeups:
+            c = _joint_position(ch, spec, closeups[pname])
+            near = pts[np.linalg.norm(pts - c, axis=1) < CLOSEUP_RADIUS]
+            if len(near) > 3:
+                shots.append((f"{pname}_closeup", near))
+                m = np.linalg.norm(sv.means - c, axis=1) < CLOSEUP_RADIUS
+                if m.any():
+                    growth[f"{pname}_closeup"] = round(
+                        float(np.percentile(_splat_size(sv)[m], 99)) / max(rest_size, 1e-12), 3
+                    )
+        for shot, frame in shots:
+            row = []
+            for az in views:
+                cam = frame_points(frame, az, 10.0, size, size, name=f"{shot}_az{az:g}")
+                img_row = _gate_shot(cam, pts, tris, border, sv, s, names, lts, renderer)
+                for lname, img, holes in img_row:
+                    worst_holes = max(worst_holes, holes)
+                    results.append({"pose": shot, "view": az, "lighting": lname, "holes": round(holes, 5)})
+                    row.append(img)
+            rows.append(np.concatenate(row, 1))
+            row_names.append(shot)
     sheet = np.concatenate(rows, 0)
     sheet_path = out / "relight_check.png"
     write_png(sheet_path, sheet)
-    leak = shading_leak(rest_points_of(ch), s, lts, view=view_fn(None, None, s))
-    ok = worst_holes <= MAX_HOLES and leak <= MAX_LEAK
+    leak = shading_leak(rest_points_of(ch), s, lts, view=make_view_fn(rest_points_of(ch), ch.sheet)(None, None, s))
+    worst_growth = max(growth.values()) if growth else 1.0
+    ok = worst_holes <= MAX_HOLES and leak <= MAX_LEAK and worst_growth <= MAX_GROWTH
     return {
         "ok": ok,
         "sheet": str(sheet_path),
-        "layout": {"rows": list(poses), "columns": [f"az{az:g}/{n}" for az in views for n in names]},
+        "layout": {"rows": row_names, "columns": [f"az{az:g}/{n}" for az in views for n in names]},
         "worst_holes": round(worst_holes, 5),
         "max_holes": MAX_HOLES,
         "shading_leak": leak,
         "max_shading_leak": MAX_LEAK,
         "stretch_range": [round(smin, 3), round(smax, 3)],
+        "splat_growth": growth,
+        "max_splat_growth": MAX_GROWTH,
         "renders": results,
         "pose_seconds": timings,
         "note": "sheet-bound skin posed by the flesh solver (settled: slide and sag, no jiggle)" if sheet_bound else "",
