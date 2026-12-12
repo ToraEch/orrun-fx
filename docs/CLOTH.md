@@ -42,7 +42,7 @@ separate process held between frames; Orrun FX advances it one frame at a time a
 | Shrinkage and gathering | `Garment.shrink_weft / shrink_warp`, `Attachment.gather` | A garment's rest shape shrinks across (weft) or along (warp) during sewing, as Marvelous Designer's shrinkage: a belt cut loose enough to start clear of the layers under it cinches them. A gathered pin pulls a waistband or drawstring in towards its collider while sewing. ZOZO does both while sewing; VBD starts the garment already shrunk and ignores gathering. |
 | Describe an outfit | `orrunfx/cloth/outfit.py`, `describe.py`, `dress` and `plan_outfit` commands | See below. |
 | Straps | `Strap` | A strip of sheet material between two points; `across` sets which way its width faces. |
-| Hardware | `Hardware` | Rigid pieces with density from their material; solved in the same implicit solve as the cloth, so a heavy buckle drags its strap and the strap holds it, with no lag. `shape` "box" (solid) or "frame" (a buckle frame a strap passes through: a rectangular ring `bar` wide, opening along local z, `slots` 1 or 2 as on a slide). `fixed` holds a piece where it is (riveted to something solid). |
+| Hardware | `Hardware` | Rigid pieces with density from their material; solved in the same implicit solve as the cloth, so a heavy buckle drags its strap and the strap holds it, with no lag. `shape` "box" (solid) or "frame" (a buckle frame a strap passes through: a rectangular ring `bar` wide, opening along local z, `slots` 1 or 2 as on a slide). `fixed` holds a piece where it is (riveted to something solid); with `keys` a fixed piece is moved (ZOZO). `prong` adds a buckle's tongue. |
 | Attachments | `Attachment`, `attach` command | Pin a strap end or a garment edge (or one point of it) to the world, a hardware piece, or a collider. `length` pins a patch (riveted or stitched, holds bending) instead of one row (a hinge, like a strap looped over a buckle bar). Hard or with a stiffness. |
 | Animated colliders | `AnimatedBox`, `solvers/animated.py` | Keyframed boxes (position, rotation) for simple props and stand-in bodies. Driven by the clock, they push every solver coupled to them. |
 | Character bodies | `MeshCollider`, `import_character`, `scene/usd_character.py` | Triangle-mesh bodies the cloth collides with, from USD: an InsideOut character package (its collision proxy) or a shot that animates it, skinned with UsdSkel at every time code so the body deforms through the shot. Still or moving on `zozo`, still on `vbd`. Also inline points and triangles for props. Needs `usd-core` (the `usd` extra). |
@@ -155,6 +155,17 @@ fixed buckle carries the pull to a weight on its other end, straight or from the
 Rules: the strap must not start touching the frame or a box it is tied to (ZOZO refuses a scene that starts
 intersecting), and the slot must be wider than the strap and taller than its thickness.
 
+### Latches
+
+A latch is a part through a hole in the strap. `Strap.holes` punches square holes on the strap's centre line
+(`(distance from the start, size)`; the mesh gets grid lines on their edges). `Hardware.prong` adds a buckle's
+tongue across a one-slot frame: a strap laid through the frame with a hole at the frame holds on the prong by
+contact alone. To let go on cue, make the tongue its own fixed piece and move it with `keys` (position and
+rotation per time, held at its pose until the first key): swung down about its end, the way the load pulls,
+it slips out of the hole and the strap slides away through the buckle. Pulling a loaded pin straight out
+along its axis drags the strap with it by friction, as a real one would. In `tests/cloth/test_latches.py` a
+weight on a strap through a buckle falls with no latch, hangs on a prong, and falls once the tongue swings out.
+
 ## Character bodies from InsideOut
 
 InsideOut publishes each character as a versioned USD package (its `docs/USD_PACKAGE.md`): plain-text USD,
@@ -166,8 +177,48 @@ Z up, metres, a `SkelRoot` with a UsdSkel skeleton, and a collision proxy at `/<
   shot that sublayers or references the package and binds a `SkelAnimation`.
 - The proxy is fan-triangulated and posed with UsdSkel at every time code of the shot (`start` is the time
   code at t = 0); the ZOZO backend then drives the body through those poses, so cloth on it rides along.
-- The result also gives the character's measurements (`insideout:measure:*`: height, mass, BMI, age) for
-  sizing patterns, its version, and its bounds.
+- A body is also an attachment target: `attach(object, where, target=<body>)` holds the points where they
+  are on the body, following their three nearest body points as it is skinned (a strap riveted to the
+  chest leans with it). On VBD the body is still, so this is a pin.
+- The result also gives the package's measurements (`insideout:measure:*`: height, mass, BMI, age), its
+  version and bounds, and `body`: girths taken from the mesh the way a tape would (`cloth/fit.py`: the
+  body is cut with planes, the girth is the torso loop's convex-hull perimeter; hips the widest between
+  46 and 56 % of the height, waist the narrowest between 58 and 68 %, chest the widest up to the armpits,
+  plus the A-pose arm angle). Pass it as an outfit spec's `body` and the patterns are drafted to that
+  character. The base body measures 86 / 69 / 90 cm, arms 46 degrees down, in 0.6 s.
+
+### Dressing an outfit on a character
+
+Give an outfit spec `character: <body name>` (a still mesh collider in the scene) and `dress` drafts and
+places it on that body instead of on the box mannequin. A box mannequin cannot simply be swapped in: on
+the base body its boxes stand up to 13 cm out of the skin. So `fit.mesh_frame` reads the mannequin frame
+off the mesh itself:
+
+- **Levels** from horizontal cuts: the crotch is the first cut whose largest loop surrounds the body's
+  axis, the shoulders where the cut narrows to the neck above the armpits, knee and ankle by proportion.
+- **Layout sizes** are the body's own reach at each level (shrunk by 2^-1/4, because garments are laid on
+  power-4 superellipses around the boxes). The legs are followed cut by cut (`Frame.leg_at`), since a real
+  stance leans them out towards the feet, and a waistband slides onto the waist's own outline
+  (`Frame.waist_quarter`, the cut's convex hull) rather than onto a box.
+- **Anchors** (torso, waist, pelvis, neck) are boxes that fit inside every cut over their span (85 % of
+  the largest), so they never touch the cloth. They only carry what hangs from the body (a waistband's
+  slide, a cape's pins); the mesh itself is what the cloth rests on.
+- **Arms** are followed, not assumed straight (`fit.trace_limb`): from the upper arm the mesh is cut
+  across the arm's own direction every centimetre, the next centre is the middle of that cut, and the
+  direction turns with the centres, so the trace goes round a bent elbow and stops at the fingers. That
+  gives the arm's centre line, its true thickness (a level cut through a leaning arm reads it too thick),
+  the upper-arm girth the sleeve is cut to, and the wrist (the thinnest place in the far half). A sleeve
+  then starts as a bent tube around that line (`Panel.spine`, `pattern.spine_points`): each row goes
+  round the arm where it will sit, the line is rounded until it bends no tighter than the tube is wide
+  (so rows do not cross inside the elbow), and the frame is carried down the line without twist. A
+  sleeve cap's front half is found from the cap itself, since a real arm reaches forward.
+
+On the InsideOut base body a sleeveless top, tops with short, elbow or long sleeves (with or without a
+hood), a skirt, trousers, a cape, and a top with trousers and a belt all sew shut (seams 2 to 12 mm
+after 1.5 s on CPU; long sleeves 8 mm, where a straight sleeve tube left 5 to 9 cm open on the base
+body's bent arms). Not yet: dressing a moving body (dress it still, then animate). Zero-area triangles in a collision mesh
+are dropped, since ZOZO refuses them. Tests: `tests/cloth/test_dress_character.py`, on a figure built of
+tubes (`tests/cloth/figures.py`).
 
 Checked in `tests/cloth/test_mesh_colliders.py` with a small package written by InsideOut's own publisher
 (`tests/data/insideout`): a scarf hangs on the still body and rides along when the shot walks it and leans
@@ -191,7 +242,8 @@ its spine. The real base body (13,718 points, 104 joints) reads in 0.3 s and bui
 5. **No cloth self-contact by default in VBD** (`self_contact=True` turns it on; it is slower on CPU). ZOZO always
    has full contact, including cloth on cloth.
 6. **Straps through buckles** slide by contact on ZOZO (see below). VBD builds frames but its strap contact is too
-   loose to thread reliably. Latches (a prong through a hole) and on-camera adjustment are the next stages.
+   loose to thread reliably. Latches hold by a prong through a punched hole and release by keyframed hardware
+   (ZOZO only); a character unbuckling with their hands (contact-driven adjustment) is the stretch stage.
 7. Cloth is not yet written to the USD cache or drawn in the viewport (UI thread).
 8. **Outfits:** tops (with a stand collar or a hood), skirts, trousers, capes and belts with box-shaped items; one of
    each per outfit; no jackets with open fronts, cuffs, pockets or pleats yet; no hood on a cape yet. Seams where

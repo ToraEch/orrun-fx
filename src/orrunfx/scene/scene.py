@@ -87,6 +87,8 @@ class Panel:
     flared skirt or a cape (``wrap_radius`` is then the radius at v = 0).
     ``rings`` (each: v, centre x, centre y, half width, half depth, angle from, angle to) lays each
     row around the body's parts instead, as for trousers (see ``pattern.arrange``).
+    ``spine`` (each: v, x, y, z) rolls the panel around a bent tube of ``wrap_radius`` whose centre line
+    goes through those points, as for a sleeve on an arm bent at the elbow (``pattern.spine_points``).
     """
 
     name: str
@@ -97,6 +99,7 @@ class Panel:
     material: str = "cotton"
     cone_apex: float | None = None
     rings: list[tuple[float, ...]] | None = None
+    spine: list[tuple[float, float, float, float]] | None = None
 
 
 @dataclass
@@ -136,6 +139,7 @@ class Strap:
 
     ``path`` adds points the strap is laid through on its way from ``start`` to ``end`` (a polyline), so
     one can start threaded through a buckle and folded back. It rests flat and straight whatever its path.
+    ``holes`` punches square holes on its centre line, for a buckle's prong.
     """
 
     name: str
@@ -147,6 +151,7 @@ class Strap:
     resolution: float = 0.01
     solver: str = "cloth"
     path: tuple[Vec3, ...] = ()
+    holes: tuple[tuple[float, float], ...] = ()  # (distance from start, size): square holes on the centre line
 
 
 @dataclass
@@ -155,7 +160,9 @@ class Hardware:
 
     ``shape`` "box" is a solid box. "frame" is a buckle frame a strap can pass through: a rectangular
     ring in the local xy plane, ``bar`` wide, with its opening along local z (``slots`` 2 adds a centre
-    bar along x, as on a slide). ``fixed`` holds the piece where it is (riveted to something solid).
+    bar along x, as on a slide; ``prong`` adds a buckle's tongue across a one-slot frame, through a hole
+    in the strap). ``fixed`` holds the piece where it is (riveted to something solid); with ``keys`` a
+    fixed piece is moved through them instead (a prong lifted out of the hole releases a latch).
     Mesh import comes later.
     """
 
@@ -171,6 +178,8 @@ class Hardware:
     bar: float = 0.004  # frame: width of its bars [m]
     slots: int = 1  # frame: 1 (a loop) or 2 (a slide with a centre bar)
     fixed: bool = False
+    prong: float = 0.0  # frame only: width of a tongue across the slot, through a hole in the strap
+    keys: list[Keyframe] = field(default_factory=list)  # fixed only: where it is moved to, and when
 
 
 @dataclass
@@ -323,8 +332,11 @@ class Scene:
             rigid_boxes=[RigidBox(**fix(b)) for b in data.get("rigid_boxes", [])],
             fluids=[FluidBlock(**fix(f)) for f in data.get("fluids", [])],
             garments=[garment_from_dict(g) for g in data.get("garments", [])],
-            straps=[Strap(**{**fix(x), "path": tuple(tuple(q) for q in x.get("path", ()))}) for x in data.get("straps", [])],
-            hardware=[Hardware(**fix(x)) for x in data.get("hardware", [])],
+            straps=[
+                Strap(**{**fix(x), **{k: tuple(tuple(q) for q in x.get(k, ())) for k in ("path", "holes")}})
+                for x in data.get("straps", [])
+            ],
+            hardware=[hardware_from_dict(x) for x in data.get("hardware", [])],
             animated_boxes=[animated_box_from_dict(x) for x in data.get("animated_boxes", [])],
             mesh_colliders=[mesh_collider_from_dict(x) for x in data.get("mesh_colliders", [])],
             attachments=[Attachment(**{k: _tup(v) for k, v in x.items()}) for x in data.get("attachments", [])],
@@ -349,9 +361,10 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    if d.get("rings") is not None:
-        d["rings"] = [tuple(r) for r in d["rings"]]
-    return Panel(**{k: (v if k in ("outline", "rings") else _tup(v)) for k, v in d.items()})
+    for k in ("rings", "spine"):
+        if d.get(k) is not None:
+            d[k] = [tuple(r) for r in d[k]]
+    return Panel(**{k: (v if k in ("outline", "rings", "spine") else _tup(v)) for k, v in d.items()})
 
 
 def garment_from_dict(d: dict) -> Garment:
@@ -365,6 +378,12 @@ def animated_box_from_dict(d: dict) -> AnimatedBox:
     d = {k: _tup(v) for k, v in d.items()}
     d["keys"] = [k if isinstance(k, Keyframe) else Keyframe(**{a: _tup(b) for a, b in k.items()}) for k in d.get("keys", [])]
     return AnimatedBox(**d)
+
+
+def hardware_from_dict(d: dict) -> Hardware:
+    d = {k: _tup(v) for k, v in d.items()}
+    d["keys"] = [k if isinstance(k, Keyframe) else Keyframe(**{a: _tup(b) for a, b in k.items()}) for k in d.get("keys", [])]
+    return Hardware(**d)
 
 
 def mesh_collider_from_dict(d: dict[str, Any]) -> MeshCollider:

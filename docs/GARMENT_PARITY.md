@@ -75,7 +75,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Lacing tool (2026.0) | Laces through eyelets | **Covered**: rods through eyelets use the sliding attachments in the roadmap (straps through buckles, stage 2) | 2 |
 | Pattern to trim, register accessories (2025.2, 2026.0) | Turn a piece into a rigid accessory | **Built** in part: `Hardware`. **Add**: mesh import (FBX, OBJ, USD, glTF) with convex decomposition | 2 |
 | GPU trim simulation (2026.0) | Fast rigid trims | **Better**: hardware is solved together with the cloth on GPU and couples to every other solver | 2 |
-| Straps through buckles, latches | (MD has no equivalent) | **Better**: staged plan in the roadmap: pin (built), slide (built: buckle frames, straps threaded through a path, a pulled tail cinches a loop), switchable latches, on-camera adjustment | 2+ |
+| Straps through buckles, latches | (MD has no equivalent) | **Better**: staged plan in the roadmap: pin (built), slide (built: buckle frames, straps threaded through a path, a pulled tail cinches a loop), latches (built: prong through a punched hole, keyframed release), on-camera adjustment | 2+ |
 
 ## 6. Avatars and characters
 
