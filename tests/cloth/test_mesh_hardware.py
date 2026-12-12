@@ -152,9 +152,11 @@ def test_mesh_pieces_survive_save_and_load_and_the_engine_makes_them():
 
 
 @needs_tetwild
-def test_a_ring_fills_with_tetrahedra_that_keep_its_volume_and_hole():
-    v, f = H.closed_surface(*ring())
+def test_a_ring_fills_with_tetrahedra_that_keep_its_volume_and_hole(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    v, f = H.closed_surface(*ring(nu=30))
     pts, surface, tets = H.fill_tets(v, f)
+    assert list(tmp_path.iterdir()) == []  # the mesher leaves nothing behind
     p = pts[tets]
     vol = np.einsum("ij,ij->i", np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), p[:, 3] - p[:, 0]) / 6
     assert (vol > 0).all()

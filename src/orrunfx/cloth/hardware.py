@@ -279,11 +279,19 @@ def fill_tets(verts, tris, edge: float | None = None) -> tuple[np.ndarray, np.nd
     if key in _TETS:
         return _TETS[key]
     diag = float(np.linalg.norm(np.ptp(v, axis=0)))
+    import tempfile
+
     w = _ftetwild()
-    pts, tets = w.tetrahedralize_mesh(
-        v, f, True, False, 1.0 / 16, float(edge or 0.0), 5e-4, 10.0, False, 1, 80, 6, True, False, False,
-        np.zeros((0, 3)), np.zeros((0, 4), np.int32), np.zeros(0),
-    )  # fmt: skip
+    here = os.getcwd()
+    with tempfile.TemporaryDirectory(prefix="orrunfx-tets-") as scratch:
+        os.chdir(scratch)  # fTetWild leaves a __tracked_surface.stl in the working folder
+        try:
+            pts, tets = w.tetrahedralize_mesh(
+                v, f, True, False, 1.0 / 16, float(edge or 0.0), 5e-4, 10.0, False, 1, 80, 6, True, False, False,
+                np.zeros((0, 3)), np.zeros((0, 4), np.int32), np.zeros(0),
+            )  # fmt: skip
+        finally:
+            os.chdir(here)
     pts = np.asarray(pts, float)
     tets = np.asarray(tets, np.int64)
     if not len(tets):
