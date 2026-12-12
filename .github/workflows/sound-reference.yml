@@ -2,12 +2,15 @@
 # The recordings are downloaded onto the runner for the job and never stored in the repository or as artifacts:
 # only numbers (per-recording partial pitches and decays, fitted damping) leave the jobs, as notices and small JSON artifacts.
 #
-# Runs on PRs labelled "sound-reference" and by hand (Actions tab -> sound-reference -> Run workflow).
+# Runs weekly at night (it holds three runners for over an hour, so never alongside daytime PR checks), on PRs
+# labelled "sound-reference" and by hand (Actions tab -> sound-reference -> Run workflow).
 name: sound-reference
 
 on:
   pull_request:
     types: [labeled, synchronize]
+  schedule:
+    - cron: "0 11 * * 0"  # Sundays 11:00 UTC (3-4 AM in California)
   workflow_dispatch:
     inputs:
       batches:
