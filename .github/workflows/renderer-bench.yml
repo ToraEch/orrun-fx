@@ -1,0 +1,147 @@
+# Orrun Render vs Cycles on the RTX 4090 (experimental/orrun-render). Same scenes, same camera, same
+# bounces: converged agreement (FLIP), equal-time noise (relMSE) and samples per second, plus the furnace
+# tests. Writes the table to the job log and summary and uploads the images.
+#
+# Like gpu-tests: the local 4090 runner when it is idle with nothing queued, otherwise this run's own
+# short-lived RunPod 4090 pod (docs/CLOUD_GPU.md). Runs by hand (Actions tab -> renderer-bench) and on
+# same-repo pull requests labelled "renderer-bench". Never on forks.
+name: renderer-bench
+
+on:
+  pull_request:
+    types: [labeled, synchronize, opened, reopened]
+    paths: ["experimental/orrun-render/**", ".github/workflows/renderer-bench.yml"]
+  workflow_dispatch:
+    inputs:
+      res:
+        description: Image size (square)
+        default: "256"
+      ref_spp:
+        description: Samples per pixel for the converged references
+        default: "16384"
+      seconds:
+        description: Equal-time budget per renderer, in seconds (keep well under the reference time)
+        default: "1"
+      force_cloud:
+        description: Skip the local GPU and use RunPod
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read  # to see which jobs are already queued for the local 4090
+
+concurrency:
+  group: renderer-bench-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'workflow_dispatch' }}
+
+env:
+  RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  start:
+    if: github.event_name != 'pull_request' || (contains(github.event.pull_request.labels.*.name, 'renderer-bench') && github.event.pull_request.head.repo.full_name == github.repository && (github.event.action != 'labeled' || github.event.label.name == 'renderer-bench'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 25  # pod start + 15-minute runner wait
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+      label: ${{ steps.pick.outputs.label }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: pick
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          FORCE_CLOUD: ${{ inputs.force_cloud || false }}
+          GH_ACTIONS_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          if [ -z "$GH_RUNNER_PAT" ]; then
+            echo "::notice::Renderer bench skipped: add the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)."
+            echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$FORCE_CLOUD" = "true" ]; then
+            target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
+          else
+            target=$(python -m orrunfx.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --kind short)
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          case "$target" in
+            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT"; echo "::notice::Using the local RTX 4090 runner." ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Local GPU busy, queued or offline: starting this run's own RunPod pod." ;;
+            *) echo "::notice::Renderer bench skipped: local GPU runner offline and no RUNPOD_API_KEY secret." ;;
+          esac
+      - id: pod
+        if: steps.pick.outputs.target == 'cloud'
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: |
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then
+            echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code). Give the token 'Administration: Read and write' on this repository."
+            exit 1
+          fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$GH_RUNNER_TOKEN"
+          export GH_RUNNER_TOKEN
+          IMAGE=$(python -m orrunfx.cloud.runpod pick-image)
+          GPU=$(python -m orrunfx.cloud.runpod pick-gpu --est-minutes 20)
+          POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes 50 --image "$IMAGE")
+          echo "Started pod $POD_ID ($GPU, $IMAGE)"
+      - if: steps.pick.outputs.target == 'cloud'
+        env:
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+
+  bench:
+    needs: start
+    if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
+    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      RES: ${{ inputs.res || '256' }}
+      REF_SPP: ${{ inputs.ref_spp || '16384' }}
+      SECONDS_EACH: ${{ inputs.seconds || '1' }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: nvidia-smi
+      - uses: astral-sh/setup-uv@v6
+      - name: Install (own venv, Python 3.13 for bpy 5.3)
+        run: |
+          uv venv --seed --python 3.13 .rvenv
+          if [ -x .rvenv/Scripts/python.exe ]; then VPY=$PWD/.rvenv/Scripts/python.exe; else VPY=$PWD/.rvenv/bin/python; fi
+          if [ "$RUNNER_OS" = "Linux" ] && command -v apt-get >/dev/null; then
+            (sudo -n true 2>/dev/null && SUDO=sudo || SUDO=""; $SUDO apt-get -o Acquire::Retries=3 install -y -q libxi6 libxxf86vm1 libxfixes3 libxrender1 libxkbcommon0 libsm6 libgl1 libegl1 || true)
+          fi
+          "$VPY" -m pip install -q -e "experimental/orrun-render[dev,bench]"
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: Renderer tests on CUDA
+        env:
+          ORRUNRENDER_GPU: "1"
+        working-directory: experimental/orrun-render
+        run: '"$VPY" -m pytest -q -p no:cacheprovider --timeout=600 --timeout-method=thread'
+      - name: Benchmark against Cycles (OptiX)
+        run: |
+          "$VPY" -m orrunrender.bench.run --res "$RES" --ref-spp "$REF_SPP" --seconds "$SECONDS_EACH" \
+            --device cuda:0 --cycles-device GPU --out bench-out
+          cat bench-out/report.md >> "$GITHUB_STEP_SUMMARY"
+          echo "BENCH_JSON $(tr -d '\n' < bench-out/report.json)"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: renderer-bench-${{ github.run_id }}
+          path: bench-out/
+          retention-days: 30
