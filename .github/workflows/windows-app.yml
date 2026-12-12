@@ -8,11 +8,11 @@ on:
   pull_request:
   workflow_dispatch:
 
-# A new push to a PR replaces the run still going for its older commit, so runners aren't spent on
-# superseded commits (main keeps every run).
+# One run per PR and one for main: a newer commit cancels the older run still going (on main the
+# newest merge covers the older ones, and every PR already passed these checks before merging).
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
