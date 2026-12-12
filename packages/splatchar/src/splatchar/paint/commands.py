@@ -64,10 +64,12 @@ def scene_from_package(path: str) -> PaintScene:
         pos, rot, scl = sheet_rest_world(ch.sheet, s)
         binding = "sheet"
         normal = None
-        ex = s.extra
-        if all(f"paint_normal_{a}" in ex for a in "tbn"):
-            local = np.stack([ex[f"paint_normal_{a}"] for a in "tbn"], 1)
-            normal = np.einsum("nij,nj->ni", quat_to_matrix(rot), local)
+        R = quat_to_matrix(rot)
+        if getattr(s, "normal", None) is not None:  # format v0.2: shading normal in the surfel's own frame
+            normal = np.einsum("nij,nj->ni", R, s.normal)
+        elif all(f"paint_normal_{a}" in s.extra for a in "tbn"):  # written by painter 0.1
+            local = np.stack([s.extra[f"paint_normal_{a}"] for a in "tbn"], 1)
+            normal = np.einsum("nij,nj->ni", R, local)
     else:
         pos, rot, scl = rest_world(ch.body.points, s)
         binding = "triangle"
@@ -103,9 +105,9 @@ def apply_to_character(ch, sc: PaintScene, channels: dict[str, np.ndarray]):
     n = channels["normal"]
     n = n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
     if isinstance(s, SheetSplats):
-        local = np.einsum("nji,nj->ni", quat_to_matrix(s.rest_orientation), n)
-        for i, a in enumerate("tbn"):
-            s.extra[f"paint_normal_{a}"] = local[:, i]
+        s.normal = np.einsum("nji,nj->ni", quat_to_matrix(s.rest_orientation), n)
+        for a in "tbn":
+            s.extra.pop(f"paint_normal_{a}", None)
     else:
         R0, _ = triangle_frames(ch.body.points, s.triangle)
         local = np.einsum("nji,nj->ni", R0, n)
@@ -127,7 +129,8 @@ def _camera(sc: PaintScene, view: dict, size: tuple[int, int] | None = None):
     if "K" in view:
         return Camera.from_json(view)
     w, h = size or (int(view.get("size", 512)),) * 2
-    return frame_points(sc.positions, float(view.get("azimuth", 0)), float(view.get("elevation", 10)), w, h)
+    az, el = float(view.get("azimuth", 0)), float(view.get("elevation", 10))
+    return frame_points(sc.draw_positions, az, el, w, h, margin=1.15 / float(view.get("zoom", 1.0)))
 
 
 def _viewcam(cam):
@@ -181,15 +184,77 @@ def _paint_layer(sc: PaintScene, index: int | None, name: str) -> Layer:
 
 # ---------------------------------------------------------------- commands
 @command
-def paint_new(source: str, out: str, bake: str = "curvature,ao", edge_width: float = 0.01) -> dict:
-    """Start a splat paint project from a character package (.usda) or a 3DGS .ply.
+def paint_new(source: str, out: str, bake: str = "curvature,ao", edge_width: float = 0.0, spacing: float = 0.0) -> dict:
+    """Start a splat paint project from a character package (.usda), a 3DGS .ply, or a field
+    model recipe (.splatmodel.json: surfels are seeded on it, with exact-field curvature and
+    part masks).
 
-    bake: comma-separated bakes to run now (curvature, ao); edge_width (metres) sets how
-    broad an edge the curvature bake sees."""
-    sc = PaintScene.from_ply(source) if source.lower().endswith(".ply") else scene_from_package(source)
-    _bake(sc, bake, edge_width)
+    bake: comma-separated bakes to run now (curvature, ao); edge_width (metres, 0 = automatic)
+    sets how broad an edge the curvature bake sees; spacing (metres, 0 = automatic) is the
+    surfel spacing for recipes."""
+    from .model_io import is_recipe, scene_from_recipe
+
+    if is_recipe(source):
+        sc, _ = scene_from_recipe(source, spacing, edge_width=edge_width)
+        bake = ",".join(
+            b for b in bake.split(",") if b.strip() and b.strip() != "curvature"
+        )  # field curvature is exact
+    elif source.lower().endswith(".ply"):
+        sc = PaintScene.from_ply(source)
+    else:
+        sc = scene_from_package(source)
+    _bake(sc, bake, edge_width or 0.01)
     sc.save(out)
     return {"project": str(out), **_summary(sc)}
+
+
+@command
+def paint_remodel(project: str, spacing: float = 0.0, edge_width: float = 0.0) -> dict:
+    """After the field model recipe changed (model_* commands), re-seed its surfels and carry the
+    paint over: fill layers and generator masks as they are, strokes and paint masks by nearest
+    rest position. New geometry starts unpainted."""
+    from .model_io import is_recipe, scene_from_recipe, transfer_paint
+
+    old = PaintScene.load(project)
+    src = old.meta.get("source", "")
+    if old.meta.get("kind") != "model" or not is_recipe(src):
+        raise ValueError("this project was not made from a field model recipe")
+    new, _ = scene_from_recipe(src, spacing or old.meta.get("spacing", 0.0), edge_width=edge_width)
+    info = transfer_paint(old, new)
+    if "ao" in old.bakes:
+        _bake(new, "ao")
+    new.save(project)
+    return {"project": project, **info, **_summary(new)}
+
+
+@command
+def paint_pose(project: str, pose: str = "", package: str = "", device: str = "") -> dict:
+    """Pose the character so it can be painted and previewed in that pose: {joint: [x, y, z]
+    degrees}, or empty for the rest pose. Field-riding skin is posed by the flesh solver (slide
+    and fat sag included, needs Warp); mesh-bound skin by skinning. Strokes still land on the
+    rest-pose splats, so paint follows the skin into every pose."""
+    from ..appearance.bindings import make_view_fn, posed_nodes, rest_points_of
+    from ..package import read_character
+    from .demo import matrix_to_quat
+
+    sc = PaintScene.load(project)
+    spec = _json(pose, {})
+    if not spec:
+        sc.set_pose(None)
+        sc.save(project)
+        return {"project": project, "posed": False}
+    path = package or sc.meta.get("source", "")
+    if sc.meta.get("kind") != "package" and not package:
+        raise ValueError("posing needs a character package; this project came from " + str(sc.meta.get("kind")))
+    ch = read_character(path)
+    if len(ch.splats) != len(sc):
+        raise ValueError(f"the package has {len(ch.splats)} skin splats but the project has {len(sc)}")
+    pts, nrm = posed_nodes(ch, spec, device=device or None)
+    view = make_view_fn(rest_points_of(ch) if pts is not None else None, ch.sheet, fitting=True)(pts, nrm, ch.splats)
+    sc.set_pose(view.means, matrix_to_quat(view.rotations), spec)
+    sc.save(project)
+    moved = np.linalg.norm(sc.posed_positions - sc.positions, axis=1)
+    return {"project": project, "posed": True, "pose": spec, "max_move_m": float(moved.max())}
 
 
 def _bake(sc: PaintScene, which: str, edge_width: float = 0.01, ao_distance: float = 0.0, ao_rays: int = 24):
@@ -398,39 +463,69 @@ def paint_stroke(
 def paint_render(
     project: str,
     out_png: str,
-    channel: str = "albedo",
+    channel: str = "lit",
     azimuth: float = 0.0,
     elevation: float = 10.0,
     size: int = 512,
     mask_layer: int = -1,
+    lighting: str = "studio",
+    light_rotate: float = 0.0,
+    exposure: float = 1.0,
+    supersample: int = 2,
+    zoom: float = 1.0,
 ) -> dict:
-    """Render the evaluated paint (unlit) from an orbit view: albedo, roughness, specular, normal,
-    a bake (curvature, ao) or, with channel=mask, the mask of layer mask_layer."""
-    from ..appearance.color import write_png
+    """Render the paint from an orbit view (posed, if paint_pose set a pose); zoom > 1 frames tighter.
+
+    channel: lit (shaded with the shared skin model under ``lighting``: studio, sunset,
+    overcast, flat), albedo, roughness, specular, normal, a bake (curvature, ao, part) or mask
+    (the mask of layer mask_layer). supersample renders larger and downsizes (anti-aliasing)."""
+    from PIL import Image
+
     from ..appearance.raster import rasterize_surfels
-    from .colors import srgb_to_acescg
+    from .colors import acescg_to_srgb
     from .scene import quat_to_matrix
+    from .shade import lighting as make_lighting
+    from .shade import lit_radiance, tonemap_srgb
 
     sc = PaintScene.load(project)
     ch = evaluate(sc)
-    if channel == "albedo":
-        col = ch["albedo"]
+    ss = max(int(supersample), 1)
+    cam = _camera(sc, {"azimuth": azimuth, "elevation": elevation, "zoom": zoom}, (int(size) * ss, int(size) * ss))
+    if channel == "lit":
+        lt_spec = lighting if not lighting.strip().startswith("{") else json.loads(lighting)
+        rad = lit_radiance(sc, ch, make_lighting(lt_spec, light_rotate), view_origin=cam.center)
+        srgb = tonemap_srgb(rad, exposure)
+    elif channel == "albedo":
+        srgb = acescg_to_srgb(ch["albedo"])
     else:
         if channel == "mask":
             v = layer_mask(sc, sc.layers[mask_layer])
         elif channel == "normal":
             v = ch["normal"] * 0.5 + 0.5
+        elif channel == "part":
+            ids = np.round(sc.bakes["part"]).astype(np.int64)
+            v = np.stack([ids * 0.618 % 1, ids * 0.381 % 1, ids * 0.271 % 1], 1) * 0.7 + 0.3
         elif channel in sc.bakes:
             v = sc.bakes[channel] * 0.5 + 0.5 if channel == "curvature" else sc.bakes[channel]
         else:
             v = ch[channel]
         v = np.asarray(v, np.float64)
-        col = srgb_to_acescg(np.clip(v if v.ndim == 2 else np.repeat(v[:, None], 3, 1), 0, 1))
-    cam = _camera(sc, {"azimuth": azimuth, "elevation": elevation}, (int(size), int(size)))
-    scales = sc.scales.copy()
-    r = rasterize_surfels(cam, sc.positions, quat_to_matrix(sc.rotations), scales, sc.opacity)
-    write_png(out_png, r.image(col, np.zeros(3)), alpha=r.alpha())
-    return {"image": out_png, "channel": channel, "camera": cam.to_json()}
+        srgb = np.clip(v if v.ndim == 2 else np.repeat(v[:, None], 3, 1), 0, 1)
+    # draw only what faces the camera (closed surfaces), so thin parts never show their far side
+    from .shade import facing_opacity
+
+    op = facing_opacity(sc, sc.opacity, view_origin=cam.center)
+    r = rasterize_surfels(cam, sc.draw_positions, quat_to_matrix(sc.draw_rotations), sc.scales, op)
+    img = r.image(srgb, np.zeros(3))  # composite in display space: these are display colours
+    alpha = r.alpha()
+    out = np.concatenate([np.clip(img, 0, 1), alpha[..., None]], -1)
+    pil = Image.fromarray((out * 255 + 0.5).astype(np.uint8), "RGBA")
+    if ss > 1:
+        pil = pil.resize((int(size), int(size)), Image.LANCZOS)
+    Path(out_png).parent.mkdir(parents=True, exist_ok=True)
+    pil.save(out_png)
+    return {"image": out_png, "channel": channel, "lighting": lighting if channel == "lit" else None,
+            "posed": sc.is_posed, "camera": cam.to_json()}  # fmt: skip
 
 
 @command

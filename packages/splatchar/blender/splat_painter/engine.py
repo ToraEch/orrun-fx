@@ -3,6 +3,6 @@
 scripts/build_blender_addon.py), or splatchar.paint when it is installed in Blender's Python."""
 
 try:
-    from .paint import bake, brush, colors, demo, layers, scene, smart  # noqa: F401
+    from .paint import bake, brush, colors, demo, layers, scene, shade, smart  # noqa: F401
 except ImportError:  # developing from the repo with splatchar on sys.path
-    from splatchar.paint import bake, brush, colors, demo, layers, scene, smart  # noqa: F401
+    from splatchar.paint import bake, brush, colors, demo, layers, scene, shade, smart  # noqa: F401

@@ -20,7 +20,9 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ADDON = ROOT / "blender" / "splat_painter"
 ENGINE = ROOT / "src" / "splatchar" / "paint"
-SKIP = {"commands.py"}
+SKIP = {"commands.py", "model_io.py"}  # need USD / scipy: reached through the CLI sidecar
+APPEARANCE = ROOT / "src" / "splatchar" / "appearance"
+SHARED = ("lighting.py", "shading.py", "color.py")  # numpy-only: the lit preview uses the shared model
 
 
 def build(out_dir: Path, zip_it: bool = True) -> Path:
@@ -28,11 +30,18 @@ def build(out_dir: Path, zip_it: bool = True) -> Path:
     dst = out_dir / "splat_painter"
     if dst.exists():
         shutil.rmtree(dst)
-    shutil.copytree(ADDON, dst, ignore=shutil.ignore_patterns("__pycache__", "paint"))
+    shutil.copytree(ADDON, dst, ignore=shutil.ignore_patterns("__pycache__", "paint", "appearance"))
     (dst / "paint").mkdir()
     for f in sorted(ENGINE.glob("*.py")):
         if f.name not in SKIP:
             shutil.copy2(f, dst / "paint" / f.name)
+    (dst / "appearance").mkdir()
+    (dst / "appearance" / "__init__.py").write_text(
+        "# SPDX-License-Identifier: GPL-3.0-or-later\n"
+        '"""Bundled copy of splatchar.appearance lighting and shading (the shared skin model)."""\n'
+    )
+    for name in SHARED:
+        shutil.copy2(APPEARANCE / name, dst / "appearance" / name)
     shutil.copy2(ROOT / "LICENSE", dst / "LICENSE")
     if not zip_it:
         return dst

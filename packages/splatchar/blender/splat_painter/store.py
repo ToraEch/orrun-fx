@@ -152,9 +152,9 @@ def build_object(sc: S.PaintScene, name: str, collection=None):
     pc.resize(len(sc))
     if "GAUSSIAN_SPLAT" in pc.bl_rna.properties["type"].enum_items.keys():
         pc.type = "GAUSSIAN_SPLAT"
-    write_attr(pc, "position", sc.positions, "FLOAT_VECTOR")
+    write_attr(pc, "position", sc.draw_positions, "FLOAT_VECTOR")
     write_attr(pc, "scale", np.maximum(sc.scales, 1e-7), "FLOAT_VECTOR")
-    write_attr(pc, "rotation", sc.rotations, "QUATERNION")
+    write_attr(pc, "rotation", sc.draw_rotations, "QUATERNION")
     write_attr(pc, "radius", sc.radius, "FLOAT")
     obj = bpy.data.objects.new(name, pc)
     (collection or bpy.context.scene.collection).objects.link(obj)
@@ -168,9 +168,19 @@ def _grey(v):
     return np.repeat(v[:, None], 3, 1)
 
 
-def display_colors(obj, sc: S.PaintScene, mode: str, active: int) -> np.ndarray:
-    """sRGB display colour (N, 3) of a channel, bake or mask."""
+def display_colors(obj, sc: S.PaintScene, mode: str, active: int, view=None, settings=None) -> np.ndarray:
+    """sRGB display colour (N, 3) of a channel, bake or mask; LIT shades the material toward
+    the viewer with the shared skin model."""
     ch = L.evaluate(sc, cache=cache(obj))
+    if mode == "LIT":
+        from .engine import shade as SH
+
+        lt_name = getattr(settings, "lighting", "studio") if settings is not None else "studio"
+        rot = getattr(settings, "light_rotate", 0.0) if settings is not None else 0.0
+        exposure = getattr(settings, "exposure", 1.0) if settings is not None else 1.0
+        origin, forward = (None, (0.0, 1.0, 0.0)) if view is None else view
+        rad = SH.lit_radiance(sc, ch, SH.lighting(lt_name, rot), view_origin=origin, view_forward=forward)
+        return SH.tonemap_srgb(rad, exposure)
     if mode == "ALBEDO":
         return C.acescg_to_srgb(ch["albedo"])
     if mode in ("ROUGHNESS", "SPECULAR"):
@@ -191,25 +201,99 @@ def display_colors(obj, sc: S.PaintScene, mode: str, active: int) -> np.ndarray:
     return C.acescg_to_srgb(ch["albedo"])
 
 
-def refresh(obj, context=None):
-    """Re-evaluate the stack and write the display colour into ``radiance:base``."""
+_LAST_VIEW: dict[int, tuple] = {}
+
+
+def object_view(obj, view_world) -> tuple | None:
+    """(origin, forward) of a world-space view, in the object's local space."""
+    if view_world is None:
+        return None
+    origin, forward, ortho = view_world
+    M = np.array(obj.matrix_world, np.float64)
+    Minv = np.linalg.inv(M)
+    f = Minv[:3, :3] @ np.asarray(forward, np.float64)
+    f /= max(np.linalg.norm(f), 1e-12)
+    o = (Minv @ np.append(np.asarray(origin, np.float64), 1.0))[:3]
+    return (None, f) if ortho else (o, f)
+
+
+def refresh(obj, context=None, view_world=None):
+    """Re-evaluate the stack and write the display into the native splat attributes:
+    colour into ``radiance:base``, and the posed placement when a pose is set.
+
+    view_world = (origin, forward, ortho) of the viewer in world space: LIT shades toward it
+    and, with back-face culling on, splats facing away from it get zero opacity (Blender
+    blends splats without a depth pre-pass, so the far side of thin parts would show)."""
     sc = get_scene(obj)
     if sc is None:
         return
-    settings = (context or bpy.context).scene.splatpaint
-    srgb = display_colors(obj, sc, settings.display, obj.splatpaint_active)
+    ctx = context or bpy.context
+    settings = ctx.scene.splatpaint
+    if view_world is None:
+        view_world = _LAST_VIEW.get(_key(obj))
+    else:
+        _LAST_VIEW[_key(obj)] = view_world
+    view = object_view(obj, view_world)
+    srgb = display_colors(obj, sc, settings.display, obj.splatpaint_active, view, settings)
+    opacity = sc.opacity
+    if settings.cull_backfaces and view is not None:
+        from .engine import shade as SH
+
+        opacity = SH.facing_opacity(sc, opacity, view_origin=view[0], view_forward=view[1])
     rad = np.empty((len(sc), 4), np.float32)
     rad[:, :3] = (np.clip(srgb, 0, 1) - 0.5) / SH_C0
-    rad[:, 3] = sc.opacity
+    rad[:, 3] = opacity
     pc = obj.data
     write_attr(pc, "radiance:base", rad, "FLOAT4")
+    if sc.is_posed or obj.get("splatpaint_posed", False):
+        write_attr(pc, "position", sc.draw_positions, "FLOAT_VECTOR")
+        write_attr(pc, "rotation", sc.draw_rotations, "QUATERNION")
+        obj["splatpaint_posed"] = sc.is_posed
     # a plain colour attribute too, for POINTS display and Geometry Nodes
     rgba = np.concatenate([C.srgb_to_linear(srgb), np.ones((len(sc), 1))], 1)
     write_attr(pc, "splatpaint_display", rgba, "FLOAT_COLOR")
     pc.update_tag()
-    for area in getattr((context or bpy.context).screen, "areas", []) or []:
+    for area in getattr(getattr(ctx, "screen", None), "areas", []) or []:
         if area.type == "VIEW_3D":
             area.tag_redraw()
+
+
+def needs_view(settings) -> bool:
+    return settings.display == "LIT" or settings.cull_backfaces
+
+
+def viewport_view(context=None) -> tuple | None:
+    """(origin, forward, ortho) of the first 3D view, world space (works from timers too)."""
+    screens = [getattr(context, "screen", None)] if context is not None else []
+    screens += [w.screen for w in bpy.context.window_manager.windows] if bpy.context.window_manager else []
+    for screen in screens:
+        for area in getattr(screen, "areas", []) or []:
+            if area.type == "VIEW_3D":
+                r3d = area.spaces.active.region_3d
+                vinv = np.array(r3d.view_matrix.inverted(), np.float64)
+                return (vinv[:3, 3].copy(), -vinv[:3, 2], not r3d.is_perspective)
+    return None
+
+
+def camera_view(scene) -> tuple | None:
+    cam = scene.camera
+    if cam is None:
+        return None
+    M = np.array(cam.matrix_world, np.float64)
+    ortho = cam.type == "CAMERA" and cam.data.type == "ORTHO"
+    return (M[:3, 3].copy(), -M[:3, 2] / max(np.linalg.norm(M[:3, 2]), 1e-12), ortho)
+
+
+def rebuild_geometry(obj, sc: S.PaintScene):
+    """Resize the point cloud and rewrite every attribute (after re-seeding a field model)."""
+    pc = obj.data
+    if len(pc.points) != len(sc):
+        pc.resize(len(sc))
+    write_attr(pc, "position", sc.draw_positions, "FLOAT_VECTOR")
+    write_attr(pc, "scale", np.maximum(sc.scales, 1e-7), "FLOAT_VECTOR")
+    write_attr(pc, "rotation", sc.draw_rotations, "QUATERNION")
+    write_attr(pc, "radius", sc.radius, "FLOAT")
+    set_scene(obj, sc)
 
 
 # ---------------------------------------------------------------- undo of strokes

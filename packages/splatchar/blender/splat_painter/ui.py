@@ -47,7 +47,8 @@ class SPLATPAINT_PT_main(_Panel, bpy.types.Panel):
         obj = _obj(context)
         row = layout.row(align=True)
         row.operator("splatpaint.open", icon="FILE_FOLDER")
-        row.operator("splatpaint.add_demo_prop", icon="MESH_CUBE")
+        row.operator("splatpaint.open_model", text="Field Model", icon="MOD_REMESH")
+        row.operator("splatpaint.add_demo_prop", text="Demo", icon="MESH_CUBE")
         if obj is None:
             layout.label(text="Select a splat point cloud", icon="INFO")
             return
@@ -56,6 +57,12 @@ class SPLATPAINT_PT_main(_Panel, bpy.types.Panel):
             return
         layout.label(text=f"{len(obj.data.points):,} splats", icon="POINTCLOUD_DATA")
         layout.prop(st, "display")
+        if st.display == "LIT":
+            row = layout.row(align=True)
+            row.prop(st, "lighting", text="")
+            row.prop(st, "light_rotate", text="Turn")
+            layout.prop(st, "exposure")
+        layout.prop(st, "cull_backfaces")
         row = layout.row(align=True)
         row.operator("splatpaint.save", icon="FILE_TICK")
         row.operator("splatpaint.export_ply", icon="EXPORT")
@@ -188,6 +195,47 @@ class SPLATPAINT_PT_bake(_Panel, bpy.types.Panel):
         layout.operator("splatpaint.bake", icon="RENDER_STILL")
 
 
+class SPLATPAINT_PT_pose(_Panel, bpy.types.Panel):
+    bl_label = "Pose"
+    bl_parent_id = "SPLATPAINT_PT_main"
+    bl_options = {"DEFAULT_CLOSED"}
+
+    @classmethod
+    def poll(cls, context):
+        sc = store.get_scene(_obj(context)) if _obj(context) else None
+        return sc is not None and sc.meta.get("kind") == "package"
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.splatpaint
+        sc = store.get_scene(_obj(context))
+        layout.label(text="Posed: " + (str(sc.meta.get("pose")) if sc.is_posed else "rest"))
+        layout.prop(st, "pose_json", text="")
+        row = layout.row(align=True)
+        row.operator("splatpaint.pose", icon="ARMATURE_DATA").rest = False
+        row.operator("splatpaint.pose", text="Rest", icon="LOOP_BACK").rest = True
+        layout.label(text="Strokes land on the rest-pose skin", icon="INFO")
+
+
+class SPLATPAINT_PT_model(_Panel, bpy.types.Panel):
+    bl_label = "Field Model"
+    bl_parent_id = "SPLATPAINT_PT_main"
+
+    @classmethod
+    def poll(cls, context):
+        sc = store.get_scene(_obj(context)) if _obj(context) else None
+        return sc is not None and sc.meta.get("kind") == "model"
+
+    def draw(self, context):
+        layout = self.layout
+        st = context.scene.splatpaint
+        sc = store.get_scene(_obj(context))
+        layout.label(text="Parts: " + ", ".join(sc.meta.get("parts", [])))
+        layout.prop(st, "model_spacing")
+        layout.operator("splatpaint.remodel", icon="FILE_REFRESH")
+        layout.label(text="Add a Part mask to paint one shape", icon="INFO")
+
+
 class SPLATPAINT_PT_project(_Panel, bpy.types.Panel):
     bl_label = "Project Image"
     bl_parent_id = "SPLATPAINT_PT_main"
@@ -213,5 +261,7 @@ CLASSES = (
     SPLATPAINT_PT_layer,
     SPLATPAINT_PT_brush,
     SPLATPAINT_PT_bake,
+    SPLATPAINT_PT_pose,
+    SPLATPAINT_PT_model,
     SPLATPAINT_PT_project,
 )

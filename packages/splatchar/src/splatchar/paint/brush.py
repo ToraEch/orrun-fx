@@ -79,9 +79,11 @@ class ViewCam:
 
 def visible_splats(scene, cam: ViewCam, cell: int = 4, tol: float | None = None) -> np.ndarray:
     """Bool (N,): splats on screen, facing the camera and not hidden behind other splats."""
-    px, depth, front = cam.project(scene.positions)
+    pos = scene.draw_positions
+    px, depth, front = cam.project(pos)
     on = front & (px[:, 0] >= 0) & (px[:, 0] < cam.width) & (px[:, 1] >= 0) & (px[:, 1] < cam.height)
-    facing = np.einsum("ni,ni->n", scene.normals, cam.to_viewer(scene.positions)) > 0.0
+    nrm = scene.draw_normals
+    facing = np.einsum("ni,ni->n", nrm, cam.to_viewer(pos)) > 0.0
     cand = on & facing
     if not cand.any():
         return cand
@@ -101,7 +103,7 @@ def visible_splats(scene, cam: ViewCam, cell: int = 4, tol: float | None = None)
     near = buf[(px[j, 1] // cell).astype(np.int64) * gw + (px[j, 0] // cell).astype(np.int64)]
     if tol is None:
         # surfaces seen at a slant change depth across a cell: allow for that slope
-        c = np.clip(np.einsum("ni,ni->n", scene.normals[j], cam.to_viewer(scene.positions[j])), 0.05, 1.0)
+        c = np.clip(np.einsum("ni,ni->n", nrm[j], cam.to_viewer(pos[j])), 0.05, 1.0)
         cell_w = cell * cam.pixel_size(depth[j])
         t = 3.0 * scene.radius[j] + 1e-3 * depth[j] + np.minimum(2.0 * cell_w * np.sqrt(1 - c * c) / c, 20 * cell_w)
     else:
@@ -109,6 +111,16 @@ def visible_splats(scene, cam: ViewCam, cell: int = 4, tol: float | None = None)
     out = np.zeros(len(scene), bool)
     out[j] = depth[j] <= near + t
     return out
+
+
+def rest_from_draw(scene, vectors: np.ndarray, idx: np.ndarray) -> np.ndarray:
+    """Directions at the drawn (posed) placement of splats idx, carried back to rest space."""
+    if not scene.is_posed:
+        return vectors
+    from .scene import quat_to_matrix
+
+    R0, R1 = quat_to_matrix(scene.rotations[idx]), quat_to_matrix(scene.posed_rotations[idx])
+    return np.einsum("nij,nj->ni", R0, np.einsum("nji,nj->ni", R1, vectors))
 
 
 def falloff(t: np.ndarray, hardness: float = 0.5) -> np.ndarray:
@@ -129,7 +141,7 @@ def brush_weights(
 ) -> tuple[np.ndarray, np.ndarray]:
     """(splat indices, weights) of one brush dab at a pixel."""
     vis = visible_splats(scene, cam) if visible is None else visible
-    px, _, _ = cam.project(scene.positions)
+    px, _, _ = cam.project(scene.draw_positions)
     d = np.linalg.norm(px - np.asarray(center_px, np.float64), axis=1) / max(float(radius_px), 1e-6)
     idx = np.nonzero(vis & (d < 1.0))[0]
     return idx, float(strength) * falloff(d[idx], hardness)
@@ -158,6 +170,7 @@ def paint_dab(layer, scene, channel: str, value, idx: np.ndarray, w: np.ndarray,
     layer.painted[channel][idx] = old * kw + v * (1 - kw)
     if channel == "normal":
         p = layer.painted[channel][idx]
+        p = np.where(np.linalg.norm(p, axis=1, keepdims=True) > 1e-9, p, scene.normals[idx])
         layer.painted[channel][idx] = p / np.maximum(np.linalg.norm(p, axis=1, keepdims=True), 1e-12)
     a[idx] = a_new
 
@@ -173,7 +186,7 @@ def paint_mask_dab(mask, n: int, idx: np.ndarray, w: np.ndarray, erase: bool = F
 def stencil_values(scene, cam: ViewCam, image: np.ndarray, idx: np.ndarray, rect=None) -> np.ndarray:
     """Colours under splats idx from an image laid over the viewport (stencil / projection brush).
     rect = (x0, y0, x1, y1) in pixels (bottom-left origin); default the whole viewport."""
-    px, _, _ = cam.project(scene.positions[idx])
+    px, _, _ = cam.project(scene.draw_positions[idx])
     x0, y0, x1, y1 = rect if rect is not None else (0, 0, cam.width, cam.height)
     uv = np.stack([(px[:, 0] - x0) / max(x1 - x0, 1e-9), 1 - (px[:, 1] - y0) / max(y1 - y0, 1e-9)], 1)
     return sample_image(image, uv, wrap=False)
@@ -196,10 +209,11 @@ def project_image(
     partly, so a later view from their side wins. ``alpha`` (H, W) limits it to a
     cut-out. Returns the number of splats painted."""
     vis = visible_splats(scene, cam) if visible is None else visible
-    px, _, _ = cam.project(scene.positions)
+    pos = scene.draw_positions
+    px, _, _ = cam.project(pos)
     inside = (px[:, 0] >= 0) & (px[:, 0] < cam.width) & (px[:, 1] >= 0) & (px[:, 1] < cam.height)
     idx = np.nonzero(vis & inside)[0]
-    facing = np.einsum("ni,ni->n", scene.normals[idx], cam.to_viewer(scene.positions[idx]))
+    facing = np.einsum("ni,ni->n", scene.draw_normals[idx], cam.to_viewer(pos[idx]))
     w = np.clip((facing - min_facing) / (1 - min_facing), 0, 1) ** power
     uv = np.stack([px[idx, 0] / cam.width, 1 - px[idx, 1] / cam.height], 1)
     if alpha is not None:
@@ -208,5 +222,7 @@ def project_image(
     idx, w, uv = idx[keep], w[keep], uv[keep]
     vals = sample_image(image, uv, wrap=False)
     vals = vals[:, :3] if channel == "albedo" or channel == "normal" else vals[:, :3].mean(1)
+    if channel == "normal":  # a normal map seen from this view: carry it back to the rest pose
+        vals = rest_from_draw(scene, vals, idx)
     paint_dab(layer, scene, channel, vals, idx, w)
     return int(len(idx))

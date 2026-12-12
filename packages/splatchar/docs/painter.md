@@ -99,7 +99,28 @@ Blender 5.3 or newer (tested on 5.3.1). It builds on Blender 5.3's native Gaussi
 - **View**: which channel the viewport shows (final albedo, roughness, specular, normal, a mask, curvature, AO).
 - **Project and export**: project image from view, save project, export PLY.
 
+- **Pose** (character projects): type a pose as `{joint: [x, y, z] degrees}` and pose the skin; **Rest Pose** goes back.
+- **Field Model** (model projects): open a `.splatmodel.json`, re-seed after the recipe changed.
+
 An AI agent drives the same thing two ways: through `splatchar-mcp` (the `paint_*` tools on project files, no Blender needed), or through a Blender MCP server calling the add-on's operators (`bpy.ops.splatpaint.*`), exactly as an artist would.
+
+## Phase 2: lit preview, culling, posed painting, field models
+
+**Lit preview.** The default view is **Lit**: every splat's final albedo, roughness, specular and shading normal go through the shared phase 4 shading (`appearance.shading.shading_terms`: Lambert + GGX under SH9 + suns), toward the current viewer, with the studio, sunset, overcast or flat presets, a light rotation and exposure. The result goes into `radiance:base`, so Workbench, EEVEE and Cycles all show it. There is no second shading model in the painter: `paint/shade.py` only picks the view direction and tone-maps. It re-shades when the view moves (a 0.2 s timer) and before each render (toward the render camera). When the renderer thread improves the shading (shadows, SSS), the preview follows. `paint_render` defaults to `channel="lit"` too, supersampled 2x.
+
+**Back-face culling.** Blender draws surfels as flat 3D Gaussians blended without a depth pre-pass, so the far side of thin parts showed through the near side's soft edges. That, plus 50% opacity on demo splats, was most of the "hazy, ethereal" look. Each view now zeroes the opacity of clearly back-facing splats (facing below -0.15, gone by -0.4, so silhouettes keep their splats). It is a toggle (on by default) and only touches the display, never the paint.
+
+**Painting a posed character.** `paint_pose(project, pose)` poses field-riding skin with the flesh solver (`appearance.bindings.posed_nodes` → `flesh.pose.pose_skin`, Warp, CPU or GPU) and triangle-bound splats with LBS, and stores the posed positions and frames in the project. Brushes, stencils and projection then work on the posed placement; values land on the same rest splats (splats are never re-indexed), and painted normal maps are carried back to rest space through each splat's posed-to-rest rotation. Paint the inside of an elbow with the elbow bent, then go back to rest: the stroke is still there. Blender's Python has no USD or Warp, so the add-on calls `paint_pose` through its **sidecar**: it runs the `splatchar` CLI from the user's environment (set in the add-on preferences, or `SPLATCHAR_COMMAND`) on the same project file and reloads it.
+
+**Field models (paint mode of the modeler).** `paint_new` also takes a field model recipe (`.splatmodel.json`, see docs/field-modeling.md): surfels are seeded on it with crease-aware seeding, curvature comes from the exact field (divergence of the gradient, so edges are crisp with no voxel blur), and every surfel knows which named shape it came from, so a **part** mask (`{"kind": "part", "params": {"parts": ["bolt"]}}`) paints only the bolts. After the recipe changes (`model_set` etc.), `paint_remodel` re-seeds and carries the paint: fill layers and generator masks as they are, strokes and paint masks by nearest rest surfel with a similar normal. New geometry starts unpainted.
+
+**Detail the splats can show.** Noise finer than three splat radii only aliases into speckle, so noise octaves below that are dropped and a base scale finer than that fades to flat. The skin smart material's pore bump is weaker for the same reason. Real pores need densified skin or shading normals from a fit.
+
+**Tested headless.** `tests/blender/run_addon_test.py --splatchar <cli>` in the Blender 5.3.1 wheel opens a field model through the sidecar, paints bolts by part mask, strokes, remodels and checks the stroke survives, then poses a sheet-bound arm, paints it bent, returns to rest and checks the same splats hold the paint. With `--render` it renders the prop, the model and the posed arm with Cycles through the lit, culled display. CI runs it.
+
+### Where the painter should live
+
+The engine and every action are in core (`splatchar.paint`, a command for each), so the front end is replaceable. Blender stays the artist front end for now: its native splats render the paint, and it already has viewport, camera, undo and file handling. What Blender cannot give: GPU brushes past a few hundred thousand splats in Python, our own renderer in the viewport (it shades only through `radiance:base`), and live multi-user sessions. If those become blockers, the next front end is Orrun FX (characters are moving there; it already hosts Warp and a viewport) using the same commands; a standalone collaborative web painter is possible later because the project file plus commands are already a clean server API. The renderer itself (film-quality skin, shadows, SSS) is owned by the core renderer work, and the painter previews through it rather than having its own.
 
 ## Free tools only
 
@@ -113,6 +134,6 @@ Texture artists already think in layers, masks and generators, so the model is f
 
 - Densify-on-paint: split splats under strokes finer than the splats.
 - GPU brush for million-splat characters (the numpy brush is fine to a few hundred thousand splats).
-- Relit viewport preview through the phase 4 shading. Blender's native splat shading is emissive, so the viewport shows channels, not lit results (option B or C in docs/research/blender-sculpting.md).
-- Paint on a posed character: strokes map to rest-space splats through the binding (the add-on paints in the rest pose now).
+- Shadows and SSS in the lit preview, as soon as the shared renderer has them.
+- Densify field-model surfels under fine strokes, and stretch-aware density on posed skin.
 - Thickness bake and subsurface once the renderer has SSS.

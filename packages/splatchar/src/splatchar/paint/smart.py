@@ -39,7 +39,7 @@ def _skin_base():
             channels={"albedo": {"value": _c(0.70, 0.36, 0.33)}},
             masks=[Mask("ao", lo=0.05, hi=0.5, contrast=0.5)],
         ),
-        Layer("Pores", channels={"normal": {"bump": {"scale": 0.004, "octaves": 2, "strength": 0.35, "seed": 9}}}),
+        Layer("Pores", channels={"normal": {"bump": {"scale": 0.004, "octaves": 2, "strength": 0.15, "seed": 9}}}),
         Layer(
             "Oily highlights",
             opacity=0.6,

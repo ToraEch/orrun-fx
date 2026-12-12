@@ -35,16 +35,57 @@ def _load_post(*_):
     store.forget_all()
 
 
+@persistent
+def _render_pre(scene, *_):
+    """Renders see the paint from the render camera: lit toward it, back faces culled for it."""
+    if not store.needs_view(scene.splatpaint):
+        return
+    view = store.camera_view(scene)
+    for obj, _sc in list(store.all_scenes()):
+        store.refresh(obj, view_world=view)
+
+
+_LAST = {"view": None}
+
+
+def _view_tick():
+    """Follow the viewport: re-shade (Lit) and re-cull when the view moves."""
+    try:
+        st = bpy.context.scene.splatpaint
+    except AttributeError:
+        return 0.5
+    if not store.needs_view(st):
+        return 0.5
+    view = store.viewport_view()
+    if view is None:
+        return 0.5
+    key = tuple(round(float(x), 4) for x in (*view[0], *view[1])) + (view[2],)
+    if key != _LAST["view"]:
+        _LAST["view"] = key
+        for obj, _sc in list(store.all_scenes()):
+            store.refresh(obj, view_world=view)
+    return 0.2
+
+
 def register():
     props.register()
     for c in ops.CLASSES + paint_tool.CLASSES + ui.CLASSES:
         bpy.utils.register_class(c)
     bpy.app.handlers.save_pre.append(_save_pre)
     bpy.app.handlers.load_post.append(_load_post)
+    bpy.app.handlers.render_pre.append(_render_pre)
+    if not bpy.app.background:
+        bpy.app.timers.register(_view_tick, first_interval=0.5, persistent=True)
 
 
 def unregister():
-    for h, f in ((bpy.app.handlers.save_pre, _save_pre), (bpy.app.handlers.load_post, _load_post)):
+    if bpy.app.timers.is_registered(_view_tick):
+        bpy.app.timers.unregister(_view_tick)
+    for h, f in (
+        (bpy.app.handlers.save_pre, _save_pre),
+        (bpy.app.handlers.load_post, _load_post),
+        (bpy.app.handlers.render_pre, _render_pre),
+    ):
         if f in h:
             h.remove(f)
     for c in reversed(ops.CLASSES + paint_tool.CLASSES + ui.CLASSES):

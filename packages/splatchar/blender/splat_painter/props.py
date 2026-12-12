@@ -28,6 +28,7 @@ from .engine import smart as SM
 _SYNCING = False
 
 DISPLAY_ITEMS = [
+    ("LIT", "Lit", "The painted material shaded with the skin model under the chosen lighting"),
     ("ALBEDO", "Albedo", "Final albedo after all layers"),
     ("ROUGHNESS", "Roughness", "Final roughness"),
     ("SPECULAR", "Specular", "Final specular"),
@@ -152,7 +153,31 @@ class SplatPaintLayer(bpy.types.PropertyGroup):
 
 
 class SplatPaintSettings(bpy.types.PropertyGroup):
-    display: EnumProperty(name="Show", items=DISPLAY_ITEMS, default="ALBEDO", update=_refresh)
+    display: EnumProperty(name="Show", items=DISPLAY_ITEMS, default="LIT", update=_refresh)
+    lighting: EnumProperty(
+        name="Lighting",
+        items=[(k, k.capitalize(), "") for k in ("studio", "sunset", "overcast", "flat")],
+        default="studio",
+        update=_refresh,
+    )
+    light_rotate: FloatProperty(name="Turn light", default=0.0, min=-360, max=360, update=_refresh)
+    exposure: FloatProperty(name="Exposure", default=1.0, min=0.05, max=16, update=_refresh)
+    cull_backfaces: BoolProperty(
+        name="Hide back faces",
+        default=True,
+        description="Fade out splats facing away from the view, so thin parts never show their far side",
+        update=_refresh,
+    )
+    pose_json: StringProperty(
+        name="Pose", default='{"lowerarm01.L": [0, -90, 0]}', description="{joint: [x, y, z] degrees}; empty = rest"
+    )
+    model_spacing: FloatProperty(
+        name="Surfel spacing",
+        default=0.0,
+        min=0.0,
+        unit="LENGTH",
+        description="0 = automatic (a 150th of the model's size)",
+    )
     brush_mode: EnumProperty(name="Mode", items=BRUSH_MODES, default="COLOR")
     brush_channel: EnumProperty(name="Channel", items=CHANNELS, default="albedo")
     brush_color: FloatVectorProperty(name="Colour", subtype="COLOR", size=3, min=0, max=1, default=(0.6, 0.1, 0.08))
@@ -221,7 +246,21 @@ def sync_ui(obj):
         _SYNCING = False
 
 
-CLASSES = (SplatPaintMask, SplatPaintLayer, SplatPaintSettings)
+class SplatPaintPreferences(bpy.types.AddonPreferences):
+    bl_idname = __package__
+
+    splatchar_command: StringProperty(
+        name="splatchar command",
+        default="splatchar",
+        description="The splatchar CLI (a Python environment with splatchar installed). Posing characters, "
+        "painting field models and re-seeding after remodeling run through it",
+    )
+
+    def draw(self, context):
+        self.layout.prop(self, "splatchar_command")
+
+
+CLASSES = (SplatPaintMask, SplatPaintLayer, SplatPaintSettings, SplatPaintPreferences)
 
 
 def register():

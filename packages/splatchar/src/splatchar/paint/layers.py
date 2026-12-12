@@ -17,7 +17,8 @@ Fill layer channel sources (one per channel, a dict):
   noise bump (hammered metal, pores, grain).
 
 Mask kinds: ``paint``, ``curvature``, ``ao``, ``noise``, ``height``, ``facing``,
-``region``, ``bake`` (any baked array) and ``constant``; each goes through levels
+``region``, ``bake`` (any baked array), ``constant`` and ``part`` (the shapes of a field
+model that own each splat, like Substance's ID masks); each goes through levels
 (lo, hi, contrast, invert) and combines with the masks below it by ``op``.
 """
 
@@ -31,7 +32,7 @@ import numpy as np
 from .noise import fbm, fbm_gradient, triplanar
 
 BLEND_MODES = ("normal", "multiply", "add", "subtract", "screen", "overlay", "detail")
-MASK_KINDS = ("paint", "curvature", "ao", "noise", "height", "facing", "region", "bake", "constant")
+MASK_KINDS = ("paint", "curvature", "ao", "noise", "height", "facing", "region", "bake", "constant", "part")
 MASK_OPS = ("multiply", "add", "subtract", "max", "min", "replace")
 CLIP01 = {"roughness", "specular"}
 
@@ -95,14 +96,19 @@ class Mask:
             return 1.0 - ao if p.get("occluded", True) else ao
         if k == "bake":
             return ensure_bake(scene, p["name"])
+        if k == "part":
+            # an ID mask: splats owned by the named shapes of a field model
+            if "part" not in scene.bakes:
+                raise ValueError("this scene has no parts (open a field model recipe to get them)")
+            names = list(scene.meta.get("parts", []))
+            want = p.get("parts", [])
+            want = [want] if isinstance(want, (str, int)) else want
+            ids = [
+                names.index(w) if isinstance(w, str) else int(w) for w in want if not isinstance(w, str) or w in names
+            ]
+            return np.isin(np.round(scene.bakes["part"]).astype(np.int64), ids).astype(np.float64)
         if k == "noise":
-            return fbm(
-                scene.positions,
-                float(p.get("scale", 0.05)),
-                int(p.get("octaves", 4)),
-                float(p.get("roughness", 0.5)),
-                int(p.get("seed", 0)),
-            )
+            return _noise(scene, p)
         if k == "height":
             axis = _unit(np.asarray(p.get("axis", (0, 0, 1)), np.float64))
             h = scene.positions @ axis
@@ -213,6 +219,33 @@ class Layer:
         return m
 
 
+def _octaves(scene, scale: float, octaves: int) -> int:
+    """Drop noise octaves finer than the splats can show (finest feature >= 3 splat radii):
+    finer detail only aliases into speckle and sparkle."""
+    r = float(np.median(scene.radius)) if len(scene) else 0.0
+    if r <= 0:
+        return int(octaves)
+    keep = int(np.floor(np.log2(max(scale / (3.0 * r), 1.0)))) + 1
+    return max(1, min(int(octaves), keep))
+
+
+def _noise(scene, p: dict) -> np.ndarray:
+    """Fractal noise 0..1 limited to what the splats can show. Octaves finer than 3 splat radii
+    are dropped; a base scale finer than that fades to flat grey (0.5) rather than sparkle."""
+    scale = float(p.get("scale", 0.05))
+    t = fbm(
+        scene.positions,
+        scale,
+        _octaves(scene, scale, int(p.get("octaves", 4))),
+        float(p.get("roughness", 0.5)),
+        int(p.get("seed", 0)),
+    )
+    r = float(np.median(scene.radius)) if len(scene) else 0.0
+    if r > 0 and scale < 3.0 * r:
+        t = 0.5 + (t - 0.5) * (scale / (3.0 * r)) ** 2
+    return t
+
+
 def _fill_values(scene, ch: str, spec: dict) -> np.ndarray:
     n = len(scene)
     if "value" in spec:
@@ -225,14 +258,7 @@ def _fill_values(scene, ch: str, spec: dict) -> np.ndarray:
             return _unit(R[:, :, 0] * t[0] + R[:, :, 1] * t[1] + nz * t[2])
         return np.tile(v, (n, 1)) if v.ndim else np.full(n, float(v))
     if "noise" in spec:
-        p = spec["noise"]
-        t = fbm(
-            scene.positions,
-            float(p.get("scale", 0.05)),
-            int(p.get("octaves", 4)),
-            float(p.get("roughness", 0.5)),
-            int(p.get("seed", 0)),
-        )
+        t = _noise(scene, spec["noise"])
         lo, hi = np.asarray(spec.get("lo", 0.0), np.float64), np.asarray(spec.get("hi", 1.0), np.float64)
         return lo + (hi - lo) * (t[:, None] if lo.ndim or hi.ndim else t)
     if "triplanar" in spec:
@@ -246,8 +272,10 @@ def _fill_values(scene, ch: str, spec: dict) -> np.ndarray:
         if ch != "normal":
             raise ValueError("bump is a normal-channel source")
         p = spec["bump"]
-        scale = float(p.get("scale", 0.01))
-        g = fbm_gradient(scene.positions, scale, int(p.get("octaves", 3)), int(p.get("seed", 0)))
+        scale = max(float(p.get("scale", 0.01)), 3.0 * float(np.median(scene.radius)))
+        g = fbm_gradient(
+            scene.positions, scale, _octaves(scene, scale, int(p.get("octaves", 3))), int(p.get("seed", 0))
+        )
         nz = scene.normals
         g = g - (g * nz).sum(1, keepdims=True) * nz
         return _unit(nz - float(p.get("strength", 0.3)) * scale * g)

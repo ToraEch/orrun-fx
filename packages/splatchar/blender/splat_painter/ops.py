@@ -278,6 +278,7 @@ class SPLATPAINT_OT_mask_add(_NeedsScene, bpy.types.Operator):
             "region": {"center": list(map(float, sc.positions.mean(0))), "radius": 0.05, "falloff": 0.01},
             "constant": {"value": 1.0},
             "bake": {"name": "ao"},
+            "part": {"parts": list(sc.meta.get("parts", []))[:1]},
         }
         sc.layers[obj.splatpaint_active].masks.append(L.Mask(kind, defaults.get(kind, {})))
         _after_edit(obj, context)
@@ -403,7 +404,111 @@ class SPLATPAINT_OT_project_image(_NeedsScene, bpy.types.Operator):
         return {"FINISHED"}
 
 
+# ---------------------------------------------------------------- through the splatchar sidecar
+def _project_path(obj) -> str:
+    path = obj.get(store.PROJECT_KEY, "")
+    if not path:
+        path = os.path.join(bpy.app.tempdir or "/tmp", f"{bpy.path.clean_name(obj.name)}.splatpaint.npz")
+    return store.save(obj, path) and bpy.path.abspath(obj[store.PROJECT_KEY])
+
+
+def _reload(obj, context, rebuild: bool = False):
+    sc = S.PaintScene.load(bpy.path.abspath(obj[store.PROJECT_KEY]))
+    if rebuild:
+        store.rebuild_geometry(obj, sc)
+    else:
+        store.set_scene(obj, sc)
+    _after_edit(obj, context, clear=True)
+    return sc
+
+
+class SPLATPAINT_OT_pose(_NeedsScene, bpy.types.Operator):
+    """Pose the character (flesh solver for field-riding skin) and paint it in that pose; strokes
+    still land on the rest-pose splats. Runs splatchar paint_pose; empty pose = back to rest"""
+
+    bl_idname = "splatpaint.pose"
+    bl_label = "Pose Character"
+    bl_options = {"REGISTER"}
+    pose: StringProperty(name="Pose", description="JSON {joint: [x, y, z] degrees}; empty = the panel's")
+    rest: BoolProperty(name="Back to rest", default=False)
+
+    def execute(self, context):
+        from . import sidecar
+
+        obj = _active(context)
+        path = _project_path(obj)
+        pose = "" if self.rest else (self.pose or context.scene.splatpaint.pose_json)
+        try:
+            r = sidecar.run("paint_pose", project=path, pose=pose)
+        except sidecar.SidecarError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        _reload(obj, context)
+        self.report({"INFO"}, "posed" if r.get("posed") else "rest pose")
+        return {"FINISHED"}
+
+
+class SPLATPAINT_OT_open_model(bpy.types.Operator, ImportHelper):
+    """Paint a field model (.splatmodel.json): seeds surfels on the exact surface, with exact
+    curvature and a part mask per shape. Runs splatchar paint_new"""
+
+    bl_idname = "splatpaint.open_model"
+    bl_label = "Paint Field Model"
+    bl_options = {"REGISTER"}
+    filter_glob: StringProperty(default="*.splatmodel.json", options={"HIDDEN"})
+
+    def execute(self, context):
+        from . import sidecar
+
+        src = self.filepath
+        out = src.removesuffix(".splatmodel.json") + ".splatpaint.npz"
+        try:
+            sidecar.run("paint_new", source=src, out=out, spacing=context.scene.splatpaint.model_spacing)
+        except sidecar.SidecarError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        sc = S.PaintScene.load(out)
+        obj = store.build_object(sc, sc.meta.get("name") or "FieldModel")
+        obj[store.PROJECT_KEY] = out
+        _select(context, obj)
+        _after_edit(obj, context)
+        self.report({"INFO"}, f"{len(sc)} surfels, parts: {', '.join(sc.meta.get('parts', []))}")
+        return {"FINISHED"}
+
+
+class SPLATPAINT_OT_remodel(_NeedsScene, bpy.types.Operator):
+    """The field model changed: re-seed its surfels and carry the paint over (strokes follow the
+    nearest surface). Runs splatchar paint_remodel"""
+
+    bl_idname = "splatpaint.remodel"
+    bl_label = "Update From Model"
+    bl_options = {"REGISTER"}
+
+    @classmethod
+    def poll(cls, context):
+        obj = _active(context)
+        sc = store.get_scene(obj) if obj else None
+        return sc is not None and sc.meta.get("kind") == "model"
+
+    def execute(self, context):
+        from . import sidecar
+
+        obj = _active(context)
+        path = _project_path(obj)
+        try:
+            r = sidecar.run("paint_remodel", project=path)
+        except sidecar.SidecarError as e:
+            self.report({"ERROR"}, str(e))
+            return {"CANCELLED"}
+        _reload(obj, context, rebuild=True)
+        self.report({"INFO"}, f"{r['splats']} surfels; paint carried to {r['carried']}, {r['new_unpainted']} new")
+        return {"FINISHED"}
+
+
 CLASSES = (
+    SPLATPAINT_OT_pose,
+    SPLATPAINT_OT_open_model,
+    SPLATPAINT_OT_remodel,
     SPLATPAINT_OT_make_paintable,
     SPLATPAINT_OT_open,
     SPLATPAINT_OT_add_demo_prop,

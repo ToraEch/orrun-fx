@@ -226,7 +226,8 @@ def test_commands_on_stub_package(tmp_path):
     s = run("paint_stroke", project=proj, points="[[200, 256], [320, 256]]", value="[0.5, 0.0, 0.0]", radius_px=25)
     assert s["splats_touched"] > 5
     r = run("paint_render", project=proj, out_png=str(tmp_path / "a.png"), size=128)
-    assert (tmp_path / "a.png").exists() and r["channel"] == "albedo"
+    assert (tmp_path / "a.png").exists() and r["channel"] == "lit"
+    run("paint_render", project=proj, out_png=str(tmp_path / "b.png"), channel="albedo", size=64, supersample=1)
     run("paint_render", project=proj, out_png=str(tmp_path / "m.png"), channel="mask", mask_layer=1, size=64)
     run("paint_export_ply", project=proj, out=str(tmp_path / "a.ply"))
     assert (tmp_path / "a.ply").exists()
@@ -244,3 +245,114 @@ def test_commands_on_stub_package(tmp_path):
     ev = L.evaluate(sc1)
     assert np.abs(sc2.base["albedo"] - ev["albedo"]).max() < 1e-4
     assert np.abs(sc2.base["normal"] - ev["normal"]).max() < 1e-4
+
+
+# ---------------------------------------------------------------- phase 2
+
+
+def test_lit_shading_and_back_face_culling():
+    from splatchar.paint.shade import facing_opacity, lighting, lit_radiance, tonemap_srgb
+
+    sc = sphere_scene(3000)
+    ch = L.evaluate(sc)
+    eye = np.array([0.0, -1.0, 0.0])
+    lit = lit_radiance(sc, ch, lighting("studio"), view_origin=eye)
+    assert lit.shape == (len(sc), 3) and np.isfinite(lit).all() and lit.max() > 0
+    sunset = lit_radiance(sc, ch, lighting("sunset", rotate_deg=90), view_origin=eye)
+    assert np.abs(lit - sunset).mean() > 1e-3  # lighting changes the preview
+    rgb = tonemap_srgb(lit)
+    assert rgb.min() >= 0 and rgb.max() <= 1
+    op = facing_opacity(sc, np.ones(len(sc)), view_origin=eye)
+    front = sc.positions[:, 1] < -0.05
+    back = sc.positions[:, 1] > 0.05
+    assert op[front].min() == 1 and op[back].max() == 0  # far side of a thin part never bleeds through
+
+
+def test_noise_finer_than_splats_is_dropped():
+    sc = sphere_scene(2000)  # spacing about 8 mm
+    fine = L.Layer("Fine", "fill", channels={"roughness": {"noise": {"scale": 0.0005, "amount": 1.0}}})
+    sc.layers.append(fine)
+    out = L.evaluate(sc)["roughness"]
+    assert np.ptp(out) < 0.05  # 0.5 mm noise on 8 mm splats would only be speckle
+
+
+def _rotate_z(v, deg):
+    a = np.radians(deg)
+    R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    return v @ R.T, R
+
+
+def test_paint_posed_lands_on_rest_splats():
+    from splatchar.paint.scene import quat_to_matrix
+
+    sc = sphere_scene(5000)
+    pos, R = _rotate_z(sc.positions + [0, 0, 0], 90)
+    rot = np.einsum("ij,njk->nik", R, quat_to_matrix(sc.rotations))
+    sc.set_pose(pos + [0.3, 0, 0], matrix_to_quat(rot), pose={"root": [0, 0, 90]})
+    assert sc.is_posed and np.allclose(sc.draw_normals, sc.normals @ R.T, atol=1e-6)
+    cam = front_cam([0.3, 0, 0])
+    vis = BR.visible_splats(sc, cam)
+    lay = L.Layer("P", "paint")
+    idx, w = BR.brush_weights(sc, cam, (320, 240), 30, 1.0, 0.5, visible=vis)
+    BR.paint_dab(lay, sc, "albedo", [1.0, 0.0, 0.0], idx, w)
+    hit = lay.alpha["albedo"] > 0.9
+    # the brush hit the front of the posed sphere, which is the -X side at rest (rotated by 90 deg)
+    assert hit.sum() > 10 and (sc.positions[hit, 0] < -0.05).all()
+    # a normal painted in the posed view goes back to rest space
+    up_drawn = np.tile([0.0, -1.0, 0.0], (len(idx), 1))
+    rest = BR.rest_from_draw(sc, up_drawn, idx)
+    assert np.allclose(rest, np.tile([-1.0, 0.0, 0.0], (len(idx), 1)), atol=1e-6)
+    sc.set_pose(None)
+    assert not sc.is_posed and np.allclose(sc.draw_positions, sc.positions)
+
+
+def test_part_mask():
+    sc = sphere_scene(1000)
+    sc.bakes["part"] = (sc.positions[:, 2] > 0).astype(np.float64)
+    sc.meta["parts"] = ["bottom", "top"]
+    m = L.Mask("part", {"parts": ["top"]})
+    lay = L.Layer("Top", "fill", channels={"albedo": {"value": [1, 0, 0]}}, masks=[m])
+    v = L.layer_mask(sc, lay)
+    assert v[sc.positions[:, 2] > 0].min() == 1 and v[sc.positions[:, 2] <= 0].max() == 0
+
+
+@pytest.fixture(scope="module")
+def pipe(tmp_path_factory):
+    from splatchar.commands import run
+
+    d = tmp_path_factory.mktemp("model")
+    recipe = str(d / "pipe.splatmodel.json")
+    run("model_new", path=recipe, name="pipe")
+    run("model_add", path=recipe, id="tube", node={"kind": "cylinder", "radius": 0.05, "height": 0.3})
+    flange = {"kind": "cylinder", "radius": 0.08, "height": 0.02, "transform": {"translate": [0, 0, 0.14]}}
+    run("model_add", path=recipe, id="flange", node=flange)
+    run("model_add", path=recipe, id="all", node={"kind": "union", "children": ["tube", "flange"]})
+    return d, recipe
+
+
+def test_paint_field_model_and_remodel(pipe):
+    from splatchar.commands import run
+
+    d, recipe = pipe
+    proj = str(d / "pipe.splatpaint.npz")
+    info = run("paint_new", source=recipe, out=proj, spacing=0.008)
+    sc = PaintScene.load(proj)
+    assert info["splats"] == len(sc) > 500 and sc.meta["kind"] == "model"
+    assert set(sc.meta["parts"]) == {"tube", "flange"} and "curvature" in sc.bakes
+    # the flange rim is convex: curvature from the exact field is positive there
+    rim = (np.hypot(sc.positions[:, 0], sc.positions[:, 1]) > 0.077) & (np.abs(sc.positions[:, 2] - 0.15) < 0.003)
+    assert rim.any() and np.median(sc.bakes["curvature"][rim]) > 0.2
+    s = run("paint_stroke", project=proj, points="[[300, 256], [340, 256]]", value="[1.0, 0.0, 0.0]", radius_px=20)
+    assert s["splats_touched"] > 5
+    before = PaintScene.load(proj)
+    painted = before.layers[-1].alpha["albedo"] > 0.5
+    run("model_set", path=recipe, id="tube", changes={"radius": 0.055})
+    r = run("paint_remodel", project=proj)
+    after = PaintScene.load(proj)
+    assert r["splats"] == len(after) and len(after.layers) == len(before.layers)
+    kept = after.layers[-1].alpha["albedo"] > 0.5
+    assert kept.sum() > 0.5 * painted.sum()
+    # the carried stroke sits where it was, moved out with the tube wall
+    c0 = before.positions[painted].mean(0)
+    c1 = after.positions[kept].mean(0)
+    assert np.linalg.norm(c1 - c0) < 0.02

@@ -58,6 +58,10 @@ class PaintScene:
     bakes: dict[str, np.ndarray] = field(default_factory=dict)  # curvature, ao, ...
     layers: list = field(default_factory=list)  # list[layers.Layer]
     meta: dict = field(default_factory=dict)  # source, binding, name, ...
+    # optional posed placement (same splats, moved by a pose): brushes, visibility and the
+    # display use it; masks and procedurals stay on the rest pose, so paint follows the skin
+    posed_positions: np.ndarray | None = None  # (N, 3)
+    posed_rotations: np.ndarray | None = None  # (N, 4) wxyz
 
     def __post_init__(self):
         self.positions = np.asarray(self.positions, np.float64)
@@ -87,6 +91,47 @@ class PaintScene:
         R = self.frames
         axis = np.argmin(self.scales, axis=1)
         return R[np.arange(len(R)), :, axis]
+
+    # ------------------------------------------------------------ posed placement
+    @property
+    def is_posed(self) -> bool:
+        return self.posed_positions is not None
+
+    def set_pose(self, positions: np.ndarray | None, rotations: np.ndarray | None = None, pose: dict | None = None):
+        """Show and paint the splats at a posed placement (None = back to rest)."""
+        if positions is None:
+            self.posed_positions = self.posed_rotations = None
+            self.meta.pop("pose", None)
+            return
+        self.posed_positions = np.asarray(positions, np.float64)
+        self.posed_rotations = self.rotations.copy() if rotations is None else np.asarray(rotations, np.float64)
+        if pose is not None:
+            self.meta["pose"] = pose
+
+    @property
+    def draw_positions(self) -> np.ndarray:
+        return self.positions if self.posed_positions is None else self.posed_positions
+
+    @property
+    def draw_rotations(self) -> np.ndarray:
+        return self.rotations if self.posed_rotations is None else self.posed_rotations
+
+    @property
+    def draw_normals(self) -> np.ndarray:
+        """Geometric normals where the splats are drawn (posed if a pose is set)."""
+        if self.posed_rotations is None:
+            return self.normals
+        R = quat_to_matrix(self.posed_rotations)
+        axis = np.argmin(self.scales, axis=1)
+        return R[np.arange(len(R)), :, axis]
+
+    def to_draw(self, vectors: np.ndarray) -> np.ndarray:
+        """Rest-space directions (shading normals) carried to the drawn placement."""
+        if self.posed_rotations is None:
+            return np.asarray(vectors, np.float64)
+        R0, R1 = self.frames, quat_to_matrix(self.posed_rotations)
+        local = np.einsum("nji,nj->ni", R0, vectors)
+        return np.einsum("nij,nj->ni", R1, local)
 
     @property
     def radius(self) -> np.ndarray:
@@ -119,6 +164,9 @@ class PaintScene:
         data.update({f"base__{k}": v.astype(np.float32) for k, v in self.base.items()})
         data.update({f"bake__{k}": v.astype(np.float32) for k, v in self.bakes.items()})
         data.update({f"layer__{k}": v.astype(np.float32) for k, v in arrays.items()})
+        if self.posed_positions is not None:
+            data["posed__positions"] = self.posed_positions.astype(np.float32)
+            data["posed__rotations"] = self.posed_rotations.astype(np.float32)
         path = Path(path)
         path.parent.mkdir(parents=True, exist_ok=True)
         tmp = path.with_name(path.name + ".tmp.npz")
@@ -146,6 +194,8 @@ class PaintScene:
             meta=header.get("meta", {}),
         )
         sc.layers = layers_from_json(header.get("stack", []), pre("layer__"))
+        if "posed__positions" in grab:
+            sc.posed_positions, sc.posed_rotations = grab["posed__positions"], grab["posed__rotations"]
         return sc
 
     # ------------------------------------------------------------ 3DGS PLY
