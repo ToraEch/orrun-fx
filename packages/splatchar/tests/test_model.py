@@ -270,10 +270,12 @@ def test_gestures_pull_bevel_cut_and_undo():
     out = gesture.pull(r, *_top_px(r, -0.06, 0.0), 0.004, view="top", size=256)
     assert out["shape"] == "pocket" and out["cutter"]
     assert r.distance(np.array([[-0.06, 0.0, 0.0015]]))[0] < 0  # floor now at +2 mm
-    # chamfer the hole's rim (a seam): only that cutter's seams get the blend
+    # chamfer the hole's rim (a circle): an edge node that follows the plate's top and the hole's wall
     out = gesture.bevel(r, *_top_px(r, 0.11, 0.03), 0.003, "chamfer", view="top", size=256)
-    assert out["edge"] == "seam" and r.nodes["cut"]["blend"] == "chamfer"
+    assert out["edge"] == "rim" and out["follows_edits"] and out["convex"]
+    rim = out["node"]
     assert r.distance(np.array([[0.11 + 0.0005, 0.03, 0.0145]]))[0] > 0  # rim corner removed
+    assert r.distance(np.array([[0.11 + 0.004, 0.03, 0.0145]]))[0] < 0  # just past the chamfer: solid
     # round one straight outer edge: that edge only
     out = gesture.bevel(r, *_top_px(r, 0.15, -0.05), 0.004, "round", view="top", size=256)
     assert out["edge"] == "single" and out["length_m"] == pytest.approx(0.2, abs=0.002)
@@ -288,7 +290,7 @@ def test_gestures_pull_bevel_cut_and_undo():
     r.undo()
     assert r.distance(np.array([[-0.06, -0.08, 0.014]]))[0] < 0
     # gestures write ordinary nodes: the bevel stays editable
-    r.set("cut", {"radius": 0.006})
+    r.set(rim, {"radius": 0.006})
     assert r.distance(np.array([[0.11 + 0.002, 0.03, 0.0135]]))[0] > 0
 
 
@@ -322,6 +324,43 @@ def test_bevel_and_fillet_follow_later_pulls():
     assert r.distance(np.array([[-0.0482, 0.0, 0.0595]]))[0] < 0  # old edge position is solid, no void
 
 
+def test_rim_bevel_and_fillet_follow_later_edits():
+    from splatchar.model import gesture
+    from splatchar.model.gpu import GpuField
+    from splatchar.model.view import pick_pixel
+
+    r = Recipe()
+    r.add("plate", {"kind": "box", "size": [0.2, 0.2, 0.02]})
+    r.add("post", {"kind": "cylinder", "radius": 0.03, "height": 0.08, "transform": {"translate": [0, 0, 0.04]}})
+    r.add("u", {"kind": "union", "children": ["plate", "post"]}, make_root=True)
+    out = gesture.bevel(r, *_top_px(r, 0.03, 0.0), 0.005, "round", view="top", size=256)  # post's top rim
+    assert out["edge"] == "rim" and out["convex"]
+    frame = [list(r.bounds()[0]), list(r.bounds()[1])]
+    best = None  # the pixel nearest the post's foot, where it meets the plate
+    for y in range(240, 340, 2):
+        for x in range(260, 360, 2):
+            h = pick_pixel(r, x, y, view="three_quarter", size=512, frame=frame)
+            if h["hit"]:
+                q = np.asarray(h["point"])
+                miss = abs(np.hypot(q[0], q[1]) - 0.03) + abs(q[2] - 0.01)
+                if best is None or miss < best[0]:
+                    best = (miss, x, y)
+    out = gesture.bevel(r, best[1], best[2], 0.006, "round", view="three_quarter", size=512, frame=frame)
+    assert out["edge"] == "rim" and not out["convex"]
+    assert r.distance(np.array([[0.0315, 0.0, 0.0115], [0.0, -0.0315, 0.0115]])).max() < 0  # fillet all round
+    # make the post taller and fatter: the rounded rim and the fillet go with it
+    r.nodes["post"].update(radius=0.04, height=0.12)
+    r.nodes["post"]["transform"]["translate"] = [0, 0, 0.06]
+    r._cache.clear()
+    d = r.distance(np.array([[0.0395, 0, 0.1195], [0.0395, 0, 0.0795], [0.0415, 0, 0.0115], [0.0315, 0, 0.0115]]))
+    assert d[0] > 0 and d[1] < 0  # new rim rounded, old rim height is plain wall
+    assert d[2] < 0  # fillet at the new foot
+    assert abs(d[3]) > 1e-3  # nothing left floating at the old one
+    p = np.random.default_rng(1).uniform(r.bounds()[0], r.bounds()[1], (2000, 3))
+    cpu = np.concatenate([r.distance(p[i : i + 200]) for i in range(0, len(p), 200)])
+    assert np.abs(GpuField(r, "cpu").distance(p) - cpu).max() < 1e-6  # edges run on the GPU too
+
+
 def test_mcp_tool_errors_reach_the_agent():
     from splatchar.mcp_server import _reporting
 
@@ -332,3 +371,60 @@ def test_mcp_tool_errors_reach_the_agent():
 
     with pytest.raises(ToolError, match="nothing under that pixel"):
         _reporting(boom)("x")
+
+
+def _closed_and_oriented(f: np.ndarray) -> bool:
+    e = np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]])
+    directed = np.unique(e, axis=0)
+    undirected, counts = np.unique(np.sort(e, 1), axis=0, return_counts=True)
+    return len(directed) == len(e) and bool(np.all(counts == 2))
+
+
+def _volume(v: np.ndarray, f: np.ndarray) -> float:
+    p = v[f]
+    return float(np.einsum("ij,ij->i", p[:, 0], np.cross(p[:, 1], p[:, 2])).sum() / 6.0)
+
+
+def test_gpu_dual_contouring_matches_cpu():
+    from splatchar.model.contour import contour
+    from splatchar.model.gpu import GpuField, contour_gpu
+
+    r = Recipe()
+    r.add("plate", {"kind": "box", "size": [0.3, 0.2, 0.02]})
+    r.add("hole", {"kind": "cylinder", "radius": 0.03, "height": 0.05, "transform": {"translate": [0.08, 0.03, 0]}})
+    r.add(
+        "cut", {"kind": "subtract", "children": ["plate", "hole"], "blend": "chamfer", "radius": 0.004}, make_root=True
+    )
+    lo, hi = r.bounds()
+    v, f = contour_gpu(GpuField(r, "cpu"), lo, hi, 0.006)
+    v2, f2 = contour(r.distance, r.gradient, lo, hi, 0.006)
+    assert _closed_and_oriented(f)
+    assert len(f) == len(f2)
+    assert _volume(v, f) == pytest.approx(_volume(v2, f2), rel=1e-4)
+    assert np.abs(r.distance(v)).max() < np.abs(r.distance(v2)).max() + 1e-5
+
+
+def test_loopcut_splits_a_box_so_one_half_pulls_alone(tmp_path):
+    from splatchar.model import gesture
+    from splatchar.model.recipe import RecipeError
+
+    r = Recipe()
+    bar = {"kind": "box", "size": [0.2, 0.04, 0.02], "transform": {"translate": [0.01, 0, 0], "rotate": [0, 0, 90]}}
+    r.add("bar", bar, make_root=True)  # rotated: the bar runs along y
+    frame = [list(r.bounds()[0]), list(r.bounds()[1])]
+    kw = {"view": "top", "size": 256, "frame": frame}
+    with pytest.raises(RecipeError, match="across the face"):
+        gesture.loopcut(r, [_top_px(r, 0.0, 0.05)] * 2, **kw)
+    before = r.distance(np.random.default_rng(0).uniform(-0.12, 0.12, (500, 3)))
+    out = gesture.loopcut(r, [_top_px(r, 0.0, 0.05), _top_px(r, 0.02, 0.05)], **kw)  # stroke across the bar
+    assert out["at_fraction"] == pytest.approx(0.75, abs=0.02) and len(out["parts"]) == 2
+    after = r.distance(np.random.default_rng(0).uniform(-0.12, 0.12, (500, 3)))
+    assert np.allclose(np.sign(before), np.sign(after))  # same solid, now in two pieces
+    gesture.pull(r, *_top_px(r, 0.01, 0.08), 0.01, **kw)  # raise the far end's top only
+    d = r.distance(np.array([[0.01, 0.08, 0.015], [0.01, 0.0, 0.015], [0.01, 0.08, -0.0095]]))
+    assert d[0] < 0 and d[1] > 0 and d[2] < 0  # a step, the bottom untouched
+    r.undo()
+    r.undo()
+    assert r.nodes["bar"]["kind"] == "box"
+    gesture.loopcut(r, [_top_px(r, 0.0, 0.05), _top_px(r, 0.02, 0.05)], fraction=0.5, **kw)
+    assert r.nodes["bar_a1"]["size"][0] == pytest.approx(0.1)
