@@ -11,6 +11,8 @@ copied or re-imported, because there is only one character.
 
 ![Poly workspace](screenshots/app-workspace-poly.png)
 
+![Compare: posed mesh and posed surfels side by side](screenshots/app-workspace-compare.png)
+
 ## Principles
 
 1. **One character, two views.** The character is one object. A workspace changes what you look at and
@@ -71,15 +73,29 @@ Each phase is one PR, merged on green, with UI tests, the UI monkey test and scr
 
 | Phase | What | Depends on |
 | --- | --- | --- |
-| **W1. Workspaces** (this PR) | Workspace table; Poly and Splat tabs with identity colour; Character area with both output cards and an empty state; characters in the outliner with both outputs; Show switch; viewport hint in an empty character workspace; Ctrl+1..5, Ctrl+PgUp/PgDn, palette entries; layouts saved between sessions; Import Character (Ctrl+I) from File, the area and the palette | nothing (imports InsideOut packages through `import_character`) |
-| W2. One character, two views | Viewport draws character meshes (shaded, posed per frame) and surfels (disc impostors); Compare split with a linked camera; per-character final output | the shared character core (`Character` object, posed mesh and surfels from `splatchar`) for surfels; meshes work on imported packages first |
+| **W1. Workspaces** (PR 66) | Workspace table; Poly and Splat tabs with identity colour; Character area with both output cards and an empty state; characters in the outliner with both outputs; Show switch; viewport hint in an empty character workspace; Ctrl+1..5, Ctrl+PgUp/PgDn, palette entries; layouts saved between sessions; Import Character (Ctrl+I) from File, the area and the palette | nothing (imports InsideOut packages through `import_character`) |
+| **W2. One character, two views** | Viewport draws character meshes (clay shaded, posed per frame) and surfels (round splats on the skin's tangent plane), in the GPU and the software viewport; Compare splits the view in two with one camera and labels each half with its output and count; Final Render switch per character in the Character area; frame-all includes characters | the shared character core (`Character` object, posed mesh and surfels from `splatchar`) for surfels; meshes work on imported packages first |
 | W3. Workspace tools | Poly: shading modes, UDIM and collider overlays, bake and export actions. Splat: density and opacity views, painter brushes, field-modeling cages, through the `char_look` and `char_model` commands | S2 (painter and field modeling commands), P1 (mesh export) |
 | W4. Polish | Smooth transition when switching (cross-fade under 150 ms), first-run choice "I work with polygons / splats / both" that sets the default workspace, remappable workspace keys, family tree tab | W2 |
+
+### Where the geometry comes from (W2)
+
+`src/orrunfx/app/character_view.py` gathers it on the worker thread into each frame's snapshot:
+
+- a core character (`scene.characters`): `sim.solvers["character"].skin(name)` and `skin_faces(name)` give the
+  posed mesh, `surfels(name)` gives `centres`, `normals`, `radii`, `albedo`. Its `output` field
+  (`"mesh"` or `"surfels"`) is the Final Render setting.
+- a character package imported as a body (`mesh_collider` with a USD source): its collision mesh, posed with
+  UsdSkel at the nearest time code. It has no surfels, so Compare says so on the right half.
 
 ## Tests
 
 - `tests/app/test_workspaces.py`: table consistency, identity per workspace, switching keeps scene,
   selection and frame, show-mode rules, shortcuts, palette, empty state, importing the real InsideOut test
   package (outliner rows, output cards, undo), layouts kept between sessions, old layouts ignored.
+- `tests/app/test_character_view.py`: gathering from a package (posed through a shot) and from a core
+  character's solver (a failing solver never breaks the viewport), the Compare split (each half draws its own
+  output, clicks map to the right half), hidden characters, the Final Render switch, a character drawn in the
+  window. `tests/app/test_gl_viewport.py` checks the GPU drawing of both outputs where OpenGL 3.3 exists.
 - `tests/stress/test_ui_monkey.py`: workspace keys, the Show switch, importing and picking characters join
   the random sessions.
