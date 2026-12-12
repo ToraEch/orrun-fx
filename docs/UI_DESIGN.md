@@ -156,6 +156,23 @@ Studied from public documentation, December 2026. Images are linked, not copied,
 
 Each UI milestone ends with a written review against Nielsen's ten usability heuristics. Findings are fixed or logged before the milestone ships.
 
+**Milestone U3: full menus, floating shelf, live cook preview (December 2026)**
+
+| Heuristic | Finding | Action |
+| --- | --- | --- |
+| Visibility of system status | While a cook runs, a badge over the viewport says "Live preview · cooking 29 / 110" and frames appear as they finish | Keep |
+| Match with the real world | Menus follow Blender's order (File Edit Add Object Select View, then Simulate Render) with Blender's keys (Shift+A, H, Alt+H, Alt+A, F12) | Keep |
+| User control and freedom | Every menu tears off (dotted line on top) into a floating palette; the shelf tears off into its own window and back, and can be hidden (View > Shelf brings it back, the choice is kept) | Keep |
+| Consistency and standards | Shelf tools and menu items call the same actions as the header buttons and keys; Jump to Start and Start Screen no longer share one action | Keep |
+| Error prevention | A shortcut test fails if one key is bound twice; Render Flipbook says what to do when nothing is cooked yet | Keep |
+| Recognition over recall | Each menu item shows its key; shelf tools show icon, name and a tooltip with the key | Keep |
+| Flexibility and efficiency | Drag the Box tool onto the floor to drop a box where you point (Houdini shelf style); Select Next/Previous steps through objects | Reorderable and saved shelves come in U4 |
+| Aesthetic and minimalist design | Below about 1300 px the menus fold into one ☰ button before the workspace tabs fold | Keep |
+| Help users recover from errors | Hide is undone by Show Hidden (Alt+H); Stop in the shelf and Esc both cancel a cook and keep the cooked frames | Keep |
+| Help and documentation | Tooltips on every shelf tool; this section | Keep |
+
+Contrast: no new text colours (the cook badge uses `text` on a near-black panel and `state.cooking` for the dot); `tests/app/test_design_system.py` passes unchanged.
+
 **Milestone U2: start screen, headers that fit (December 2026)**
 
 | Heuristic | Finding | Action |

@@ -107,6 +107,8 @@ class ViewportControls:
         self.tool = "select"
         # set by the window: on_pick(name | None), on_move(name, delta xyz), on_add(position xyz)
         self.on_pick = self.on_move = self.on_add = None
+        self.on_drop = None  # on_drop(tool key, floor position xyz | None): a shelf tool dragged in
+        self.setAcceptDrops(True)
         self.ghost: tuple[str, np.ndarray] | None = None  # object being dragged, and its offset
         self._tool_drag = None
         self.show_grid = True
@@ -271,16 +273,45 @@ class ViewportControls:
             self.camera.target += (-d.x() * r + d.y() * u) * k
         self.update()
 
+    def floor_point(self, pos):
+        """Where a screen point lands on the tank floor, lifted to drop height (None if it misses)."""
+        from .picking import ray_plane_z
+
+        if self.scene is None:
+            return None
+        o, d = self._ray(pos)
+        floor = self.scene.tank.lo[2] if self.scene.tank is not None else 0.0
+        hit = ray_plane_z(o, d, floor)
+        if hit is None:
+            return None
+        top = self.scene.tank.hi[2] if self.scene.tank is not None else floor + 1.0
+        return [float(hit[0]), float(hit[1]), float(floor + 0.85 * (top - floor))]
+
+    def dragEnterEvent(self, e):
+        from .shelf import MIME
+
+        if e.mimeData().hasFormat(MIME):
+            e.acceptProposedAction()
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, e):
+        from .shelf import MIME
+
+        if not e.mimeData().hasFormat(MIME) or self.on_drop is None:
+            return
+        key = bytes(e.mimeData().data(MIME)).decode()
+        self.on_drop(key, self.floor_point(e.position()))
+        e.acceptProposedAction()
+
     def _tool_press(self, e):
         from .picking import pick, ray_plane_z
 
         o, d = self._ray(e.position())
         if self.tool == "add":
-            floor = self.scene.tank.lo[2] if self.scene.tank is not None else 0.0
-            hit = ray_plane_z(o, d, floor)
-            if hit is not None and self.on_add:
-                top = self.scene.tank.hi[2] if self.scene.tank is not None else floor + 1.0
-                self.on_add([float(hit[0]), float(hit[1]), float(floor + 0.85 * (top - floor))])
+            at = self.floor_point(e.position())
+            if at is not None and self.on_add:
+                self.on_add(at)
             return
         name = pick(self.scene, self.snapshot, o, d, self.hidden)
         if self.on_pick:

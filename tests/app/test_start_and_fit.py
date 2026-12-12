@@ -107,7 +107,7 @@ def test_show_at_startup_can_be_turned_off(app, tmp_path):
         w.start_screen.close_screen()
         assert s.value("start/show") == "false"
         assert w.maybe_show_start_screen() is None
-        assert w.act_start.text() == "Start Screen"  # Help menu still opens it
+        assert w.act_start_screen.text() == "Start Screen"  # Help menu still opens it
     finally:
         w.close()
 
@@ -171,21 +171,28 @@ def test_top_bar_never_overlaps_or_elides(app, width):
         tabs_shown = all(b.isVisible() for b in w.workspace_buttons.values())
         if not tabs_shown:  # tabs fold last: the search text and the scene name went first
             assert w.palette_button.text() == w.TOPBAR_SEARCH[2] and not w.scene_label.isVisible()
+            assert w.menus_btn.isVisible()  # menus fold before the tabs
         if width >= 1920:  # wide enough with any platform font (Windows CI's is wider)
             assert tabs_shown
     finally:
         w.close()
 
 
-def test_narrow_window_folds_workspace_tabs_into_one_button(app):
-    w = make(app, width=980, height=700)
+def test_narrow_window_folds_menus_then_workspace_tabs(app):
+    w = make(app, width=1100, height=700)
     try:
         app.processEvents()
-        assert w.ws_menu_btn.isVisible() and not w.workspace_buttons["Layout"].isVisible()
+        assert w.menus_btn.isVisible() and not any(b.isVisible() for b in w.top_menus)
+        w._fill_menus_btn()
+        assert [a.text() for a in w.menus_btn.menu().actions()][:3] == ["File", "Edit", "Add"]
+        w.resize(400, 700)  # as narrow as the window goes: tabs show, or fold into one workspace button
+        app.processEvents()
+        assert w.ws_menu_btn.isVisible() != w.workspace_buttons["Layout"].isVisible()
         w.set_workspace("FX")
         assert w.ws_menu_btn.text() == "FX"
-        need_width(app, w, 1920, 900)
+        need_width(app, w, 2200, 900)  # room for every menu even with Windows' wider font
         assert not w.ws_menu_btn.isVisible() and w.workspace_buttons["FX"].isVisible()
+        assert not w.menus_btn.isVisible() and all(b.isVisible() for b in w.top_menus)
     finally:
         w.close()
 

@@ -178,6 +178,8 @@ QMenu::item:selected {{ background: {t["accent"]}; color: {t["text.hi"]}; }}
 QMenu::item:disabled {{ color: {t["text.disabled"]}; }}
 QMenu::separator {{ height: 1px; background: {t["border"]}; margin: 4px 6px; }}
 QMenu::icon {{ padding-left: 6px; }}
+QMenu::tearoff {{ height: 7px; margin: 0 8px 3px 8px; border-top: 2px dotted {t["text.faint"]}; }}
+QMenu::tearoff:selected {{ border-top: 2px dotted {t["text.hi"]}; }}
 QToolTip {{ background: {t["bg.input"]}; border: 1px solid {t["border"]}; color: {t["text"]}; padding: 4px 8px; }}
 
 /* lists (outliner, activity) */
