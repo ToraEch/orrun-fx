@@ -44,6 +44,7 @@ class Member:
     variation: float = 0.35
     seed: int = 0
     controls: dict[str, dict] = field(default_factory=dict)  # trait -> {"mode": ..., "parent": ...}
+    modifiers: dict[str, float] = field(default_factory=dict)  # age, sex, weight, fitness, frailty (not inherited)
 
     @property
     def founder(self) -> bool:
@@ -59,6 +60,8 @@ class Member:
                 seed=self.seed,
             )
         d["controls"] = self.controls
+        if self.modifiers:
+            d["modifiers"] = self.modifiers
         return d
 
     @classmethod
@@ -72,6 +75,7 @@ class Member:
             variation=float(d.get("variation", 0.35)),
             seed=int(d.get("seed", 0)),
             controls=dict(d.get("controls", {})),
+            modifiers={k: float(v) for k, v in d.get("modifiers", {}).items()},
         )
 
 
@@ -179,23 +183,54 @@ class Family:
             v = v.reshape(self.species.base.shape)
         return np.asarray(t.clamp(v)) if t.kind in ("scalar", "height", "color") else v
 
-    def add_founder(self, mid: str, points: np.ndarray | None = None, name: str = "", **traits) -> Member:
+    def add_founder(
+        self, mid: str, points: np.ndarray | None = None, name: str = "", modifiers: dict | None = None, **traits
+    ) -> Member:
         """A hand-made member. ``points``: its rest body on the species topology (default: the species
-        base). Keyword traits set colours, numbers, choices and seeds; ``height`` rescales the body."""
+        base) as it looks with its ``modifiers`` (age, sex, health); those are taken off before anything is
+        stored, so children inherit the neutral adult. Keyword traits set colours, numbers, choices and
+        seeds as they look on the founder; ``height`` is its standing height and rescales the body."""
         self._check_new(mid)
         unknown = set(traits) - set(self.species.traits)
         if unknown:
             raise ValueError(f"unknown traits {sorted(unknown)}")
-        m = Member(mid, name or mid)
+        m = Member(mid, name or mid, modifiers=self._check_mods(modifiers))
         self.members[mid] = m
-        self.set_body(mid, self.species.base if points is None else points)
-        for tname, t in self.species.traits.items():
-            if t.kind in ("shape", "proportions"):
-                continue
-            if tname in traits:
-                self.values[f"{mid}/{tname}"] = self._encode(tname, traits[tname])
-            elif tname != "height":
-                self.values[f"{mid}/{tname}"] = self._encode(tname, self._default_value(tname))
+        pts = np.asarray(self.species.base if points is None else points, np.float64)
+        if "height" in traits:
+            pts = pts.copy()
+            pts[:, 2] -= pts[:, 2].min()
+            pts *= float(np.asarray(traits.pop("height")).reshape(-1)[0]) / height_of(pts)
+        try:
+            self.set_body(mid, pts)
+            given = {k: self._encode(k, v) for k, v in traits.items()}
+            if m.modifiers:
+                given = self.species.sliders().colours(given, m.modifiers, inverse=True)
+            for tname, t in self.species.traits.items():
+                if t.kind in ("shape", "proportions", "height"):
+                    continue
+                v = given[tname] if tname in given else self._default_value(tname)
+                self.values[f"{mid}/{tname}"] = self._encode(tname, v)
+        except Exception:
+            del self.members[mid]
+            raise
+        self._touch()
+        return m
+
+    def _check_mods(self, mods: dict | None) -> dict:
+        if not mods:
+            return {}
+        from .modifiers import check_modifiers
+
+        self.species.sliders()  # raises for species without sliders
+        return check_modifiers(mods)
+
+    def set_modifiers(self, mid: str, **mods) -> Member:
+        """Change a member's age, sex or health sliders. They are never inherited, so only this member
+        changes. On a founder the stored (neutral) traits stay as they are."""
+        m = self.members[mid]
+        new = {**m.modifiers, **self._check_mods(mods)}
+        m.modifiers = {k: v for k, v in new.items() if v is not None}
         self._touch()
         return m
 
@@ -204,7 +239,11 @@ class Family:
         m = self.members[mid]
         if not m.founder:
             raise ValueError(f"{mid!r} has parents; override its traits instead")
-        dec = self.species.decompose(points)
+        pts = np.asarray(points, np.float64)
+        if m.modifiers:
+            n, h = self.species.normalise(pts)
+            pts, _ = self.species.sliders().apply(n * (h / self.species.base_height), h, m.modifiers, inverse=True)
+        dec = self.species.decompose(pts)
         names = traits or [*self.species.shape_traits(), "proportions", "height"]
         for tname in names:
             kind = self.species.traits[tname].kind
@@ -396,7 +435,25 @@ class Family:
         """A member's rest body mesh (package frame) built from its resolved traits."""
         v = self.resolve()[mid]["values"]
         sp = self.species
-        return sp.compose(float(v["height"][0]), v["proportions"], {n: v[n] for n in sp.shape_traits()})
+        h = float(v["height"][0])
+        p = sp.compose(h, v["proportions"], {n: v[n] for n in sp.shape_traits()})
+        mods = self.members[mid].modifiers
+        if mods:
+            p, _ = sp.sliders().apply(p, h, mods)
+        return p
+
+    def appearance(self, mid: str) -> dict:
+        """A member's trait values as it looks (colours after its sliders: pallor, grey hair)."""
+        v = self.resolve()[mid]["values"]
+        mods = self.members[mid].modifiers
+        if not mods:
+            return v
+        out = self.species.sliders().colours(v, mods)
+        for tname in out:
+            t = self.species.traits[tname]
+            if t.kind == "color":
+                out[tname] = np.asarray(t.clamp(out[tname]))
+        return out
 
     def changes(self, before: dict[str, dict], tol: float = 1e-9) -> list[dict]:
         """Members and traits whose value differs between ``before`` and now."""
@@ -440,7 +497,7 @@ class Family:
         m = self.members[mid]
         r = self.resolve()[mid]
         small = {}
-        for tname, v in r["values"].items():
+        for tname, v in self.appearance(mid).items():
             kind = self.species.traits[tname].kind
             if kind in ("scalar", "height"):
                 small[tname] = round(float(v[0]), 4)
@@ -456,6 +513,7 @@ class Family:
             "values": small,
             "status": r["status"],
             "height_m": round(height_of(self.body(mid)), 4),
+            "adult_height_m": round(float(r["values"]["height"][0]), 4),
         }
 
     def to_json(self) -> dict:
