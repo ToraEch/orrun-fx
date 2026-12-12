@@ -191,7 +191,7 @@ The three projects are independent. This one is an untested experiment, so it ow
 | Agents | One command API with MCP in both tools | Same pattern, so one agent could drive any of them |
 | Rules | Free tools only, commercial-safe licences, GPL-3.0-or-later | Adopted unchanged |
 
-**Worth borrowing from them:** the package writer and fingerprint checks, the licence gate for AI models, InsideOut's RBF corrective solver, and Orrun FX's Warp patterns (graph replay, deterministic mode).
+**Worth borrowing from them:** the package writer and fingerprint checks, the licence gate for AI models, InsideOut's RBF corrective solver, and Orrun FX's Warp patterns (graph replay, deterministic mode). The full list, with file pointers, is in the [InsideOut audit](research/insideout-audit.md) written before InsideOut was frozen.
 
 **What they might find useful here:** the anatomy validator, distance-field muscles as a fast deformer, rest-space appearance without UVs, and relighting from a skin layer.
 
