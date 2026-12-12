@@ -12,7 +12,7 @@ Per voxel and step, with T the temperature above ambient [K]:
 * the gas expands at ``expansion * burn / dt`` [1/s]: the pressure solve pushes the surroundings away, which
   is what makes fireballs billow and explosions blast.
 
-Turbulence (``k_turbulence``) adds moving curl noise where it is hot, the flicker and break-up real flames
+Turbulence (``k_turbulence``) adds moving divergence-free swirl where it is hot, the flicker and break-up real flames
 have below the grid's own resolution.
 """
 
@@ -67,7 +67,7 @@ def k_combust(g: GridView, fuel: wp.array(dtype=float), temp: wp.array(dtype=flo
 
 @dataclass
 class Turbulence:
-    """Moving curl noise added where the gas is hot (or everywhere, ``heat_scale`` 0)."""
+    """Moving divergence-free swirl noise added where the gas is hot (or everywhere, ``heat_scale`` 0)."""
 
     strength: float = 1.0  # m/s^2 per unit mask
     size: float = 0.25  # metres per swirl
