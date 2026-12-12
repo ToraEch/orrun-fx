@@ -2,6 +2,7 @@
 """Fracture pieces reach fluid and cloth with their real convex shapes, not their bounding boxes (D5)."""
 
 import numpy as np
+import pytest
 import warp as wp
 
 from orrunfx.core.simulation import Simulation
@@ -20,7 +21,7 @@ def test_planes_of_box_and_hull():
         assert all(n0 * x + n1 * y + n2 * z <= d + 1e-9 for x, y, z in WEDGE)
 
 
-def _push(points, planes, r=0.01):
+def _push(points, planes, r=0.01, lo=(-100.0, -100.0, -100.0), hi=(100.0, 100.0, 100.0)):
     x = wp.array(np.asarray(points, np.float32), dtype=wp.vec3)
     v = wp.zeros(len(points), dtype=wp.vec3)
     one = lambda dtype: wp.zeros(1, dtype=dtype)  # noqa: E731
@@ -28,7 +29,7 @@ def _push(points, planes, r=0.01):
               [x, v, 1e-3, 100.0, r, 1, wp.array([wp.transform_identity()], dtype=wp.transform),
                wp.array(np.asarray(planes, np.float32), dtype=wp.vec4),
                wp.array([wp.vec2i(0, len(planes))], dtype=wp.vec2i), one(wp.spatial_vector), one(float),
-               wp.array([0], dtype=wp.int32), one(wp.vec3), one(wp.vec3), one(float)])
+               wp.array([0], dtype=wp.int32), one(wp.vec3), one(wp.vec3), one(float), wp.vec3(*lo), wp.vec3(*hi)])
     return x.numpy()
 
 
@@ -69,3 +70,15 @@ def test_cloth_drapes_over_a_piece_with_its_real_shape():
     sim.step(12)
     p = sim.solvers["cloth"].positions("sheet")
     assert p[:, 2].min() < 0.3  # slid down the slope, below the box top at 0.4
+
+
+def test_a_particle_under_a_flat_piece_on_the_floor_leaves_upward():
+    """A thin piece lying on the floor: its bottom face is the nearest way out of it, but that is under the
+    floor (where the tank would put the particle straight back inside); it leaves through the top."""
+    plate = box_planes((0.3, 0.3, 0.025))  # a glass shard lying on the floor (z = -0.025 in its frame)
+    planes = plate
+    x = [(0.05, 0.0, -0.015)]  # in the plate's frame: 1 cm over the floor, under the plate's middle
+    out = _push(x, planes, r=0.01, lo=(-5.0, -5.0, -0.025), hi=(5.0, 5.0, 5.0))
+    assert out[0][2] == pytest.approx(0.025 + 0.01, abs=1e-5)  # on top of the plate, not under the floor
+    free = _push(x, planes, r=0.01)  # no floor in the way: the nearest face, as before
+    assert free[0][2] == pytest.approx(-0.025 - 0.01, abs=1e-5)

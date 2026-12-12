@@ -258,10 +258,14 @@ def check_hull(shot: Shot, a: dict) -> list[tuple[str, bool, str]]:
     inside = (np.abs(lx[:, 0]) < L) & (np.abs(lx[:, 1]) < W) & (lx[:, 2] > -0.05) & (lx[:, 2] < H)
     out.append(("cryo liquid spills out of the broken pod (> 40 %)", len(x) > 0 and (~inside).mean() > 0.4,
                 f"{(~inside).mean() * 100:.0f} % of {len(x)} particles outside the bed's walls" if len(x) else "no liquid"))  # fmt: skip
-    deep = 0
+    deep, where = 0, []
     for i in range(len(names)):
-        deep += int((outside(a, i, x, q[-1, i]) < -0.25 * a["spacing"]).sum())
-    out.append(("no liquid inside any solid", deep == 0, f"{deep} particles"))
+        o = outside(a, i, x, q[-1, i])
+        n = int((o < -0.25 * a["spacing"]).sum())
+        if n:
+            deep += n
+            where.append(f"{names[i]} {n} (deepest {-o.min() * 1000:.0f} mm, lowest at z {x[o < -0.25 * a['spacing'], 2].min():.3f})")
+    out.append(("no liquid inside any solid", deep == 0, f"{deep} particles" + (": " + "; ".join(where) if where else "")))
     rock0, rock1 = q[0, names.index("rock"), :3], q[-1, names.index("rock"), :3]
     out.append(("the pod reaches the rock and the rock stays put (< 20 cm)", float(np.linalg.norm(rock1 - rock0)) < 0.2
                 and any(np.linalg.norm(q[-1, i, :2] - rock0[:2]) < 2.0 for i in hull),
