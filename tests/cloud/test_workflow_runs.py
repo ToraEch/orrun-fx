@@ -36,8 +36,8 @@ def test_newer_commit_cancels_older_run(path):
         assert conc["cancel-in-progress"] not in (False, "false"), path.name
 
 
-# Owned by other threads and still cancelling running push runs (zozo-release: fixed in PR 63); remove when fixed.
-MAIN_CANCEL_TODO = {"zozo-release.yml", "look-test.yml"}
+# Owned by other threads and still cancelling running push runs; remove a name when fixed.
+MAIN_CANCEL_TODO = {"look-test.yml"}
 
 
 @pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
