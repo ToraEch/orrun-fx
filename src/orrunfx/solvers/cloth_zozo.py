@@ -46,7 +46,7 @@ import numpy as np
 from ..cloth import materials as mats
 from ..cloth.hardware import volume as hardware_volume
 from ..cloth.pattern import build_garment, euler_matrix, lay_strap, place, strap_length, strip_mesh
-from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, MeshCollider, Scene, Strap
+from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Keyframe, MeshCollider, Scene, Strap
 
 BEND_SCALE = 1.2e5  # ZOZO "bend" per (N m of rigidity / kg m^-2 of areal density)
 HARDWARE_STIFFNESS = 1.0e6  # ZOZO young-mod (per density) for hardware solids: effectively rigid
@@ -107,28 +107,33 @@ def box_mesh(half_extents) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return v, _BOX_FACES.copy(), _BOX_TETS.copy()
 
 
-def frame_mesh(half_extents, bar: float, slots: int = 1) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+def frame_mesh(half_extents, bar: float, slots: int = 1, prong: float = 0.0) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """Vertices, outward surface triangles and tetrahedra of a buckle frame centred at the origin.
 
     The frame is a rectangular ring in the xy plane, ``bar`` wide, as deep as ``2 * half_extents[2]``
     along z, the way a strap passes through it. With two slots a centre bar runs along x between them
-    (a slide or tri-glide). Built from boxes on one grid, split the same way, so neighbours share faces.
+    (a slide or tri-glide). ``prong`` > 0 adds a bar that wide along y across the middle of a one-slot
+    frame: the tongue of a belt buckle, which goes through a hole in the strap.
+    Built from boxes on one grid, split the same way, so neighbours share faces.
     """
     hx, hy, hz = map(float, half_extents)
     if slots not in (1, 2):
         raise ValueError("a buckle frame has one or two slots")
     if not (0 < bar < hx and (2 if slots == 1 else 3) * bar < 2 * hy):
         raise ValueError("buckle frame: the bars leave no opening")
-    xs = [-hx, -hx + bar, hx - bar, hx]
+    if prong and (slots != 1 or not 0 < prong < 2 * (hx - bar)):
+        raise ValueError("buckle frame: a prong goes across a one-slot frame and must leave room beside it")
+    xs = [-hx, -hx + bar, *((-prong / 2, prong / 2) if prong else ()), hx - bar, hx]
     ys = [-hy, -hy + bar, hy - bar, hy] if slots == 1 else [-hy, -hy + bar, -bar / 2, bar / 2, hy - bar, hy]
     zs = [-hz, hz]
-    open_rows = {1} if slots == 1 else {1, 3}  # cells inside the frame, in the middle column
+    open_rows = {1} if slots == 1 else {1, 3}  # cells inside the frame
+    open_cols = {1, 3} if prong else {1}  # the prong's column stays solid
     index: dict[tuple[int, int, int], int] = {}
     verts: list[tuple[float, float, float]] = []
     tets = []
     for i in range(len(xs) - 1):
         for j in range(len(ys) - 1):
-            if i == 1 and j in open_rows:
+            if i in open_cols and j in open_rows:
                 continue
             ids = []
             for c in _BOX_CORNERS.astype(int):  # corner order 4x + 2y + z, as in _BOX_TETS
@@ -169,7 +174,24 @@ def body_frames(m: MeshCollider) -> tuple[np.ndarray, np.ndarray, np.ndarray, fl
         raise ValueError(f"mesh collider {m.name!r}: a triangle names a point it does not have")
     if not 0.0 <= m.friction <= 2.0:
         raise ValueError(f"mesh collider {m.name!r}: friction {m.friction} is outside 0 to 2")
+    # scanned and sculpted bodies carry slivers: ZOZO refuses a zero-area collider triangle, and it stops nothing
+    e1 = frames[:, tris[:, 1]] - frames[:, tris[:, 0]]
+    e2 = frames[:, tris[:, 2]] - frames[:, tris[:, 0]]
+    area = np.linalg.norm(np.cross(e1, e2), axis=-1).min(axis=0) / 2
+    tris = tris[area > 1e-10]
+    if not len(tris):
+        raise ValueError(f"mesh collider {m.name!r} has no triangle with any area")
     return times, frames + np.asarray(m.position, float), tris, float(m.friction)
+
+
+def hardware_path(h: Hardware) -> AnimatedBox | None:
+    """A fixed piece with keys, as the keyframed box it moves like (held at its own pose until the first key)."""
+    if not (h.fixed and h.keys):
+        return None
+    keys = sorted(h.keys, key=lambda k: k.time)
+    if keys[0].time > 0:
+        keys = [Keyframe(0.0, tuple(h.position), tuple(h.rotation)), *keys]
+    return AnimatedBox(h.name, h.half_extents, keys)
 
 
 def hardware_mesh(h: Hardware) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -177,7 +199,7 @@ def hardware_mesh(h: Hardware) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
 
     check(h)
     if h.shape == "frame":
-        return frame_mesh(h.half_extents, h.bar, h.slots)
+        return frame_mesh(h.half_extents, h.bar, h.slots, h.prong)
     return box_mesh(h.half_extents)
 
 
@@ -329,21 +351,27 @@ class ZozoClothSolver:
 
         for h in self.hardware:
             v, f, t = hardware_mesh(h)
-            app.asset.add.tet(h.name, v, f, t)
+            mat = np.eye(4)
+            mat[:3, :3] = euler_matrix(h.rotation)
+            mat[:3, 3] = h.position
+            path = hardware_path(h)
+            # a keyed piece is authored in world space, since pin targets are given before the object transform
+            app.asset.add.tet(h.name, v @ mat[:3, :3].T + mat[:3, 3] if path else v, f, t)
             m = mats.rigid(h.material)
             o = zs.add(h.name)
             o.param.set("density", float(h.density or m.density)).set("young-mod", HARDWARE_STIFFNESS)
             o.param.set("poiss-rat", 0.3).set("friction", float(m.friction))
-            mat = np.eye(4)
-            mat[:3, :3] = euler_matrix(h.rotation)
-            mat[:3, 3] = h.position
-            o.mat4x4(mat)
+            if not path:
+                o.mat4x4(mat)
             if any(h.velocity):
                 o.velocity(*h.velocity)
-            if h.fixed:
+            if path:
+                self._script(o.pin(), path, v)  # moved through its keys, e.g. a prong lifted out of its hole
+            elif h.fixed:
                 o.pin()  # held where it is, like a buckle riveted to something solid
             self._zobj[h.name] = o
-            self.objects[h.name] = {"kind": "hardware", "start": n_total, "count": len(v), "local": v, "fixed": h.fixed}
+            self.objects[h.name] = {"kind": "hardware", "start": n_total, "count": len(v), "local": v,
+                                    "fixed": h.fixed and path is None}  # fmt: skip
             self.order.append((h.name, len(v)))
             n_total += len(v)
 
@@ -558,7 +586,7 @@ class ZozoClothSolver:
                 place(gm.rest[offs[i]:offs[i + 1]] * shrink, p.position, p.rotation, 0.0) for i, p in enumerate(g.panels)
             ])  # fmt: skip
         self._rest[g.name] = (cut, flat)
-        if any(getattr(p, "rings", None) for p in g.panels):
+        if any(getattr(p, "rings", None) or getattr(p, "spine", None) for p in g.panels):
             self._laid.add(g.name)
         if len(gm.seam_pairs):
             o.stitch(f"{g.name}__seams")
@@ -574,7 +602,7 @@ class ZozoClothSolver:
         return len(gm.positions)
 
     def _add_strap(self, app, zs, s: Strap, start: int) -> int:
-        m = strip_mesh(s.width, strap_length(s), s.resolution)
+        m = strip_mesh(s.width, strap_length(s), s.resolution, s.holes)
         pos = lay_strap(s, m.uv)
         app.asset.add.tri(s.name, pos, m.triangles)
         o = zs.add(s.name)
@@ -610,6 +638,22 @@ class ZozoClothSolver:
             if a.stiffness is not None:
                 pin.pull(float(a.stiffness))
             self.attachment_records.append(("world", ids, x.copy(), a.object, local_ids))
+        elif a.target in self.bodies:
+            # ride the body: each held point follows its nearest body points (skinned per frame), at its offset
+            from scipy.spatial import cKDTree
+
+            times, frames, _, _ = self.bodies[a.target]
+            dist, ind = cKDTree(frames[0]).query(x, k=3)
+            w = 1.0 / np.maximum(dist, 1e-6)
+            w /= w.sum(axis=1, keepdims=True)
+            offset = x - np.einsum("nk,nkd->nd", w, frames[0][ind])
+            pin = zo.pin(local_ids)
+            if a.stiffness is not None:
+                pin.pull(float(a.stiffness))
+            shift = np.asarray(zo.position, float) - x[0] if len(local_ids) == 1 else 0.0
+            for ta, tb, f in zip(times[:-1], times[1:], frames[1:], strict=True):
+                pin.move_to(np.einsum("nk,nkd->nd", w, f[ind]) + offset + shift, float(ta), float(tb))
+            self.attachment_records.append(("body", ids, (a.target, ind, w, offset), a.object, local_ids))
         elif a.target in self.colliders:
             box = self.colliders[a.target]
             m = self._pose_matrix(box, 0.0)
@@ -645,7 +689,7 @@ class ZozoClothSolver:
             self.attachment_records.append(("hardware", ids, (a.target, ind, w), a.object, local_ids))
         else:
             raise ValueError(
-                f"attachment target {a.target!r} is not 'world', hardware of this solver, or a collider coupled into it"
+                f"attachment target {a.target!r} is not 'world', hardware or a mesh body of this solver, or a collider coupled into it"
             )
 
     # -- stepping --------------------------------------------------------------------------------
@@ -764,6 +808,16 @@ class ZozoClothSolver:
                 name, local = data
                 m = self._pose_matrix(self.colliders[name], t)
                 goal = local @ m[:3, :3].T + m[:3, 3]
+            elif kind == "body":
+                name, ind, w, offset = data
+                times, frames, _, _ = self.bodies[name]
+                k = int(np.clip(np.searchsorted(times, t + 1e-9) - 1, 0, len(times) - 1))
+                if k + 1 < len(times):  # between two poses, as the pin moves
+                    s = (t - times[k]) / (times[k + 1] - times[k])
+                    pose = frames[k] * (1 - s) + frames[k + 1] * s
+                else:
+                    pose = frames[k]
+                goal = np.einsum("nk,nkd->nd", w, pose[ind]) + offset
             else:
                 name, ind, w = data
                 hv = self.positions(name)

@@ -253,6 +253,8 @@ class ClothSolver:
         self._hw_init_vel = []
         for h in self.hardware:
             m = mats.rigid(h.material)
+            if h.keys:
+                raise ValueError(f"hardware {h.name!r}: moving a fixed piece by keys needs the zozo cloth backend")
             # fixed hardware is kinematic: it keeps its pose, as if riveted to something solid
             body = b.add_body(xform=wp.transform(h.position, _quat(h.rotation)), is_kinematic=h.fixed, label=h.name)
             cfg = newton.ModelBuilder.ShapeConfig(density=h.density or m.density, mu=m.friction)
@@ -417,7 +419,7 @@ class ClothSolver:
         self.objects[g.name]["seam_pairs"] = gm.seam_pairs + start
 
     def _add_strap(self, b, s: Strap) -> None:
-        m = strip_mesh(s.width, strap_length(s), s.resolution)
+        m = strip_mesh(s.width, strap_length(s), s.resolution, s.holes)
         pos = lay_strap(s, m.uv)
         tri_mat = [mats.sheet(s.material)] * len(m.triangles)
         edges = {"start": m.edges[0], "end": m.edges[2], "right": m.edges[1], "left": m.edges[3]}
@@ -450,7 +452,8 @@ class ClothSolver:
 
     def _attach(self, b, a: Attachment) -> None:
         ids = self.select(a.object, a.where, a.length)
-        if a.target == "world":
+        still_body = any(m.name == a.target and m.solver == self.name for m in self.scene.mesh_colliders)
+        if a.target == "world" or still_body:  # VBD's mesh bodies never move (a moving one needs zozo)
             if a.stiffness is None:
                 for i in ids:
                     b.particle_mass[i] = 0.0

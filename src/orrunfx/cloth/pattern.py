@@ -203,27 +203,48 @@ def lay_strap(strap, uv: np.ndarray) -> np.ndarray:
     return centre + across / n[:, None] * uv[:, 0:1]
 
 
-def strip_mesh(width: float, length: float, h: float) -> PanelMesh:
+def _grid_lines(lo: float, hi: float, h: float, keep: list[float]) -> np.ndarray:
+    """Evenly spaced lines from lo to hi about h apart, plus the ``keep`` lines (a hole's edges), with
+    even lines too close to a kept one dropped so no cell is a sliver."""
+    n = max(2, int(round((hi - lo) / h)))
+    even = np.linspace(lo, hi, n + 1)
+    keep = [k for k in keep if lo < k < hi]
+    near = [any(abs(e - k) < 0.35 * h for k in keep) and lo < e < hi for e in even]
+    return np.unique(np.concatenate([even[~np.array(near, bool)], keep]))
+
+
+def strip_mesh(width: float, length: float, h: float, holes=()) -> PanelMesh:
     """Structured mesh for a long narrow strip (straps, webbing, tethers).
 
     u runs across the width (centred on 0), v along the length from 0. Edges:
     0 = start (v = 0), 1 = right side, 2 = end (v = length), 3 = left side.
+    ``holes``: (distance from the start, size) of square holes on the centre line, punched through
+    (a belt's holes for a buckle's prong); the grid gets lines on their edges.
     """
     if width <= 0 or length <= 0:
         raise ValueError("strap width and length must be positive")
-    nw = max(2, int(round(width / h)))
-    nl = max(2, int(round(length / h)))
-    u = np.linspace(-width / 2, width / 2, nw + 1)
-    v = np.linspace(0.0, length, nl + 1)
+    holes = [(float(c), float(d)) for c, d in holes]
+    for c, d in holes:
+        if not (0 < d < width - 2 * min(h, width / 4) and d / 2 < c < length - d / 2):
+            raise ValueError(f"a strap hole of {d * 1000:.0f} mm at {c * 1000:.0f} mm does not fit in the strap")
+    u = _grid_lines(-width / 2, width / 2, h, sorted({x for _, d in holes for x in (-d / 2, d / 2)}))
+    v = _grid_lines(0.0, length, h, sorted(x for c, d in holes for x in (c - d / 2, c + d / 2)))
+    nw, nl = len(u) - 1, len(v) - 1
     uu, vv = np.meshgrid(u, v)  # rows along v
     uv = np.stack([uu.ravel(), vv.ravel()], 1)
 
     def vid(i, j):  # i across, j along
         return j * (nw + 1) + i
 
+    def punched(i, j):
+        cu, cv = (u[i] + u[i + 1]) / 2, (v[j] + v[j + 1]) / 2
+        return any(abs(cu) < d / 2 and abs(cv - c) < d / 2 for c, d in holes)
+
     tris = []
     for j in range(nl):
         for i in range(nw):
+            if punched(i, j):
+                continue
             a, b, c, d = vid(i, j), vid(i + 1, j), vid(i + 1, j + 1), vid(i, j + 1)
             # alternate the diagonal so the strip has no built-in twist bias
             if (i + j) % 2:
@@ -236,7 +257,14 @@ def strip_mesh(width: float, length: float, h: float) -> PanelMesh:
         [vid(i, nl) for i in range(nw, -1, -1)],
         [vid(0, j) for j in range(nl, -1, -1)],
     ]
-    return PanelMesh(uv=uv, triangles=np.array(tris, np.int32), edges=edges)
+    tris = np.array(tris, np.int32)
+    used = np.zeros(len(uv), bool)
+    used[tris.ravel()] = True
+    if not used.all():  # drop the points left inside a hole
+        new = np.cumsum(used) - 1
+        uv, tris = uv[used], new[tris].astype(np.int32)
+        edges = [[int(new[k]) for k in e] for e in edges]
+    return PanelMesh(uv=uv, triangles=tris, edges=edges)
 
 
 # -- placement ------------------------------------------------------------------------
@@ -303,6 +331,26 @@ def _row_extent(outline, v: float) -> tuple[float, float]:
 GAP_AT_SEAM = 0.003  # metres a ring-laid row stops short of each end
 
 
+def _ring_path(ring, depth: float) -> np.ndarray:
+    """The path a row is laid along: the ring (with half depth ``depth``) and its leads, about its centre."""
+    a, t0, t1 = float(ring[2]), float(ring[4]), float(ring[5])
+    lead0, lead1 = (float(ring[6]), float(ring[7])) if len(ring) > 6 else (0.0, 0.0)
+    th = np.radians(np.linspace(t0, t1, 361))
+    c, s = np.cos(th), np.sin(th)
+    cx, sy = np.sign(c) * np.abs(c) ** 0.5, np.sign(s) * np.abs(s) ** 0.5
+    pts = np.stack([a * cx, depth * sy], 1)
+    if lead0 > 0:
+        pts = np.vstack([pts[0] * (1 - lead0 * np.linspace(1, 0, 20)[:-1, None]), pts])
+    if lead1 > 0:
+        pts = np.vstack([pts, pts[-1] * (1 - lead1 * np.linspace(0, 1, 20)[1:, None])])
+    return pts
+
+
+def ring_length(ring) -> float:
+    """How long a row the ring takes without being made deeper (see ``ring_points``)."""
+    return float(np.linalg.norm(np.diff(_ring_path(ring, float(ring[3])), axis=0), axis=1).sum())
+
+
 def ring_points(u: np.ndarray, lo: float, width: float, ring) -> np.ndarray:
     """Lay one row of a panel, from ``lo`` to ``lo + width`` in u, along a ring by arc length.
 
@@ -315,19 +363,10 @@ def ring_points(u: np.ndarray, lo: float, width: float, ring) -> np.ndarray:
     little rather than cut into the body); the points at angles 0 and 180 stay put, so a front and a
     back panel of different widths still meet at the sides, where the seams are.
     """
-    ax, ay, a, b, t0, t1 = map(float, ring[:6])
-    lead0, lead1 = (float(ring[6]), float(ring[7])) if len(ring) > 6 else (0.0, 0.0)
-    th = np.radians(np.linspace(t0, t1, 361))
-    c, s = np.cos(th), np.sin(th)
-    cx, sy = np.sign(c) * np.abs(c) ** 0.5, np.sign(s) * np.abs(s) ** 0.5
+    ax, ay, a, b = map(float, ring[:4])
 
     def path(depth: float) -> np.ndarray:
-        pts = np.stack([a * cx, depth * sy], 1)
-        if lead0 > 0:
-            pts = np.vstack([pts[0] * (1 - lead0 * np.linspace(1, 0, 20)[:-1, None]), pts])
-        if lead1 > 0:
-            pts = np.vstack([pts, pts[-1] * (1 - lead1 * np.linspace(0, 1, 20)[1:, None])])
-        return pts
+        return _ring_path(ring, depth)
 
     def arc_of(pts: np.ndarray) -> np.ndarray:
         return np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
@@ -343,15 +382,80 @@ def ring_points(u: np.ndarray, lo: float, width: float, ring) -> np.ndarray:
     return np.stack([ax + np.interp(target, arc, pts[:, 0]), ay + np.interp(target, arc, pts[:, 1])], 1)
 
 
+def _turn(w: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """``w`` turned by the smallest rotation that takes unit vector ``a`` to unit vector ``b``."""
+    k = np.cross(a, b)
+    c = float(np.dot(a, b))
+    if c < -1.0 + 1e-9:
+        return w
+    return w + np.cross(k, w) + np.cross(k, np.cross(k, w)) / (1.0 + c)
+
+
+def spine_points(uv: np.ndarray, spine, radius: float, rotation) -> np.ndarray:
+    """Lay a panel around a bent tube: a sleeve around an arm that bends at the elbow.
+
+    ``spine`` is the tube's centre line as (v, x, y, z) points: the row at pattern height v goes round
+    the tube there, across the line's direction, at ``radius`` and by arc length (u = 0 on the side the
+    panel's local Z faces at the spine's top, carried down the line without twisting). The line is
+    rounded first until it bends no tighter than the tube is wide, so rows do not cross inside a bend,
+    and runs on straight past its ends.
+    """
+    sp = np.asarray(spine, float)
+    sp = sp[np.argsort(sp[:, 0])]
+    if len(sp) < 2 or radius <= 0:
+        raise ValueError("a spine needs two or more points and a wrap radius")
+    step = 0.005
+    lo = min(float(uv[:, 1].min()), sp[0, 0]) - 4 * step
+    hi = max(float(uv[:, 1].max()), sp[-1, 0]) + 4 * step
+    vs = np.arange(lo, hi + step, step)
+    c = np.stack([np.interp(vs, sp[:, 0], sp[:, k]) for k in (1, 2, 3)], 1)
+    below, above = vs < sp[0, 0], vs > sp[-1, 0]
+    c[below] = sp[0, 1:] + (vs[below, None] - sp[0, 0]) * (sp[1, 1:] - sp[0, 1:]) / (sp[1, 0] - sp[0, 0])
+    c[above] = sp[-1, 1:] + (vs[above, None] - sp[-1, 0]) * (sp[-1, 1:] - sp[-2, 1:]) / (sp[-1, 0] - sp[-2, 0])
+
+    def tangents(c):
+        t = np.gradient(c, axis=0)
+        return t / np.linalg.norm(t, axis=1, keepdims=True)
+
+    for _ in range(40):  # round the line until its bends are wider than the tube
+        t = tangents(c)
+        bend = np.linalg.norm(np.diff(t, axis=0), axis=1) / np.linalg.norm(np.diff(c, axis=0), axis=1)
+        if bend.max() * radius < 0.7:
+            break
+        for _ in range(25):
+            c[1:-1] = 0.25 * c[:-2] + 0.5 * c[1:-1] + 0.25 * c[2:]
+    t = tangents(c)
+    m = euler_matrix(rotation)
+    x = np.zeros_like(c)
+    n = np.zeros_like(c)
+    y0 = m[:, 1] / np.linalg.norm(m[:, 1])
+    x[-1], n[-1] = _turn(m[:, 0], y0, t[-1]), _turn(m[:, 2], y0, t[-1])
+    for i in range(len(c) - 2, -1, -1):
+        x[i], n[i] = _turn(x[i + 1], t[i + 1], t[i]), _turn(n[i + 1], t[i + 1], t[i])
+    f = np.clip((uv[:, 1] - vs[0]) / step, 0, len(vs) - 1 - 1e-9)
+    i = f.astype(int)
+    w = (f - i)[:, None]
+    cc = c[i] * (1 - w) + c[i + 1] * w
+    xx = x[i] * (1 - w) + x[i + 1] * w
+    nn = n[i] * (1 - w) + n[i + 1] * w
+    xx /= np.linalg.norm(xx, axis=1, keepdims=True)
+    nn /= np.linalg.norm(nn, axis=1, keepdims=True)
+    a = (uv[:, 0] / radius)[:, None]
+    return cc + radius * (np.sin(a) * xx + np.cos(a) * nn)
+
+
 def arrange(uv: np.ndarray, panel) -> np.ndarray:
     """A panel's start position: ``place`` it, then, with ``rings``, set each point's x and y by
     laying its row around the rings instead (see ``ring_points``).
 
     ``rings`` is a list of (v, ring...) in increasing v: a row between two rings goes along both and
     takes the blend of the two by height, a row below the first or above the last follows that one.
+    With ``spine`` the panel goes round a bent tube instead (see ``spine_points``).
     The height of each point still comes from ``place``. Trousers use this to start each leg rolled
     around its own leg and the top rolled around the hips.
     """
+    if getattr(panel, "spine", None):
+        return spine_points(uv, panel.spine, panel.wrap_radius, panel.rotation)
     pos = place(uv, panel.position, panel.rotation, panel.wrap_radius, getattr(panel, "cone_apex", None))
     rings = getattr(panel, "rings", None)
     if not rings:
