@@ -26,7 +26,7 @@ import numpy as np
 
 from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Keyframe, Panel, Scene, Seam, Strap
 from . import materials as mats
-from .pattern import arrange, default_edge_counts, euler_from_matrix, euler_matrix, place
+from .pattern import _row_extent, ring_length, arrange, default_edge_counts, euler_from_matrix, euler_matrix, place
 
 GAP = 0.004  # between mannequin parts (colliders must not overlap)
 PANTS_MAX_RES = 0.04  # metres: trousers are meshed at least this finely
@@ -101,6 +101,9 @@ class Outfit:
     pieces: list[Piece] = field(default_factory=list)
     resolution: float = 0.03
     motion: str = "still"  # still or sway
+    # a mesh body in the scene (import_character) to dress instead of the box mannequin: the body is then
+    # measured from it, garments are placed around it, and only hidden anchors stand inside it
+    character: str | None = None
 
     def to_dict(self) -> dict:
         return asdict(self)
@@ -182,6 +185,7 @@ def outfit_schema() -> dict:
             "pieces": {"type": "array", "items": piece},
             "resolution": {"type": "number", "minimum": 0.015, "maximum": 0.08},
             "motion": {"enum": ["still", "sway"]},
+            "character": {"type": ["string", "null"], "description": "a mesh body from import_character to dress"},
         },
     }
 
@@ -297,6 +301,29 @@ class Frame:
             "ankle": self.z_ankle + 0.03,
         }[length]
 
+    # trouser rows go from lying under the body (the crotch extension) to around the hips between these
+    # heights about the crotch: quickly on the box mannequin, whose pelvis box ends at the crotch; more
+    # gently on a real body (a quick turn folds the extension over itself)
+    crotch_blend = (-0.005, 0.002)
+
+    def waist_quarter(self, o: float, sx: float, sy: float, z: float) -> np.ndarray:
+        """A quarter of the waist's outline at height z, pushed out by o, about the body axis: from the
+        centre line (front or back, ``sy``) round to the side (``sx``)."""
+        return _waist_quarter(*self.waist, o, sx, sy)
+
+    def arm_path(self, side: str) -> np.ndarray | None:
+        """The arm's centre line from the shoulder joint, as rows of (distance along it, x, y, z, reach
+        from it), where the arm is not simply straight along ``arm_dir`` (None: it is)."""
+        return None
+
+    def arm_reach(self, side: str, t0: float, t1: float) -> float:
+        """How far the arm reaches from its line (joint along arm_dir) between t0 and t1 along it."""
+        return self.arm_r * math.sqrt(2.0)  # the box arm's corners
+
+    def leg_at(self, z: float) -> tuple[float, float, float, float]:
+        """The left thigh's box at height z: centre |x| from the body axis, centre y, half width, half depth."""
+        return self.leg[0], self.cy, self.leg[1], self.leg[2]
+
     def body_radius(self, z: np.ndarray) -> np.ndarray:
         """Largest distance from the body axis of the torso, pelvis, neck and legs at each height (arms excluded)."""
         z = np.asarray(z, float)
@@ -361,11 +388,15 @@ def motion_keys(kind: str) -> list[tuple[float, tuple[float, float, float], floa
             (2.8, (0, 0, 0), 0.0)]  # fmt: skip
 
 
-def mannequin(o: Outfit) -> tuple[Frame, list[AnimatedBox]]:
-    f = frame(o.body)
+def mannequin(o: Outfit, f: Frame | None = None) -> tuple[Frame, list[AnimatedBox]]:
+    """The mannequin's boxes. ``f`` is a frame read off a real body (cloth/fit.mesh_frame): then the boxes
+    are anchors inside that body, and parts it lays out only (its head) are not built."""
+    f = f or frame(o.body)
     root = np.array([f.cx, f.cy, 0.0])
     boxes = []
     for part, c, he, rot in f.parts:
+        if part in getattr(f, "layout_only", ()):
+            continue
         keys = []
         for t, off, yaw in motion_keys(o.motion):
             rz = _rz(yaw)
@@ -530,24 +561,40 @@ def _top(o: Outfit, p: Piece, f: Frame, prof: Profile, out: Built) -> None:
         length = {"short": 0.16 * o.body.height / 1.75, "elbow": 0.30 * o.body.height / 1.75, "long": f.arm_len - 0.20}[p.sleeves]
         wrist = wc * (0.85 if p.sleeves == "long" else 0.97)
         q = [(-wrist / 2, 0.0), (wrist / 2, 0.0), (wc / 2, length), (0.0, length + cap_h), (-wc / 2, length)]
-        r_s = max(f.arm_r * math.sqrt(2.0) + 0.02, wc / (2 * math.pi * 0.9))
         for side in ("l", "r"):
             j, d = f.joints[side], f.arm_dir[side]
+            # a short sleeve's hem starts above the belt line, so a belt can start inside it
+            hem_low = j[2] + d[2] * (t0 + length + cap_h) - wc / (2 * math.pi) * math.sqrt(max(1 - d[2] ** 2, 0.0))
+            t_side = max(0.03, t0 - max(0.0, f.z_hip + 0.07 - hem_low) / max(-d[2], 0.2)) if p.sleeves == "short" else t0
+            # the sleeve starts as a tube around the arm's line, wide enough for a bent arm too
+            r_s = max(f.arm_reach(side, t_side, t_side + length + cap_h) + 0.02, wc / (2 * math.pi * 0.9))
             n = np.array([-d[2], 0.0, d[0]]) if d[0] > 0 else np.array([d[2], 0.0, -d[0]])
-            n = n if n[2] > 0 else -n  # up and out
+            n = (n if n[2] > 0 else -n) / np.linalg.norm(n)  # up and out
             yv = -d
             xv = np.cross(yv, n)
             rot = _frame_matrix(xv, yv, n)
-            pos = j + d * (t0 + length + cap_h) + n * r_s
-            panels.append(Panel(f"sleeve_{side}", [tuple(map(float, x)) for x in q], position=tuple(map(float, pos)),
-                                rotation=rot, wrap_radius=r_s, material=mat))  # fmt: skip
+            pos = j + d * (t_side + length + cap_h) + n * r_s
+            sleeve = Panel(f"sleeve_{side}", [tuple(map(float, x)) for x in q], position=tuple(map(float, pos)),
+                           rotation=rot, wrap_radius=r_s, material=mat)  # fmt: skip
+            path = f.arm_path(side)
+            if path is not None:
+                # on a real arm the tube follows the arm's own line, round the elbow: the row at pattern
+                # height v goes round the arm (t_side + length + cap_h - v) along it from the shoulder
+                hem = t_side + length + cap_h
+                along = np.unique(np.concatenate([path[:, 0], [max(t_side - 0.04, 0.0), min(hem + 0.04, path[-1, 0])]]))
+                along = along[(along >= t_side - 0.04) & (along <= hem + 0.04)]
+                sleeve.spine = [
+                    (round(float(hem - a), 5), *(round(float(np.interp(a, path[:, 0], path[:, k])), 5) for k in (1, 2, 3))) for a in along
+                ]  # fmt: skip
+            panels.append(sleeve)
             seams.append(Seam(f"sleeve_{side}", 1, f"sleeve_{side}", 4))  # underarm
             # cap halves to the front and back armholes of this side
             arm_front = "arm_p" if side == "l" else "arm_n"
             arm_back = "arm_n" if side == "l" else "arm_p"
-            cap_pts = place(np.array(q, float), pos, rot, r_s)
+            cap_pts = arrange(np.array(q, float), sleeve)
             mid2 = 0.5 * (cap_pts[2] + cap_pts[3])  # edge 2 runs from q2 to q3
-            to_front = mid2[1] < f.cy
+            mid3 = 0.5 * (cap_pts[3] + cap_pts[4])
+            to_front = mid2[1] < mid3[1]  # (not against the body's axis: an arm may reach forward)
             seams.append(Seam(f"sleeve_{side}", 2 if to_front else 3, "front", E[arm_front]))
             seams.append(Seam(f"sleeve_{side}", 3 if to_front else 2, "back", E[arm_back]))
     _orient(panels, seams)  # the collar's and hood's seams are oriented by construction below
@@ -704,19 +751,19 @@ def _waistband(g: Garment, edges: list[tuple[str, int]], box: str, f: Frame, out
 
     gm = build_garment(g.panels, g.seams, g.resolution)
     names = [p.name for p in g.panels]
-    a, b = f.waist
     z_box = 0.5 * (f.z_hip + GAP + f.z_chest)
     for pn, e in edges:
         ids = gm.panel_edges[names.index(pn)][e]
         x = gm.positions[ids, 0] - f.cx
         sy = -1.0 if pn.startswith("front") else 1.0
+        zw = float(gm.positions[ids, 2].mean())
         if np.ptp(np.sign(np.round(x, 3))) > 1:  # spans both sides: a half panel, side to side
-            path = np.vstack([_waist_quarter(a, b, 0.012, -1.0, sy)[::-1], _waist_quarter(a, b, 0.012, 1.0, sy)[1:]])
+            path = np.vstack([f.waist_quarter(0.012, -1.0, sy, zw)[::-1], f.waist_quarter(0.012, 1.0, sy, zw)[1:]])
             if x[0] > x[-1]:
                 path = path[::-1]
         else:  # a quarter: from the centre line to the side
             sx = 1.0 if x.mean() > 0 else -1.0
-            path = _waist_quarter(a, b, 0.012, sx, sy)
+            path = f.waist_quarter(0.012, sx, sy, zw)
             if abs(x[0]) > abs(x[-1]):
                 path = path[::-1]
         run = np.concatenate([[0.0], np.cumsum(np.linalg.norm(np.diff(gm.rest[ids], axis=0), axis=1))])
@@ -792,12 +839,26 @@ def _pants(o: Outfit, p: Piece, f: Frame, prof: Profile, out: Built, waist_box: 
             sign = sx if front else -sx
             outline = [(sign * xx, vv) for xx, vv in outlines[side]]
             pn = _wrap_panel(f"{side}_{leg}", outline, mat, f, front, R, None, L + rise, z_top)
-            leg_ring = (f.cx + sx * X, f.cy, ta, tb, *legs[side, leg])
+            lx, ly, a, b = f.leg_at(f.z_crotch - drop - 0.035)
+            leg_ring = (f.cx + sx * lx, ly, a * 2**0.25 + 0.008, b * 2**0.25 + 0.012, *legs[side, leg])
             # each half's ring sits a little to its own side, so the two halves' crotch extensions,
             # which lie on the middle plane, start apart
             hip_ring = (f.cx + sx * 0.004, f.cy, ha, hb, *hips[side, leg])
             seat_ring = (*hip_ring, *lead[side, leg])
-            pn.rings = [(L - drop - 0.035, *leg_ring), (L - drop, *seat_ring), (L - 0.005, *seat_ring), (L + 0.002, *hip_ring)]
+            # the seat ring is made deep enough for its widest row, so every row across the crotch is laid
+            # on the same path: rows on paths of different depths fold the crotch extension over itself
+            widest_row = max(np.subtract(*_row_extent(outline, vv)[::-1]) for vv in np.linspace(L - drop, L, 9))
+            d = hb
+            while ring_length((*seat_ring[:3], d, *seat_ring[4:])) < widest_row and d < 4 * hb:
+                d *= 1.02
+            seat_ring = (*seat_ring[:3], d, *seat_ring[4:])
+            lo_b, hi_b = f.crotch_blend
+            # down the leg the rows follow the leg, which on a real body leans out towards the feet
+            lower = []
+            for vv in np.linspace(0.0, L - drop - 0.07, 5) if L - drop - 0.07 > 0.05 else []:
+                lx, ly, a, b = f.leg_at(z_hem + vv)
+                lower.append((float(vv), f.cx + sx * lx, ly, a * 2**0.25 + 0.008, b * 2**0.25 + 0.012, *legs[side, leg]))
+            pn.rings = [*lower, (L - drop - 0.035, *leg_ring), (L - drop, *seat_ring), (L + lo_b, *seat_ring), (L + hi_b, *hip_ring)]
             panels.append(pn)
     seams = []
     for leg in ("l", "r"):
@@ -945,10 +1006,10 @@ def _item(o: Outfit, it: Item, i: int, ang: float, R: float, z_belt_lo: float, b
 ORDER = {"pants": 0, "skirt": 0, "top": 1, "belt": 2, "cape": 3}
 
 
-def build(o: Outfit) -> tuple[list[AnimatedBox], Built]:
-    """Draft, place and connect every piece; inner layers first."""
+def build(o: Outfit, f: Frame | None = None) -> tuple[list[AnimatedBox], Built]:
+    """Draft, place and connect every piece; inner layers first. ``f``: a frame read off a real body."""
     validate(o)
-    f, boxes = mannequin(o)
+    f, boxes = mannequin(o, f)
     prof = Profile(f)
     out = Built()
     for p in sorted(o.pieces, key=lambda p: ORDER[p.kind]):
@@ -970,9 +1031,38 @@ def owned(scene: Scene, name: str) -> list[str]:
     return [n for n in scene.object_names() if n.startswith(f"{name}_")]
 
 
+def character_frame(scene: Scene, o: Outfit) -> Frame | None:
+    """For an outfit on a real character: its frame read off the body mesh, with o.body set to its measures."""
+    if not o.character:
+        return None
+    from ..solvers.cloth_zozo import body_frames
+    from .fit import mesh_frame
+
+    mc = next((m for m in scene.mesh_colliders if m.name == o.character), None)
+    if mc is None:
+        raise OutfitError(f"no mesh body {o.character!r} in the scene; add it with import_character")
+    times, frames, tris, _ = body_frames(mc)
+    if len(times) > 1:
+        raise OutfitError(f"{o.character!r} moves; dress the character still (its package), then animate it")
+    if o.motion != "still":
+        raise OutfitError("an outfit on a real character is dressed still; the character's own animation moves it")
+    try:
+        f, m = mesh_frame(frames[0], tris)
+    except ValueError as e:
+        raise OutfitError(f"cannot measure {o.character!r}: {e}") from None
+    if f.arm_path("l") is None:
+        for p in o.pieces:
+            if p.kind == "top" and p.sleeves in ("elbow", "long"):
+                # without the arm's own line a sleeve starts as a straight tube, which a bent elbow leaves
+                raise OutfitError(f"{o.character!r}: its arms could not be followed, so {p.sleeves} sleeves cannot be laid; use short or none")
+    m.pop("levels")
+    o.body = Body(**{**m, "position": tuple(m["position"])})
+    return f
+
+
 def dress(scene: Scene, o: Outfit, replace: bool = True) -> dict:
-    """Add the mannequin and the outfit to ``scene``. Returns a summary."""
-    boxes, b = build(o)
+    """Add the mannequin (or, on a real character, its hidden anchors) and the outfit to ``scene``."""
+    boxes, b = build(o, character_frame(scene, o))
     old = owned(scene, o.name)
     if old and not replace:
         raise OutfitError(f"the scene already holds {o.name!r}; pass replace or pick another name")

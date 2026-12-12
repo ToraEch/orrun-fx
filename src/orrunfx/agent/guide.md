@@ -109,12 +109,14 @@ set_settings(params={"cloth_backend": "auto"})   # zozo (stiff leather, full con
 
 A real character body comes from InsideOut: `import_character(path=...)` takes the character's folder, a package's root `.usda`, or a shot `.usda` that animates it, adds its collision proxy as a `mesh_collider` (skinned with UsdSkel at every time code), and returns its measurements (height_cm, mass_kg, bmi, age_years) and bounds, so you can place garments on it. A moving body needs the zozo backend.
 
-A strap threads through a buckle frame (`shape="frame"`, a ring `bar` wide with its slot along local z) by being laid through it with `path`, the points it passes between `start` and `end`. On the zozo backend it then slides through by contact friction: pull the tail (attach it to an animated box) and the strap tightens. Don't let the strap start touching the frame.
+A strap threads through a buckle frame (`shape="frame"`, a ring `bar` wide with its slot along local z) by being laid through it with `path`, the points it passes between `start` and `end`. On the zozo backend it then slides through by contact friction: pull the tail (attach it to an animated box) and the strap tightens. Don't let the strap start touching the frame. For a latch give the strap `holes` ([[distance from start, size], ...]) and the frame a `prong` (its width) where a hole sits in the frame; to release on cue, use a separate fixed piece through a hole with `keys` that swing it out.
 
 ```
 create_object(kind="hardware", name="slide_buckle", params={"position": [0, 0, 1.0], "half_extents": [0.022, 0.01, 0.003], "material": "steel", "shape": "frame", "bar": 0.005, "fixed": True})
 create_object(kind="strap", name="threaded_strap", params={"start": [0, 0, 1.24], "end": [0, 0, 0.815], "across": [1, 0, 0]})   # straight through the slot; add "path" to fold it back
 ```
+
+To dress an imported character instead of the mannequin, add `"character": "<its name>"` to the outfit spec; the body must be still (dress it on the package, then animate).
 
 To dress a character, describe the outfit; check the plan first when the wording is loose:
 
@@ -131,6 +133,19 @@ sheath, canteen); `plan_outfit` returns the spec's JSON Schema as `schema`, so y
 `hood` to true and dress again).
 
 The cloth backend: `zozo` is the ZOZO contact solver (hero quality: real leather stiffness, cloth never passes through cloth; colliders must be keyframed `animated_box` objects). `vbd` is faster and couples two ways with rigid bodies. Garments sew themselves during `sew_time` (gravity and friction off) before they fall onto the body.
+
+### Set acoustics: how a room sounds
+
+The `acoustics_*` tools bake how a set sounds, from the same scene the film uses: every surface is tagged with what it is made of (the sim-ready `orrun_preset`, or the Blender material name such as `Concrete_Wall`), cameras are listeners and Speaker objects are sources. Export a .blend with `acoustics_export_blend`, check `acoustics_status` for labels that fell back to `generic` and fix them with `acoustics_set_material`, then `acoustics_bake` writes impulse responses (mono, stereo, binaural and first-order ambiX WAVs, 48 kHz) and a report with T30, EDT and C50. `acoustics_convolve` places a dry line or foley in the room. `acoustics_estimate` is instant and needs no ray tracing:
+
+```
+acoustics_box(lo=[0, 0, 0], hi=[8, 6, 3], material={"floor": "wood_floor", "ceiling": "plaster", "walls": "brick"})
+acoustics_place(kind="source", name="actor", position=[2, 2, 1.6])
+acoustics_place(kind="listener", name="camera", position=[6, 4, 1.5], ahead=[-1, 0, 0])
+acoustics_estimate()
+```
+
+Baking needs Steam Audio (Apache 2.0, downloaded once by `acoustics_fetch_steam_audio`). Ray tracing is stochastic, so tails differ slightly run to run; reverb times agree with the Eyring estimate within about 25 % in closed rooms (very live rooms come out shorter).
 
 ## Good practice
 

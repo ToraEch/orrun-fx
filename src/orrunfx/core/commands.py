@@ -13,6 +13,7 @@ from dataclasses import asdict, fields
 from pathlib import Path
 from typing import Any
 
+from ..audio.commands import ACOUSTICS_COMMANDS, AudioCommands
 from ..audio.modal.commands import SOUND_COMMANDS, SoundCommands
 from ..scene import presets
 from ..cloth import materials
@@ -30,6 +31,7 @@ from ..scene.scene import (
     MeshCollider,
     animated_box_from_dict,
     garment_from_dict,
+    hardware_from_dict,
     mesh_collider_from_dict,
 )
 from . import nodegraph as G
@@ -49,7 +51,10 @@ KINDS = {
 # kinds whose parameters hold nested objects (panels, seams, keyframes)
 SCENE_SOLVERS = ("cloth", "anim")  # solvers whose coupling rules live in the scene, not the graph
 CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider")  # scene objects outside the node graph (for now)
-_BUILDERS = {"garment": garment_from_dict, "animated_box": animated_box_from_dict, "mesh_collider": mesh_collider_from_dict}
+_BUILDERS = {
+    "garment": garment_from_dict, "animated_box": animated_box_from_dict, "hardware": hardware_from_dict,
+    "mesh_collider": mesh_collider_from_dict,
+}  # fmt: skip
 PRESETS = presets.PRESETS
 UNDO_LIMIT = 200
 
@@ -74,7 +79,7 @@ def _validate_box(kind: str, values: dict) -> None:
         raise CommandError(f"hi {list(hi)} must be above lo {list(lo)} on every axis")
 
 
-class Engine(SoundCommands):
+class Engine(SoundCommands, AudioCommands):
     """Holds one scene and, once built, its running simulation.
 
     Every command that changes the scene is undoable: the engine keeps the
@@ -273,7 +278,8 @@ class Engine(SoundCommands):
         garment (panels: [{name, outline: [[u, v], ...], position, rotation, wrap_radius, material}],
         seams: [{a, a_edge, b, b_edge, reverse, stiffness}], resolution, sew_time);
         strap (start, end, width, material, across, resolution);
-        hardware (position, half_extents, rotation, material, density, velocity);
+        hardware (position, half_extents, rotation, material, density, velocity; shape box|frame, bar, slots,
+        prong, fixed, keys: [{time, position, rotation}] to move a fixed piece);
         animated_box (half_extents, keys: [{time, position, rotation}]);
         mesh_collider (source: a USD file, prim, start, position, friction; or points and triangles) - see
         import_character for InsideOut characters.
@@ -417,7 +423,10 @@ class Engine(SoundCommands):
         newest version in its versions.json is used), a package's root .usda, or a shot .usda that animates
         it (the body is then skinned with UsdSkel at every time code; start is the time code at t = 0).
         prim names the mesh if it is not the one marked insideout:collider. Returns the body's name,
-        version, measurements (height_cm, mass_kg... for sizing patterns), points, frames and bounds.
+        version, the package's measurements (height_cm, mass_kg...), body: girths taken from the mesh
+        ({height, chest, waist, hips, arm_angle, position}; pass it as an outfit spec's body so patterns
+        are drafted to this character), levels (heights of hips, waist, chest, armpits), points, frames
+        and bounds.
         Needs usd-core. Moving bodies need the zozo cloth backend."""
         from ..scene.usd_character import USDError, newest_package, read_body
 
@@ -436,7 +445,16 @@ class Engine(SoundCommands):
             params["position"] = position
         self.create_object("mesh_collider", name, **params)
         x = body.frames + (position or [0.0, 0.0, 0.0])
+        levels = None
+        try:  # a tape measure on the first frame: the outfit spec's body, so patterns fit this character
+            from ..cloth.fit import measure
+
+            fitted = measure(x[0], body.triangles)
+            levels = fitted.pop("levels")
+        except ValueError as e:
+            fitted = {"error": str(e)}
         return {
+            "body": fitted, "levels": levels,
             "name": name, "character": body.name, "version": body.version, "prim": body.prim,
             "measurements": body.measurements, "points": int(x.shape[1]), "triangles": int(len(body.triangles)),
             "frames": int(x.shape[0]), "seconds": float(body.times[-1]), "skinned": body.skinned,
@@ -751,5 +769,5 @@ COMMANDS = [
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
-    *SOUND_COMMANDS,
+    *SOUND_COMMANDS, *ACOUSTICS_COMMANDS,
 ]  # fmt: skip

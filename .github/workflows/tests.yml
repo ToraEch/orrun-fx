@@ -5,6 +5,12 @@ on:
     branches: [main]
   pull_request:
 
+# A new push to a PR replaces the run still going for its older commit, so runners aren't spent on
+# superseded commits (main keeps every run).
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 permissions:
   contents: read
 
@@ -92,3 +98,32 @@ jobs:
         run: python -m pip install "bpy==5.3.*" numpy pytest && python -m pip install --no-deps -e .
       - name: Render tests
         run: python -m pytest -q tests/render tests/core/test_cache.py
+
+  audio:
+    # Set acoustics with the real engines: Steam Audio (pinned, fetched and cached) and Blender's bpy module
+    # (the same 5.3 as the studio), on Linux and on Windows like the studio PC. Steam Audio tests must run here.
+    name: Audio / ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    env:
+      ORRUNFX_REQUIRE_STEAM: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+          cache: pip
+      - name: Cache Steam Audio
+        uses: actions/cache@v4
+        with:
+          path: ~/.orrunfx/steamaudio
+          key: steamaudio-4.8.1-${{ runner.os }}
+      - name: Install
+        run: python -m pip install -e ".[dev]" "bpy==5.3.1"
+      - name: Fetch Steam Audio
+        run: orrunfx-audio fetch-steam-audio
+      - name: Audio tests (with the slow million-triangle checks)
+        run: python -m pytest -q tests/audio
