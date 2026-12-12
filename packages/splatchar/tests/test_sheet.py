@@ -29,6 +29,7 @@ def _arm_with_sheet(n=3000):
     nrm /= np.linalg.norm(nrm, axis=1, keepdims=True)
     sc = np.tile([0.002, 0.002, 0.0], (n, 1))
     fs = bind_to_sheet(sheet, pos, nrm, sc, np.full(n, 0.9), np.tile([0.6, 0.4, 0.3], (n, 1)))
+    fs.extra["input_normal"] = nrm  # what the surfels were sampled with (the tests compare to it)
     return ch, sheet, fs, pos
 
 
@@ -52,11 +53,20 @@ def test_affine_deformation_is_reproduced_exactly():
     # at rest nothing moves or changes size
     p0, q0, s0, st0 = pose_sheet_splats(sheet, sheet.rest, sheet.rest_normals, fs)
     assert np.abs(p0 - pos).max() < 1e-9 and np.allclose(s0, fs.local_scale) and np.allclose(st0, 1)
-    # surfels lie in the posed tangent plane, scaled by the stretch
+    # each disc keeps its rest normal (the sampled surface's), carried by the deformation (A^-T)
     R = quat_to_matrix(q)
-    w = np.einsum("nk,nki->ni", fs.weights, n[fs.particles])
+    nd = (np.linalg.inv(A).T @ quat_to_matrix(fs.rest_orientation)[:, :, 2].T).T
+    nd /= np.linalg.norm(nd, axis=1, keepdims=True)
+    assert np.einsum("ni,ni->n", R[:, :, 2], nd).min() > 0.999
+    assert np.einsum("ni,ni->n", quat_to_matrix(fs.rest_orientation)[:, :, 2], fs.extra["input_normal"]).min() > 0.99
+    # without detail normals the discs lie in the posed sheet's tangent plane
+    flat = bind_to_sheet(
+        sheet, pos, fs.extra["input_normal"], fs.local_scale, fs.opacity, fs.albedo, detail_normals=False
+    )
+    _, qf, _, _ = pose_sheet_splats(sheet, posed, n, flat)
+    w = np.einsum("nk,nki->ni", flat.weights, n[flat.particles])
     w /= np.linalg.norm(w, axis=1, keepdims=True)
-    assert np.abs(np.einsum("ni,ni->n", R[:, :, 2], w)).min() > 0.999
+    assert np.abs(np.einsum("ni,ni->n", quat_to_matrix(qf)[:, :, 2], w)).min() > 0.999
     # the disc covers the stretched skin patch (column norms bound the area; 1% for the curved projection)
     assert (s[:, 0] * s[:, 1] >= 0.002**2 * stretch**2 * 0.99).all()
 
@@ -155,3 +165,17 @@ def test_seed_sheet_can_rest_on_the_field_surface():
     part = seed_sheet(pts, tris, 0.01, field=_Sphere(), max_move=0.01)  # beyond max_move: left on the mesh
     far = np.abs(_Sphere().sdf(on_mesh.rest)) >= 0.01
     assert far.any() and np.allclose(part.rest[far], on_mesh.rest[far])
+
+
+def test_detail_density_adds_surfels_only_where_skin_curves():
+    from splatchar.surfels import detail_density
+
+    ch = stub_arm(rings=41, segments=24, splats=False)
+    tris = triangles(ch.body)
+    from splatchar.sheet import _vertex_normals
+
+    vn = _vertex_normals(ch.body.points, tris)
+    d = detail_density(ch.body.points, tris, vn, sigma0=0.0013)
+    assert d.min() == 1.0 and d.max() <= 16.0
+    # a much coarser surfel needs more help on the same curved arm
+    assert detail_density(ch.body.points, tris, vn, sigma0=0.02).mean() > d.mean()

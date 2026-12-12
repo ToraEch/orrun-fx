@@ -79,13 +79,22 @@ class FilmSettings:
     sss: bool = True
     sss_scale: float = 1.0  # multiplies the profile radii (1 = adult human skin)
     sss_taps: int = 17
-    dual_lobe: tuple[float, float, float] = (0.75, 1.30, 0.85)  # roughness scales and weight of lobe 0
-    skin_roughness: tuple[float, float] = (0.42, 0.75)  # clamp for skin (perceptual)
+    # roughness scales and weight of lobe 0. Measured skin is broad: Weyrich et al. 2006 fit
+    # Torrance-Sparrow m of about 0.3 to 0.45 over the face (GGX alpha about the same), so the
+    # sharp lobe sits near alpha 0.3 for skin roughness 0.6. The old (0.75, 1.30, 0.85) on
+    # roughness 0.5 put 85% of the energy at alpha 0.14: the wet look.
+    dual_lobe: tuple[float, float, float] = (0.85, 1.25, 0.7)
+    skin_roughness: tuple[float, float] = (0.5, 0.8)  # clamp for skin (perceptual)
+    # specular anti-aliasing: detail finer than a pixel (normal spread inside the pixel, normal
+    # change between pixels, pores faded out by the footprint) widens the lobe instead of
+    # sparkling or vanishing (Toksvig 2005; Kaplanyan et al. 2016; Tokuyoshi and Kaplanyan 2019)
+    specular_aa: bool = True
+    specular_aa_max: float = 0.18  # cap on the added GGX alpha^2
     pores: bool = True
     pore_cell_m: float = 0.0007  # mean pore spacing
     pore_depth_m: float = 0.00004
     wrinkle_m: float = 0.0025  # fine wrinkle scale
-    wrinkle_depth_m: float = 0.00003
+    wrinkle_depth_m: float = 0.00002  # 30 um read as wet grooves in grazing light
     cull_backfaces: bool = True
     depth_cull_m: float = 0.015  # splats this far behind the first surface are dropped
     exposure: float = 1.6  # into the ACES curve (mid grey 0.18 -> ~0.17 display-linear)
@@ -220,6 +229,17 @@ def numpy_gbuffer(sv, features: np.ndarray, settings: FilmSettings | None = None
         H, W = cam.height, cam.width
         a = r.alpha()
         z = cam.to_camera(sv.means)[:, 2]
+        if st.depth_cull_m > 0:  # as on the GPU: drop splats behind the first surface, render again
+            d0 = np.where(a > HIT_ALPHA, r.apply(z).reshape(H, W) / np.maximum(a, 1e-6), np.inf)
+            mc = cam.to_camera(sv.means)
+            uv = mc[:, :2] / np.maximum(mc[:, 2:3], 1e-6) @ cam.K[:2, :2].T + cam.K[:2, 2]
+            px = np.clip(uv[:, 0].astype(np.int64), 0, W - 1)
+            py = np.clip(uv[:, 1].astype(np.int64), 0, H - 1)
+            behind = z > d0[py, px] + st.depth_cull_m
+            if behind.any():
+                opac = np.where(behind, 0.0, opac)
+                r = rasterize_surfels(cam, sv.means, sv.rotations, sv.scales, opac)
+                a = r.alpha()
         img = r.apply(f).reshape(H, W, -1) / np.maximum(a, 1e-6)[..., None]
         d = r.apply(z).reshape(H, W) / np.maximum(a, 1e-6)
         d = np.where(a > HIT_ALPHA, d, np.inf)
@@ -505,6 +525,46 @@ def bump_normals(P, N, h, footprint_fade):
     return torch.where(ok, nb, N)
 
 
+_SLOPE_CACHE: dict = {}
+
+
+def detail_slope_variance(st: FilmSettings) -> float:
+    """Mean squared slope of the pore and wrinkle height field: the normal variance the bump
+    adds where it is resolved, and what the lobe must absorb where the footprint fades it."""
+    key = (st.pore_cell_m, st.pore_depth_m, st.wrinkle_m, st.wrinkle_depth_m)
+    if key not in _SLOPE_CACHE:
+        import torch
+
+        n, step = 384, st.pore_cell_m / 12
+        g = (torch.arange(n, dtype=torch.float32) * step)[:, None].expand(n, n)
+        pts = torch.stack([g, g.T, torch.full_like(g, 0.01234)], -1) + 0.1
+        h = skin_height(pts, st).numpy().astype(np.float64)
+        gy, gx = np.gradient(h, step)
+        _SLOPE_CACHE[key] = float((gx * gx + gy * gy).mean())
+    return _SLOPE_CACHE[key]
+
+
+def normal_variance(N, nlen, ssaa: int):
+    """Per-pixel normal variance (GGX alpha^2 units) from the spread of composited normals
+    (their mean is shorter than 1: Toksvig) and from how fast the normal turns between
+    pixels, scaled to the final pixel's footprint."""
+    import torch
+
+    nl = nlen.clamp(1e-3, 1.0)
+    toksvig = (1 - nl) / nl
+    fx, bx, fy, by = _dx(N)
+    dx2 = torch.minimum((fx * fx).sum(-1), (bx * bx).sum(-1))
+    dy2 = torch.minimum((fy * fy).sum(-1), (by * by).sum(-1))
+    deriv = 0.25 * (dx2 + dy2) * float(ssaa * ssaa)
+    return toksvig + 2.0 * deriv
+
+
+def widen(rough, extra):
+    """Perceptual roughness with extra GGX alpha^2 added."""
+    a = rough.clamp_min(0.0) ** 2
+    return (a * a + extra).clamp_min(0.0) ** 0.25
+
+
 # ---------------------------------------------------------------- BRDF
 def ggx(n, v, ld, rough, f0):
     """Cosine-weighted GGX with height-correlated Smith visibility and Schlick Fresnel."""
@@ -680,7 +740,8 @@ def shade_gbuffer(gb: GBuffer, lighting: Lighting, shadows: ShadowSet | None, st
     hit = torch.isfinite(gb.depth)
     P = _ray_positions(cam, gb.depth, device)
     N = f[..., CH_NORMAL]
-    N = N / N.norm(dim=-1, keepdim=True).clamp_min(1e-12)
+    nlen = N.norm(dim=-1)  # shorter than 1 where the composited splat normals disagree
+    N = N / nlen[..., None].clamp_min(1e-12)
     skin = (f[..., CH_SKIN] > 0.5) & hit
     albedo = f[..., CH_ALBEDO].clamp(0, 1)
     rough = f[..., CH_ROUGH]
@@ -689,6 +750,9 @@ def shade_gbuffer(gb: GBuffer, lighting: Lighting, shadows: ShadowSet | None, st
     V = torch.as_tensor(cam.center, dtype=torch.float32, device=device) - P
     V = V / V.norm(dim=-1, keepdim=True).clamp_min(1e-12)
     bufs = {}
+    aa = torch.zeros_like(rough)
+    if st.specular_aa:
+        aa = normal_variance(N, nlen, st.ssaa)
     if st.pores:
         h = skin_height(f[..., CH_REST], st)
         h = torch.where(skin, h, torch.zeros_like(h))
@@ -700,6 +764,8 @@ def shade_gbuffer(gb: GBuffer, lighting: Lighting, shadows: ShadowSet | None, st
         # pores are slightly rougher and less reflective than the skin between them
         pit = (h < -0.3 * st.pore_depth_m).float() * fade
         rough = rough + 0.08 * pit
+        if st.specular_aa:  # what the footprint faded out of the bump goes into the lobe
+            aa = aa + torch.where(skin, (1 - fade) * detail_slope_variance(st), torch.zeros_like(fade))
         bufs["height"] = h
     # flip normals that face away after perturbation
     nv = (N * V).sum(-1, keepdim=True)
@@ -731,6 +797,11 @@ def shade_gbuffer(gb: GBuffer, lighting: Lighting, shadows: ShadowSet | None, st
         ao_d = torch.where(den > 1e-8, num / den.clamp_min(1e-8), torch.ones_like(num))
         ao_s = torch.where(sden > 1e-8, snum / sden.clamp_min(1e-8), torch.ones_like(snum))
     E = E_env * ao_d
+    aa = torch.where(hit, aa.clamp(0, st.specular_aa_max), torch.zeros_like(aa))
+    bufs["spec_aa"] = aa
+    r0 = widen(rough * st.dual_lobe[0], aa)
+    r1 = widen((rough * st.dual_lobe[1]).clamp_max(1), aa)
+    r_other = widen(rough, aa)
     # suns
     lw = st.dual_lobe
     spec = torch.zeros_like(E)
@@ -744,15 +815,16 @@ def shade_gbuffer(gb: GBuffer, lighting: Lighting, shadows: ShadowSet | None, st
         if i == 0:
             bufs["key_shadow"] = (1 - vis)[..., None].expand(*vis.shape, 3)
         E = E + (nl * vis)[..., None] * irr
-        g_skin = lw[2] * ggx(N, V, L, rough * lw[0], f0) + (1 - lw[2]) * ggx(N, V, L, (rough * lw[1]).clamp_max(1), f0)
-        g_other = ggx(N, V, L, rough, f0)
+        g_skin = lw[2] * ggx(N, V, L, r0, f0) + (1 - lw[2]) * ggx(N, V, L, r1, f0)
+        g_other = ggx(N, V, L, r_other, f0)
         g = torch.where(skin, g_skin, g_other)
         spec = spec + (g * vis)[..., None] * irr
     # environment specular (split sum), occluded
     nvc = (N * V).sum(-1).clamp(1e-4, 1)
     R = 2 * nvc[..., None] * N - V
-    sc, bi = env_brdf(rough, nvc)
-    env_spec = _sh_eval(R, lighting.sh, blur=rough).clamp_min(0) * (f0 * sc + bi)[..., None] * ao_s[..., None]
+    r_env = torch.where(skin, lw[2] * r0 + (1 - lw[2]) * r1, r_other)
+    sc, bi = env_brdf(r_env, nvc)
+    env_spec = _sh_eval(R, lighting.sh, blur=r_env).clamp_min(0) * (f0 * sc + bi)[..., None] * ao_s[..., None]
     spec = spec + env_spec
     bufs["irradiance"] = E
     bufs["ao"] = ao_d
@@ -814,7 +886,7 @@ def render_film(
         alpha = downsample(a, st.ssaa)
         out = {}
         if keep_buffers:
-            for k in ("irradiance", "ao", "specular", "diffuse", "key_shadow"):
+            for k in ("irradiance", "ao", "specular", "diffuse", "key_shadow", "spec_aa"):
                 if k in bufs:
                     out[k] = downsample(bufs[k], st.ssaa).cpu().numpy()
             out["albedo"] = downsample(gb.feat[..., CH_ALBEDO] * hit[..., None], st.ssaa).cpu().numpy()

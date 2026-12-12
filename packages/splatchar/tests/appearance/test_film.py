@@ -263,3 +263,47 @@ def test_cycles_export_layout(tmp_path):
     d = np.load(tmp_path / "s.npz")
     assert d["sun_dirs"].shape == (1, 3) and tuple(d["size"]) == (32, 24)
     assert "error" in CR.render(tmp_path / "s.npz", tmp_path / "o", python="")
+
+
+def test_cycles_export_carries_skin_detail(tmp_path):
+    from splatchar.appearance import cycles_ref as CR
+
+    cam = look_at([0, -1, 0], [0, 0, 0], 32, 24)
+    V = np.array([[0, 0, 0], [0.1, 0, 0], [0, 0, 0.1]])
+    st = FM.FilmSettings()
+    CR.export_shot(tmp_path / "s.npz", V, np.array([[0, 1, 2]]), np.full((3, 3), 0.5), cam, LT.studio(), skin_detail=st)
+    d = np.load(tmp_path / "s.npz")
+    assert tuple(d["dual_lobe"]) == st.dual_lobe and d["pore"][0] == st.pore_cell_m
+    assert d["rest"].shape == (3, 3) and int(d["passes"]) == 1
+
+
+def test_specular_aa_widens_lobes_where_normals_spread(arm):
+    """S1: a G-buffer whose composited normals disagree (short mean normal) or turn fast between
+    pixels gets broader highlights; flat, agreeing normals are left alone."""
+    import torch
+
+    H, W = 8, 8
+    N = torch.zeros(H, W, 3)
+    N[..., 2] = 1.0
+    nlen = torch.ones(H, W)
+    assert FM.normal_variance(N, nlen, 1).abs().max() < 1e-6
+    nlen[2:4] = 0.8  # the splats in these pixels point different ways
+    v = FM.normal_variance(N, nlen, 1)
+    assert v[2:4].min() > 0.2 and v[6:].max() < 1e-6
+    r = torch.full((H, W), 0.5)
+    assert (FM.widen(r, v)[2:4] > 0.6).all() and torch.allclose(FM.widen(r, torch.zeros_like(v)), r)
+    # pores add slope where resolved: what the footprint fades is pushed into the lobe
+    assert 1e-4 < FM.detail_slope_variance(FM.FilmSettings()) < 0.05
+
+
+def test_light_metrics_name_wet_and_glassy():
+    from splatchar.appearance import image_metrics as IM
+
+    rng = np.random.default_rng(0)
+    mask = np.ones((64, 64), bool)
+    diffuse = np.full((64, 64, 3), 0.5)
+    broad = np.full((64, 64, 3), 0.05)
+    glints = broad * 0 + (rng.random((64, 64, 1)) > 0.97) * 1.5  # the same energy in sharp spots
+    a, b = IM.light_metrics(broad, diffuse, mask), IM.light_metrics(glints, diffuse, mask)
+    assert b["wet"] > 5 * a["wet"] and b["highlight_peak"] > 3 * a["highlight_peak"]
+    assert abs(a["spec_share"] - 0.05 / 0.55) < 0.01

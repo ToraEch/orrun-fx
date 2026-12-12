@@ -162,9 +162,16 @@ def bind_to_sheet(
     albedo: np.ndarray,
     spin: np.ndarray | None = None,
     k: int = K_NEIGHBOURS,
+    detail_normals: bool = True,
     **kw,
 ) -> SheetSplats:
-    """Bind rest surfels (positions, normals, scales) to their k nearest same-side particles."""
+    """Bind rest surfels (positions, normals, scales) to their k nearest same-side particles.
+
+    The sheet is coarser than the surface the surfels were sampled on (6 mm particles
+    against a face with 1 mm eyelid creases). With ``detail_normals`` each disc faces its
+    input normal, so creases, lip lines and nostrils keep their shape and shading, and the
+    sheet carries that tilt through every pose; without it every disc lies in the sheet's
+    smoothed tangent plane (the go/no-go renders)."""
     from scipy.spatial import cKDTree
 
     pos = np.asarray(positions, np.float64)
@@ -178,9 +185,14 @@ def bind_to_sheet(
     w *= same
     w /= w.sum(1, keepdims=True)
     centroid = np.einsum("nk,nki->ni", w, sheet.rest[ids])
-    # the surfel's rest normal is the sheet's (weighted particle normals), so posing at rest is the identity
+    # the sheet's normal at the surfel (weighted particle normals)
     nrm = np.einsum("nk,nki->ni", w, sheet.rest_normals[ids])
     nrm /= np.maximum(np.linalg.norm(nrm, axis=1, keepdims=True), 1e-12)
+    if detail_normals:  # the disc faces the sampled surface's normal, not the coarser sheet's
+        n_in = np.asarray(normals, np.float64)
+        n_in = n_in / np.maximum(np.linalg.norm(n_in, axis=1, keepdims=True), 1e-12)
+        ok = np.einsum("ni,ni->n", n_in, nrm) > 0.05  # an input normal across the sheet: ignore it
+        nrm = np.where(ok[:, None], n_in, nrm)
     # rest frame: z = normal, x = any tangent, then spun about z
     ref = np.where(np.abs(nrm[:, :1]) < 0.9, np.array([[1.0, 0, 0]]), np.array([[0, 1.0, 0]]))
     t = np.cross(ref, nrm)
@@ -240,11 +252,16 @@ def pose_sheet_splats(sheet: SkinSheet, posed: np.ndarray, posed_normals: np.nda
     pos = xc + np.einsum("nij,nj->ni", F, s.rest_delta)
     R0 = quat_to_matrix(s.rest_orientation)
     uv = np.einsum("nij,njk->nik", F, R0[:, :, :2] * s.local_scale[:, None, :2])
-    uv = _tangent(np.swapaxes(uv, 1, 2), n1[:, None]).swapaxes(1, 2)  # lie in the field's tangent plane
+    # the disc's posed normal: the rest one carried by F (normals transform by F^-T). A disc
+    # laid in the sheet's plane gets the field normal; a detail disc keeps its tilt to it.
+    nd = np.einsum("nji,nj->ni", np.linalg.inv(F), R0[:, :, 2])
+    nd /= np.maximum(np.linalg.norm(nd, axis=1, keepdims=True), 1e-12)
+    nd = np.where((np.einsum("ni,ni->n", nd, n1) > 0.05)[:, None], nd, n1)
+    uv = _tangent(np.swapaxes(uv, 1, 2), nd[:, None]).swapaxes(1, 2)  # lie in the disc's posed plane
     U, _, Vt = np.linalg.svd(uv, full_matrices=False)
     axes = np.einsum("nij,njk->nik", U, Vt)
     nz = np.cross(axes[:, :, 0], axes[:, :, 1])
-    flip = np.einsum("ni,ni->n", nz, n1) < 0
+    flip = np.einsum("ni,ni->n", nz, nd) < 0
     axes[flip, :, 1] *= -1
     nz[flip] *= -1
     rot = np.stack([axes[:, :, 0], axes[:, :, 1], nz], -1)

@@ -47,10 +47,24 @@ def export_shot(
     lighting: Lighting,
     implant: tuple[np.ndarray, np.ndarray] | None = None,
     samples: int = 256,
+    skin_detail=None,
+    roughness: float = 0.5,
+    rest: np.ndarray | None = None,
 ) -> None:
-    extra = {}
+    """``skin_detail`` (a ``film.FilmSettings``) gives the reference the film renderer's skin:
+    its dual-lobe specular and its pore and wrinkle bump at rest positions (``rest``, default
+    ``verts``), so close-up comparisons are about the renderer, not missing detail."""
+    extra: dict = {"roughness": float(roughness)}
     if implant is not None:
-        extra = {"implant_verts": implant[0], "implant_tris": implant[1]}
+        extra.update(implant_verts=implant[0], implant_tris=implant[1])
+    if skin_detail is not None:
+        st = skin_detail
+        extra.update(
+            dual_lobe=np.array(st.dual_lobe, np.float64),
+            pore=np.array([st.pore_cell_m, st.pore_depth_m, st.wrinkle_m, st.wrinkle_depth_m]),
+            rest=np.asarray(verts if rest is None else rest, np.float64),
+            passes=1,
+        )
     np.savez(
         path,
         verts=np.asarray(verts, np.float64),
@@ -82,9 +96,17 @@ def render(npz: str | Path, out_stem: str | Path, python: str | None = None, tim
         return {"error": f"cycles exit {p.returncode}", "log": log}
     arr = np.load(npy)
     line = [ln for ln in p.stdout.splitlines() if ln.startswith("cycles_reference:")]
-    return {
+    res = {
         "image": arr[..., :3] @ REC709_TO_ACESCG.T,
         "alpha": arr[..., 3],
         "seconds": round(time.time() - t, 1),
         "log": line[-1] if line else log[-300:],
     }
+    for tmp in (npy, Path(str(out_stem) + ".exr")):  # the caller keeps the image, not the files
+        tmp.unlink(missing_ok=True)
+    pz = Path(str(out_stem) + "_passes.npz")
+    if pz.exists():  # light split: glossy and diffuse (Cycles puts subsurface in diffuse)
+        d = np.load(pz)
+        res["passes"] = {k: d[k] @ REC709_TO_ACESCG.T for k in ("specular", "diffuse")}
+        pz.unlink(missing_ok=True)
+    return res

@@ -28,11 +28,14 @@ def triangle_areas(points: np.ndarray, tris: np.ndarray) -> np.ndarray:
 
 
 def sample_surface(
-    points: np.ndarray, tris: np.ndarray, n: int, rng: np.random.Generator
+    points: np.ndarray, tris: np.ndarray, n: int, rng: np.random.Generator, density: np.ndarray | None = None
 ) -> tuple[np.ndarray, np.ndarray]:
     """n area-weighted samples: (triangle index (n,), barycentric (n, 3)). Stratified per triangle
-    (each gets floor or ceil of its share), so density is even with no Poisson clumping across triangles."""
+    (each gets floor or ceil of its share), so density is even with no Poisson clumping across triangles.
+    ``density`` (per triangle, relative) puts more samples where it is higher."""
     area = triangle_areas(points, tris)
+    if density is not None:
+        area = area * np.asarray(density, np.float64)
     share = area / area.sum() * n
     count = np.floor(share).astype(np.int64)
     rest = n - count.sum()
@@ -45,6 +48,23 @@ def sample_surface(
     s = np.sqrt(r1)
     bary = np.stack([1 - s, s * (1 - r2), s * r2], 1)
     return tri, bary
+
+
+def detail_density(
+    points: np.ndarray, tris: np.ndarray, normals: np.ndarray, sigma0: float, k: float = 4.0, cap: float = 16.0
+) -> np.ndarray:
+    """Relative surfel density per triangle so that, where the surface curves tightly (eyelid
+    creases, lip lines, nostrils, ears, knuckles), a surfel is no wider than the radius of
+    curvature over ``k``. Curvature is the largest normal change per metre along the
+    triangle's edges; ``sigma0`` is the even-density surfel size. 1 on flat skin, at most
+    ``cap`` (surfels down to a quarter of the size at the default)."""
+    p, n = points[tris], normals[tris]
+    curv = np.zeros(len(tris))
+    for a, b in ((0, 1), (1, 2), (2, 0)):
+        dn = np.linalg.norm(n[:, a] - n[:, b], axis=1)
+        dp = np.maximum(np.linalg.norm(p[:, a] - p[:, b], axis=1), 1e-9)
+        curv = np.maximum(curv, dn / dp)
+    return np.clip((sigma0 * k * curv) ** 2, 1.0, cap)
 
 
 def seed_surfels(

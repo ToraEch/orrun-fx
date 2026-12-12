@@ -104,11 +104,16 @@ def pose_kernel(
     pos[i] = xc + F * rest_delta[i]
     R0 = rest_frame[i]
     s = local_scale[i]
-    u = _tangent(F * wp.vec3(R0[0, 0], R0[1, 0], R0[2, 0]) * s[0], n1)
-    v = _tangent(F * wp.vec3(R0[0, 1], R0[1, 1], R0[2, 1]) * s[1], n1)
+    # the disc's posed normal: its rest normal carried by F^-T (a disc flat on the sheet gets n1)
+    nd = wp.transpose(wp.inverse(F)) * wp.vec3(R0[0, 2], R0[1, 2], R0[2, 2])
+    nd = nd / wp.max(wp.length(nd), 1.0e-12)
+    if wp.dot(nd, n1) <= 0.05:
+        nd = n1
+    u = _tangent(F * wp.vec3(R0[0, 0], R0[1, 0], R0[2, 0]) * s[0], nd)
+    v = _tangent(F * wp.vec3(R0[0, 1], R0[1, 1], R0[2, 1]) * s[1], nd)
     ax0, ax1 = polar2(u, v)
     nz = wp.cross(ax0, ax1)
-    if wp.dot(nz, n1) < 0.0:
+    if wp.dot(nz, nd) < 0.0:
         ax1 = -ax1
         nz = -nz
     quat[i] = quat_wxyz(wp.matrix_from_cols(ax0, ax1, nz))
