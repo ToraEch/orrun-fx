@@ -43,7 +43,7 @@ import warp as wp
 from .materials import AcousticMaterial
 from .model import SAMPLE_RATE, ModalModel
 from .shell import ShellMesh
-from .synth import RHO_AIR, Hit, ring
+from .synth import C_AIR, RHO_AIR, Hit, ring
 
 # Yield stress (Pa) of common sheet stock; other materials use 0.2 % of Young's modulus.
 YIELD_STRESS = {"steel": 2.5e8, "iron": 1.3e8, "aluminium": 1.5e8, "titanium": 8.0e8, "brass": 2.0e8}
@@ -58,18 +58,24 @@ class CrumpleSettings:
     yield_stress: float = 0.0  # Pa; 0 looks the material up
     acoustic_fraction: float = 1e-2  # share of the plastic work that ends up as vibration (a guess, tuned by ear)
     exponent: float = 1.3  # snap energies follow E^-exponent
-    # Tora (2026-12-12): with 1e4 and 0.2 rad, foil and steel crumples made ~10k snaps a second and sounded
-    # like static. A narrower range and bigger snaps give fewer, distinct pops carrying the same energy.
-    energy_range: float = 1e2  # the loudest possible snap on an edge has this many times the energy of the quietest
-    snap_angle: float = 0.5  # rad: the fold a single loudest snap can release at once
-    # Snaps come in avalanches (one ridge giving way sets off its neighbours), not evenly spread: a crumple
-    # is bursts of crackle with gaps, where evenly spread snaps blur into hiss.
+    # Fitted (2026-12-12) to a recording of tinfoil crumpled by hand that Tora picked: ~22 clear clicks a
+    # second, spaced almost at random (gap CV 1.4, Fano 1.3), 30 % of the sound above 1 kHz in clicks and
+    # 70 % in rustle. Earlier guesses failed by ear: 1e4 / 0.2 rad made ~10k snaps a second ("static"), and
+    # avalanches of 20 snaps in 3 ms sounded like fireworks.
+    energy_range: float = 1e3  # the loudest possible snap on an edge has this many times the energy of the quietest
+    snap_angle: float = 2.0  # rad: the fold a single loudest snap can release at once (fitted, see above)
+    # Snaps come in avalanches (one ridge giving way sets off its neighbours): each click heard in the
+    # real foil is about 20 small snaps within a few ms (its clicks decay over ~5 ms), and the avalanches
+    # themselves come almost at random. Fitted together with the numbers above.
     burst_size: float = 20.0  # snaps per avalanche, on average (1 = no grouping)
     burst_spread: float = 0.003  # s: how long one avalanche lasts (exponential)
     max_events: int = 200_000  # in one clip; beyond this the quietest are merged into fewer, louder ones
     damping_per_radian: float = 40.0  # 1/s of extra decay per radian of average fold
     clicks: bool = True  # the direct sound of each snap (the crackle)
     click_gain: float = 1.0
+    # Facets rubbing past each other hiss under the snaps: energy of that rustle for each joule of clicks
+    # (tinfoil crumpled by hand, 2026-12-12: 70 % of the sound above 1 kHz is rustle, 30 % clicks).
+    rustle: float = 0.7  # fitted with the settings above: with it, 30 % of the energy above 1 kHz is in clicks
     seed: int = 0
 
 
@@ -129,6 +135,7 @@ class CrumpleEvents:
     fold: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (frames,) average fold angle beyond rest, rad
     work: np.ndarray = field(default_factory=lambda: np.zeros(0))  # (frames - 1,) plastic work per frame step, J
     fps: float = 24.0
+    facet: float = 0.0  # m: typical width of the flat facets beside the snapping creases (sets how clicks radiate)
 
     def __len__(self) -> int:
         return len(self.time)
@@ -140,7 +147,7 @@ class CrumpleEvents:
     def from_dict(cls, d: dict) -> CrumpleEvents:
         return cls(np.asarray(d["time"], float), np.asarray(d["vertex"], np.int64),
                    np.asarray(d["direction"], float).reshape(-1, 3), np.asarray(d["energy"], float),
-                   np.asarray(d["size"], float), np.asarray(d["fold"], float), np.asarray(d["work"], float), float(d["fps"]))  # fmt: skip
+                   np.asarray(d["size"], float), np.asarray(d["fold"], float), np.asarray(d["work"], float), float(d["fps"]), float(d.get("facet", 0.0)))  # fmt: skip
 
 
 def _power_law(rng, n: int, lo, hi, exponent: float) -> np.ndarray:
@@ -213,7 +220,8 @@ def crumple_events(frames: np.ndarray, faces: np.ndarray, fps: float, material: 
     area2 = np.linalg.norm(np.cross(p[:, 1] - p[:, 0], p[:, 2] - p[:, 0]), axis=1) + np.linalg.norm(
         np.cross(p[:, 3] - p[:, 0], p[:, 1] - p[:, 0]), axis=1
     )
-    width = hinge_width(thickness, area2 / (3.0 * np.maximum(length, 1e-300)), length)
+    facet = area2 / (3.0 * np.maximum(length, 1e-300))  # width of the strip beside each crease
+    width = hinge_width(thickness, facet, length)
     sy = cfg.yield_stress or yield_stress(material)
     elastic = 2.0 * sy / (material.youngs * thickness) * width  # fold angle the strip takes before it yields
     moment = sy * thickness**2 / 4.0  # N: plastic moment per metre of crease
@@ -261,6 +269,7 @@ def crumple_events(frames: np.ndarray, faces: np.ndarray, fps: float, material: 
     out.time, out.vertex, out.direction, out.energy = time[order], vertex[order], normal[order], energy[order]
     # a snap with the edge's top energy folds the whole edge; smaller ones fold a shorter stretch by a smaller angle
     out.size = (length[edge] * np.sqrt(energy / e_hi[edge]))[order]
+    out.facet = float(np.median(facet[edge]))
     return out
 
 
@@ -327,7 +336,23 @@ def render_clicks(model: ModalModel, events: CrumpleEvents, n_samples: int, rate
                wp.array(np.maximum(np.round(tau * rate), 1).astype(np.int32), dtype=wp.int32, device=device),
                wp.array((peak * sign).astype(np.float32), dtype=wp.float32, device=device), int(n_samples), out],
               device=device)  # fmt: skip
-    return out.numpy()[:n_samples]
+    x = out.numpy()[:n_samples]
+    if model.two_sided and events.facet > 0:
+        x = facet_dipole(x, events.facet, rate)
+    return x
+
+
+def facet_dipole(x: np.ndarray, facet: float, rate: int = SAMPLE_RATE) -> np.ndarray:
+    """A snapping facet of a loose sheet pushes air from both faces at once: front and back cancel for
+    wavelengths longer than the facet, so its click loses 6 dB per octave below c / (2 pi facet).
+
+    Checked against a recording of tinfoil crumpled by hand (2026-12-12): its spectrum climbs from
+    -22 dB at 125 Hz to a top at 8 kHz, which a first-order roll-off at about 3 to 4 kHz matches within
+    3 dB per octave band, where the flat clicks were 20 dB too strong in the bass."""
+    from scipy import signal
+
+    fc = min(C_AIR / (2.0 * np.pi * facet), 0.45 * rate)
+    return signal.sosfilt(signal.butter(1, fc, "highpass", fs=rate, output="sos"), x).astype(np.float32)
 
 
 def render_crumple(model: ModalModel, events: CrumpleEvents, n_samples: int, rate: int = SAMPLE_RATE,
@@ -337,8 +362,36 @@ def render_crumple(model: ModalModel, events: CrumpleEvents, n_samples: int, rat
     decay = fold_damping(events, n_samples, rate, cfg.damping_per_radian)
     out = ring(model, crumple_hits(model, events), n_samples, rate, distance, device, decay=decay)
     if cfg.clicks and cfg.click_gain > 0 and len(events):
-        out = out + cfg.click_gain * render_clicks(model, events, n_samples, rate, distance, cfg.seed, device)
+        clicks = render_clicks(model, events, n_samples, rate, distance, cfg.seed, device)
+        out = out + cfg.click_gain * clicks
+        if cfg.rustle > 0:
+            out = out + cfg.click_gain * render_rustle(events, clicks, n_samples, rate, cfg.rustle, cfg.seed)
     return out
+
+
+def render_rustle(events: CrumpleEvents, clicks: np.ndarray, n_samples: int, rate: int, ratio: float,
+                  seed: int = 0) -> np.ndarray:  # fmt: skip
+    """Hiss of facets rubbing while the sheet folds: noise that swells and fades with the plastic work,
+    with ``ratio`` times the energy of the ``clicks`` and the same spectrum (both come off the same facets)."""
+    from scipy import signal
+
+    if n_samples <= 0 or len(events.work) == 0 or events.work.sum() <= 0:
+        return np.zeros(max(n_samples, 0), np.float32)
+    # loudness follows the work rate: power ~ work per step, smoothed between frames
+    t_frames = (np.arange(len(events.work)) + 0.5) / events.fps
+    power = np.interp(np.arange(n_samples) / rate, t_frames, events.work, left=0.0, right=0.0)
+    rng = np.random.default_rng(seed + 7)
+    noise = rng.normal(0.0, 1.0, n_samples) * np.sqrt(power)
+    # same colour as the clicks: match their long-term spectrum with a smooth filter
+    f, pc = signal.welch(clicks, rate, nperseg=2048)
+    _, pn = signal.welch(noise, rate, nperseg=2048)
+    gain = np.sqrt(signal.savgol_filter(pc, 31, 2).clip(1e-30) / np.maximum(pn, 1e-30))
+    taps = signal.firwin2(511, f / (rate / 2), gain / max(gain.max(), 1e-30), fs=2.0)
+    shaped = signal.fftconvolve(noise, taps, mode="same")
+    e_c, e_r = float((clicks.astype(np.float64) ** 2).sum()), float((shaped**2).sum())
+    if e_c <= 0 or e_r <= 0:
+        return np.zeros(n_samples, np.float32)
+    return (shaped * np.sqrt(ratio * e_c / e_r)).astype(np.float32)
 
 
 def crush_frames(mesh: ShellMesh, seconds: float, fps: float = 24.0, folds: int = 12, angle: float = 0.6,

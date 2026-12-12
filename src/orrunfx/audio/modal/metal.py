@@ -217,9 +217,9 @@ def gate(out: str | Path, device: str = "cpu", room: str | None = "workshop", bi
             hull, [Strike(0.0, (0.1, 0.05), 4.0, 0.5), Strike(0.9, (-0.35, 0.2), 2.0, 0.5),
                    Strike(1.6, (0.0, -0.3), 6.0, 1.5, radius=0.04)], d, 3.6, room, device=device),  # fmt: skip
         "loose_sheet_struck": lambda d: strike_panel(loose, [Strike(0.0, (0.12, 0.05), 2.0, 0.05)], d, 2.0, room, device=device),
-        "foil_crumpled": lambda d: crumple_sheet(crumple.crush_frames(foil, 2.0, 24, folds=16, angle=0.9, seed=2), foil.faces,
+        "foil_crumpled": lambda d: crumple_sheet(crumple.crush_frames(foil, 4.0, 24, folds=36, angle=0.6, seed=2), foil.faces,
                                                  24, "aluminium", 0.00002, d, 0.5, modes, room, device=device),  # fmt: skip
-        "steel_sheet_crushed": lambda d: crumple_sheet(crumple.crush_frames(plate, 2.5, 24, folds=10, angle=0.7, seed=4),
+        "steel_sheet_crushed": lambda d: crumple_sheet(crumple.crush_frames(plate, 4.0, 24, folds=36, angle=0.6, seed=4),
                                                        plate.faces, 24, "steel", 0.001, d, 1.5, modes, room, device=device),  # fmt: skip
     }
     report: dict = {"clips": {}, "device": device}

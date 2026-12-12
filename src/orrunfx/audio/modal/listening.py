@@ -49,7 +49,7 @@ def _foil(cfg: crumple.CrumpleSettings, quick: bool, device: str) -> np.ndarray:
     from .metal import MAX_VERTICES, TARGET_HZ
 
     foil = shell.panel(0.4, 0.3, 12 if quick else 28)
-    frames = crumple.crush_frames(foil, 2.0, 24, folds=16, angle=0.9, seed=2)
+    frames = crumple.crush_frames(foil, 4.0, 24, folds=36, angle=0.6, seed=2)
     mat = acoustic("aluminium")
     t = 0.00002
     events = crumple.crumple_events(frames, foil.faces, 24, mat, t, cfg)
@@ -111,12 +111,12 @@ GUESSES = [
     Guess("crumple_loudness", "crumple.CrumpleSettings.acoustic_fraction", (0.003, 0.01, 0.03),
           "How loud the foil is next to its crackle: real foil in the hand is a lively crackle, not a hiss.",
           _crumple("acoustic_fraction")),
-    Guess("snap_range", "crumple.CrumpleSettings.energy_range", (10.0, 100.0, 1000.0),
+    Guess("snap_range", "crumple.CrumpleSettings.energy_range", (300.0, 1000.0, 3000.0),
           "Spread between the faint ticks and the big pops: too narrow sounds even like rain, too wide is a few pops in silence.",
           _crumple("energy_range")),
-    Guess("snap_bursts", "crumple.CrumpleSettings.burst_size", (4.0, 20.0, 60.0),
-          "Snaps grouped into bursts: small groups run together like static, big groups are pops with gaps.",
-          _crumple("burst_size")),
+    Guess("crumple_rustle", "crumple.CrumpleSettings.rustle", (0.35, 0.7, 1.4),
+          "The hiss of the foil rubbing under the clicks: too little is dry ticking, too much is a shaker.",
+          _crumple("rustle")),
     Guess("snap_exponent", "crumple.CrumpleSettings.exponent", (1.1, 1.3, 1.6),
           "How many small ticks for each loud pop: higher means mostly fine crackle.",
           _crumple("exponent")),

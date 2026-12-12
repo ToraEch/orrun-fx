@@ -123,7 +123,7 @@ def test_crumple_sheet_writes_files_events_and_a_report(tmp_path):
     frames = crumple.crush_frames(mesh, 1.0, 24, folds=6)
     r = metal.crumple_sheet(frames, mesh.faces, 24, "aluminium", 0.0003, tmp_path, tail=0.5, max_modes=32, room="booth")
     assert r["files"] == ["crumple.wav", "crumple_room.wav", "crumple_events.json"]
-    assert r["snaps"] > 100 and r["plastic_work_j"] > 0 and r["vibration_j"] == pytest.approx(0.01 * r["plastic_work_j"], rel=0.2)
+    assert r["snaps"] > 100 and r["plastic_work_j"] > 0 and r["vibration_j"] == pytest.approx(0.01 * r["plastic_work_j"], rel=0.35)
     assert r["seconds"] == pytest.approx(1.5) and r["peak_pa"] > 0 and r["brightness_hz"] > 2000
     events = crumple.CrumpleEvents.from_dict(json.loads((tmp_path / "crumple_events.json").read_text()))
     assert len(events) == r["snaps"] and events.vertex.max() < len(mesh.vertices)

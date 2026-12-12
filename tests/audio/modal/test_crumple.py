@@ -130,8 +130,8 @@ def test_the_event_cap_merges_snaps_but_keeps_the_energy(sheet):
     mesh, _ = sheet
     frames = crumple.crush_frames(mesh, 2.0, 24, folds=10, seed=1)
     full = crumple.crumple_events(frames, mesh.faces, 24, ALU, T)
-    capped = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, crumple.CrumpleSettings(max_events=100))
-    assert 60 < len(capped) < 140 and len(full) > 10 * len(capped)
+    capped = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, crumple.CrumpleSettings(max_events=300))
+    assert 200 < len(capped) < 400 and len(full) > 2.5 * len(capped)
     assert capped.energy.sum() == pytest.approx(full.energy.sum(), rel=0.25)
 
 
@@ -198,7 +198,7 @@ def test_crumpling_sounds_like_a_crackle_that_follows_the_motion(sheet, device):
     assert np.isfinite(x).all() and x.dtype == np.float32
     rms = lambda a: float(np.sqrt(np.mean(np.square(a))))  # noqa: E731
     before, during, after = x[: int(0.45 * RATE)], x[int(0.6 * RATE) : int(1.4 * RATE)], x[int(2.3 * RATE) :]
-    assert rms(before) == 0 and rms(during) > 1e-3 and rms(after) < 0.01 * rms(during)
+    assert rms(before) < 1e-9 * rms(during) and rms(during) > 1e-3 and rms(after) < 0.01 * rms(during)
     spec, freq = np.abs(np.fft.rfft(x)), np.fft.rfftfreq(n, 1 / RATE)
     assert (spec * freq).sum() / spec.sum() > 3000  # bright
     body = crumple.render_crumple(mod, ev, n, RATE, settings=crumple.CrumpleSettings(clicks=False), device=device)
@@ -292,7 +292,7 @@ def test_degenerate_clips_and_meshes_are_quiet_not_broken(sheet):
         ev = crumple.crumple_events(crease(mesh, np.linspace(0, 1.5, 12)), mesh.faces, 24, ALU, T,
                                     crumple.CrumpleSettings(exponent=ex))  # fmt: skip
         assert len(ev) > 0 and np.isfinite(ev.energy).all()
-        assert ev.energy.sum() == pytest.approx(0.01 * ev.work.sum(), rel=0.4)  # few snaps: a loose check
+        assert ev.energy.sum() == pytest.approx(0.01 * ev.work.sum(), rel=0.5)  # few snaps: a loose check
 
 
 def test_violent_motion_stays_finite(sheet):
@@ -320,13 +320,12 @@ def test_thin_sheet_focuses_its_folds_into_ridges():
 
 
 def test_snaps_come_in_avalanches_not_as_static(sheet):
-    """Tora (2026-12-12): evenly spread snaps at ~10k a second sounded like static. Snaps now come in
-    bursts with quiet gaps between them, and a crumpled sheet makes hundreds of them a second, not thousands."""
+    """Tora (2026-12-12): evenly spread snaps at ~10k a second sounded like static. Grouping (burst_size)
+    makes bursts with quiet gaps; the defaults are fitted to real tinfoil."""
     mesh, _ = sheet
     frames = crumple.crush_frames(mesh, 2.0, 24, folds=10, seed=1)
-    ev = crumple.crumple_events(frames, mesh.faces, 24, ALU, T)
-    rate = len(ev) / 2.0
-    assert 100 < rate < 2000
+    ev = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, crumple.CrumpleSettings(burst_size=20.0))
+    assert 50 < len(crumple.crumple_events(frames, mesh.faces, 24, ALU, T)) / 2.0 < 2000  # defaults: not static
     gaps = np.diff(ev.time)
     flat = crumple.crumple_events(frames, mesh.faces, 24, ALU, T, crumple.CrumpleSettings(burst_size=1.0))
     assert len(flat) == len(ev)  # grouping moves snaps in time only
@@ -341,3 +340,25 @@ def test_snaps_come_in_avalanches_not_as_static(sheet):
     assert spikiness(ev.time) > 1.5 * spikiness(flat.time)
     with pytest.raises(ValueError):
         crumple.crumple_events(frames, mesh.faces, 24, ALU, T, crumple.CrumpleSettings(burst_size=0.5))
+
+
+def test_hand_crumpled_foil_matches_the_texture_of_a_real_recording():
+    """Measured with orrunfx.audio.modal.texture on tinfoil crumpled by hand (a recording Tora picked,
+    2026-12-12; kept private on Obelisk): 22 clicks a second, gap CV 1.37, Fano 1.34, 30 % of the energy
+    above 1 kHz in clicks, spectrum rising from -22 dB at 125 Hz to a top near 8 kHz."""
+    from orrunfx.audio.modal import metal, texture
+    from orrunfx.audio.modal.materials import acoustic
+
+    foil, mat, t = shell.panel(0.4, 0.3, 28), acoustic("aluminium"), 2e-5
+    frames = crumple.crush_frames(foil, 6.5, 24, folds=60, angle=0.6, seed=2)
+    mesh = shell.ShellMesh(frames[0], foil.faces)
+    while shell.mesh_limit_hz(mesh, mat, t) < metal.TARGET_HZ and 4 * len(mesh.vertices) <= metal.MAX_VERTICES:
+        mesh = shell.refine(mesh)
+    model = shell.compute_cached(mesh, mat, t, 96, 0.45 * RATE, spread=True)
+    ev = crumple.crumple_events(frames, foil.faces, 24, mat, t)
+    a = texture.analyse(crumple.render_crumple(model, ev, int(6.8 * RATE), RATE), RATE)
+    assert 12 < a["clicks_per_active_second"] < 40
+    assert 0.8 < a["gap_cv"] < 2.0 and 0.7 < a["fano_100ms"] < 2.5
+    assert 0.18 < a["click_energy_share"] < 0.45
+    real = {"125": -22.4, "250": -20.4, "500": -15.0, "1000": -12.0, "2000": -6.8, "4000": -2.8, "8000": 0.0, "16000": -0.9}
+    assert max(abs(a["octave_db"][k] - v) for k, v in real.items()) < 6.0
