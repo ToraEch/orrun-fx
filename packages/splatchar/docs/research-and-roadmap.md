@@ -195,6 +195,8 @@ The three projects are independent. This one is an untested experiment, so it ow
 
 **What they might find useful here:** the anatomy validator, distance-field muscles as a fast deformer, rest-space appearance without UVs, and relighting from a skin layer.
 
+**Related research:** [hard-surface props as splats](research/hard-surface-splats.md) (guns, tools, vehicles: conversion from meshes and SDFs, sharp edges, metal, attaching to hands).
+
 ## Splats vs polygons scorecard
 
 Polygons lead every row until a test says otherwise; the scorecard is updated at each roadmap gate. Splats are scored in two versions: **mesh-bound** (surfels on the MHR mesh triangles) and **field-riding** (surfels on a skin particle sheet riding the anatomy field). Hero means photoreal humans in close-up; non-hero means crowd, background, game-style or stylized characters, where speed and cost matter more than the last few percent of realism. Every test runs the same character, poses and lights through both pipelines.
