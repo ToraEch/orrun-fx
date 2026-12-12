@@ -206,6 +206,10 @@ SPECS: dict[str, dict[str, ParamSpec]] = {
                             help="How rough the broken faces are, as a share of a piece's size"),
         "strength": ParamSpec("Strength", "", 1e-6, 1000.0, 0.001, 10.0, 0.01, 4,
                               help="Times the material's real strength. Lower breaks more easily"),
+        "debris": ParamSpec("Debris", "", 0.0, 20.0, 0.0, 5.0, 0.1, 2,
+                            help="Small chunks thrown out where the glue breaks (times the usual amount; 0 for none)"),
+        "dust": ParamSpec("Dust", "", 0.0, 20.0, 0.0, 5.0, 0.1, 2,
+                          help="Dust puffed out where the glue breaks (times the material's usual amount; 0 for none)"),
         "glue": ParamSpec("Glue", choices=("on", "off"), help="on: pieces hold together until forces break them; "
                                                               "off: they fall apart at once"),
         "anchored": ParamSpec("Anchored", choices=("on", "off"),

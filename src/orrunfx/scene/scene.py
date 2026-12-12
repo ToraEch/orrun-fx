@@ -104,6 +104,8 @@ class Breakable:
     grain: Vec3 | None = None  # wood: along the grain; stone: across the bedding
     detail: float = 0.05
     strength: float = 1.0
+    debris: float = 1.0  # small chunks thrown out at each break (x the usual amount)
+    dust: float = 1.0  # dust puffed out at each break (x the material's usual amount)
     glue: bool = True
     anchored: bool = True
     solver: str = "rigid"

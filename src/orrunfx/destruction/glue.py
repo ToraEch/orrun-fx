@@ -228,6 +228,7 @@ def _check_breaks(
     dt: float,
     step: wp.array[wp.int32],
     broken: wp.array[wp.int32],
+    broke_step: wp.array[wp.int32],
     load: wp.array[float],  # share of strength used (max over the checks), for display
     force: wp.array[wp.vec3],  # (tension, shear, torque) in the last substep: N, N, N m
     peak_force: wp.array[float],
@@ -257,6 +258,7 @@ def _check_breaks(
     lam_ang[c] = wp.vec3(0.0)
     if use > 0.999:  # the solve caps the impulse at the strength, so a failing bond sits at 1
         broken[c] = 1
+        broke_step[c] = step[0]
         why = int(0)
         if fn / tension[c] >= use:
             why = 1
@@ -420,6 +422,7 @@ class GlueNetwork:
         self.shear = arr([bd.shear for bd in bonds], float)
         self.torque = arr([bd.torque for bd in bonds], float)
         self.broken = wp.zeros(n, dtype=wp.int32, device=device)
+        self.broke_step = wp.full(n, -1, dtype=wp.int32, device=device)
         self.load = wp.zeros(n, dtype=float, device=device)
         self.force = wp.zeros(n, dtype=wp.vec3, device=device)
         self.peak_force = wp.zeros(n, dtype=float, device=device)
@@ -440,6 +443,7 @@ class GlueNetwork:
         for x in (self.broken, self.load, self.force, self.peak_force, self.lam_lin, self.lam_ang, self.event_count,
                   self.step_index):
             x.zero_()
+        self.broke_step.fill_(-1)
 
     def solve(self, model, state, dt: float) -> None:
         """Project every unbroken bond on ``state`` (after the rigid step) and update velocities."""
@@ -456,7 +460,7 @@ class GlueNetwork:
                 ], device=self.device)
         wp.launch(_check_breaks, self.count, [
             self.body_a, self.normal_a, self.tension, self.compression, self.shear, self.torque, self.lam_lin,
-            self.lam_ang, state.body_q, dt, self.step_index, self.broken, self.load, self.force, self.peak_force, self.events,
+            self.lam_ang, state.body_q, dt, self.step_index, self.broken, self.broke_step, self.load, self.force, self.peak_force, self.events,
             self.event_count,
         ], device=self.device)
         wp.launch(_fix_velocity, len(self._q_before), [self._q_before, state.body_q, model.body_com, state.body_qd,

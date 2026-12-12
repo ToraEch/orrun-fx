@@ -28,6 +28,11 @@ class CacheRecorder:
         f = {"frame": sim.frame}
         if "rigid" in sim.solvers:
             f["bodies"] = sim.solvers["rigid"].body_transforms().copy()
+            deb = getattr(sim.solvers["rigid"], "debris", None)
+            if deb is not None:
+                x, r, _ = deb.chunks()
+                f["debris"] = (x.copy(), r.copy())
+                f["dust"] = deb.dust()[0].copy()
         if "fluid" in sim.solvers:
             f["points"] = sim.solvers["fluid"].positions().copy()
         if "character" in sim.solvers:
@@ -94,6 +99,7 @@ class CacheRecorder:
                 "    }",
             ]
         out += self._breakables_usda(scene, len(boxes), idents)
+        out += self._debris_usda()
         if any("points" in f for f in self.frames):
             fluid = scene.fluids[0]
             width = fluid.spacing
@@ -114,6 +120,35 @@ class CacheRecorder:
         p.write_text("\n".join(out) + "\n", encoding="utf-8")
         return {"path": str(p), "frames": len(self.frames), "start": start, "end": end}
 
+
+    def _debris_usda(self) -> list[str]:
+        """Debris chunks and dust as animated Points ("debris" with each chunk's width, "dust" with a fine
+        constant width); pyro and renderers take them from here."""
+        if not any("debris" in f for f in self.frames):
+            return []
+        out: list[str] = []
+        for name, width in (("breakDebris", None), ("breakDust", 0.004)):
+            out += [f'    def Points "{name}" (', f'        customData = {{string orrunfx = "{name}"}}', "    )", "    {",
+                    "        point3f[] points.timeSamples = {"]
+            for f in self.frames:
+                pts = f.get(name[5:].lower())
+                if name == "breakDebris" and pts is not None:
+                    pts = pts[0]
+                if pts is None:
+                    continue
+                out.append(f"            {f['frame']}: [{', '.join(f'({_v(x)})' for x in pts)}],")
+            out.append("        }")
+            if width is None:
+                out.append("        float[] widths.timeSamples = {")
+                for f in self.frames:
+                    if f.get("debris") is not None:
+                        out.append(f"            {f['frame']}: [{', '.join(f'{2 * float(r):.4g}' for r in f['debris'][1])}],")
+                out.append("        }")
+            else:
+                out.append(f"        float[] widths = [{width:g}]")
+                out.append('        uniform token widths:interpolation = "constant"')
+            out.append("    }")
+        return out
 
     def _breakables_usda(self, scene, first: int, used: list[str]) -> list[str]:
         """Each breakable as an Xform of pieces: each piece an animated Xform holding its render mesh, with

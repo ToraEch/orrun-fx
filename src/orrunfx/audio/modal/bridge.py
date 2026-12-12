@@ -362,7 +362,7 @@ def events_from_motion(scene: BakedScene, cfg: MotionSettings | None = None) -> 
             m = o.matrices[max(key[1], 0)]
             pts = surf[o.name][0] @ m[:3, :3].T + m[:3, 3]
             moving = [k for k in world_cache if k[1] >= 0]
-            if len(moving) > 64:  # frames are visited in order: keep memory flat
+            if len(moving) > max(64, 3 * len(objs)):  # frames are visited in order: keep memory flat
                 del world_cache[moving[0]]
             world_cache[key] = (pts, cKDTree(pts))
         return world_cache[key]
