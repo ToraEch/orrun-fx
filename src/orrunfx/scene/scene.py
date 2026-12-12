@@ -94,6 +94,9 @@ class Panel:
     ``holes`` (each: u, v, size) punches square holes through the panel, as a belt's for a buckle's prong.
     ``curves`` (each: edge, c1 u, c1 v, c2 u, c2 v) bends outline edges into cubic Béziers between their
     corners, with those two control points: a scooped neckline, an armhole, a curved hem.
+    ``folds`` (each: u0, v0, u1, v1, angle) are straight internal lines the mesh follows, with the panel
+    resting folded along them by ``angle`` degrees (the part left of the line, looking from (u0, v0) to
+    (u1, v1), turns towards the panel's local +z): a turned-back cuff, a lapel, a pressed crease (ZOZO).
     """
 
     name: str
@@ -108,6 +111,7 @@ class Panel:
     path: list[tuple[float, float]] | None = None
     holes: list[tuple[float, float, float]] | None = None  # (u, v, size): square holes, e.g. for a prong
     curves: list[tuple[float, float, float, float, float]] | None = None  # (edge, c1u, c1v, c2u, c2v): Bézier edges
+    folds: list[tuple[float, float, float, float, float]] | None = None  # (u0, v0, u1, v1, degrees): fold lines
 
 
 @dataclass
@@ -400,7 +404,7 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    lists = ("outline", "rings", "spine", "path", "holes", "curves")
+    lists = ("outline", "rings", "spine", "path", "holes", "curves", "folds")
     for k in lists[1:]:
         if d.get(k) is not None:
             d[k] = [tuple(r) for r in d[k]]

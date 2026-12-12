@@ -45,7 +45,7 @@ import numpy as np
 
 from ..cloth import materials as mats
 from ..cloth.hardware import volume as hardware_volume
-from ..cloth.pattern import build_garment, euler_matrix, lay_strap, place, strap_length, strip_mesh
+from ..cloth.pattern import build_garment, euler_matrix, folded_rest, lay_strap, place, strap_length, strip_mesh
 from ..scene.scene import AnimatedBox, Attachment, Garment, Hardware, Keyframe, MeshCollider, Scene, Strap
 
 BEND_SCALE = 1.2e5  # ZOZO "bend" per (N m of rigidity / kg m^-2 of areal density)
@@ -631,7 +631,10 @@ class ZozoClothSolver:
         offs = list(gm.panel_offset) + [len(gm.rest)]
         for i, p in enumerate(g.panels):
             lo, hi = offs[i], offs[i + 1]
-            flat[lo:hi] = place(gm.rest[lo:hi], p.position, p.rotation, 0.0)
+            if gm.panel_folds[i]:  # rests folded along its fold lines (isometric, so stretch is unchanged)
+                flat[lo:hi] = folded_rest(gm.rest[lo:hi], gm.panel_folds[i]) @ euler_matrix(p.rotation).T + np.asarray(p.position)
+            else:
+                flat[lo:hi] = place(gm.rest[lo:hi], p.position, p.rotation, 0.0)
         shrink = np.array([g.shrink_weft, g.shrink_warp], float)
         if not np.all((shrink >= 0.3) & (shrink <= 1.5)):
             raise ValueError(f"garment {g.name!r}: shrink {shrink.tolist()} is outside 0.3 to 1.5")

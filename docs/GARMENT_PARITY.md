@@ -46,7 +46,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Layers (inner / outer garment) | Layered clothing without fighting | **Add**: layer order per garment, with contact offset between layers | 2 |
 | Freeze, deactivate, solidify, strengthen | Lock parts in place, or stiffen them while setting up | **Add**: per-part simulation state (frozen, inactive, stiffened), keyframable | 2 |
 | Pin, tack | Hold points in place, or stitch two points together | **Built**: attachments to world, hardware or colliders, and `Garment.tacks` (one point of a garment stitched to another, closed while sewing: a corner caught up, a cuff turned back). **Add**: tacks between two garments | 2 |
-| Fold arrangement, fold tool | Pre-fold cuffs and collars | **Add**: internal line fold angles (rest angle per internal line) | 2 |
+| Fold arrangement, fold tool | Pre-fold cuffs and collars | **Built**: `Panel.folds` (straight internal lines the mesh follows, each with a fold angle): a flat-placed panel starts folded and rests folded on ZOZO (a panel folded up 90 degrees stays up). **Add**: curved fold lines | 2 |
 
 ## 4. Fabric and physical properties
 
