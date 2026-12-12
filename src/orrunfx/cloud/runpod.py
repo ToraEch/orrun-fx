@@ -249,6 +249,14 @@ def local_queue(repo: str, label: str, pat: str, transport: Transport = _urllib_
     return count
 
 
+def pick_ci_runner(*, free: bool, queued: int, label: str = "pc-ci", fallback: str = "windows-latest") -> str:
+    """``runs-on`` (as JSON) for a CPU CI job: the PC's spare runner when it is idle with nothing
+    queued for it, otherwise GitHub's hosted runner, so a job never waits on a busy or switched-off PC."""
+    if free and queued == 0:
+        return json.dumps(["self-hosted", label])
+    return json.dumps(fallback)
+
+
 KINDS = ("short", "long")
 
 
@@ -353,6 +361,10 @@ def main(argv: list[str] | None = None) -> int:
     g.add_argument("--approved", action="store_true", help="Tora approved a long faster-card run")
     m = sub.add_parser("pick-image", help="print the pod image to use (prebuilt if pullable)")
     m.add_argument("--image", default=PREBUILT_IMAGE)
+    c = sub.add_parser("pick-ci", help="print runs-on JSON for a CPU CI job: the PC's spare runner if idle")
+    c.add_argument("--repo", required=True)
+    c.add_argument("--label", default="pc-ci")
+    c.add_argument("--fallback", default="windows-latest")
     t = sub.add_parser("terminate", help="terminate a pod (no error if already gone)")
     t.add_argument("pod_id")
     a = p.parse_args(argv)
@@ -379,6 +391,21 @@ def main(argv: list[str] | None = None) -> int:
         cloud_ready = bool(pat) and bool(os.environ.get("RUNPOD_API_KEY"))
         print(pick_target(local_free=free, cloud_ready=cloud_ready, gpus_needed=a.gpus, kind=a.kind,
                           local_online=online, local_queued=queued))
+        return 0
+
+    if a.cmd == "pick-ci":
+        # No PAT (fork PRs never get secrets) or any API error: GitHub's runner. Never the PC by default.
+        pat = os.environ.get("GH_RUNNER_PAT", "")
+        free, queued = False, 0
+        if pat:
+            try:
+                free = local_runner_free(a.repo, a.label, pat)
+                if free:
+                    queued = local_queue(a.repo, a.label, os.environ.get("GH_ACTIONS_TOKEN") or pat)
+            except (RunPodError, OSError) as exc:
+                print(f"::warning::could not check the PC runner ({exc}); using {a.fallback}", file=sys.stderr)
+                free = False
+        print(pick_ci_runner(free=free, queued=queued, label=a.label, fallback=a.fallback))
         return 0
 
     if a.cmd == "pick-gpu":

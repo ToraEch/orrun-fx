@@ -126,12 +126,25 @@ class Row(QFrame):
         lic.setOpenExternalLinks(False)
         lic.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
         meta.addWidget(lic, 1)
+        self.manual_box = QHBoxLayout()
+        self.manual_box.setContentsMargins(26, 0, 0, 0)
+        self.manual_label = QLabel()
+        self.manual_label.setObjectName("meta")
+        self.manual_label.setWordWrap(True)
+        self.manual_label.setOpenExternalLinks(False)
+        self.manual_label.linkActivated.connect(lambda url: QDesktopServices.openUrl(QUrl(url)))
+        self.manual_box.addWidget(self.manual_label, 1)
+        self.add_file = QPushButton("Add file…")
+        self.add_file.setToolTip("Pick the file you downloaded; setup copies it into place")
+        self.add_file.clicked.connect(self.pick_manual)
+        self.manual_box.addWidget(self.add_file)
         self.accept = None
         if c.accept_licence:
             self.accept = QCheckBox("I accept this licence")
             self.accept.setToolTip(f"{c.name} is under {c.licence}, which sets rules on how it may be used. Read it first.")
             meta.addWidget(self.accept)
         v.addLayout(meta)
+        v.addLayout(self.manual_box)
         self.bar = QProgressBar()
         self.bar.setRange(0, 1000)
         self.bar.setTextVisible(False)
@@ -144,8 +157,35 @@ class Row(QFrame):
         self.total = c.size
         self.show_status(st)
 
+    def _show_manual(self, st: store.Status) -> None:
+        need = [m for m in self.c.manual if m["name"] in st.needs]
+        show = bool(need) and bool(st.dest)
+        self.manual_label.setVisible(show)
+        self.add_file.setVisible(show)
+        if show:
+            m = need[0]
+            self.manual_label.setText(
+                f"One more file: <b>{m['name']}</b>. {m.get('why', '')} "
+                f"<a style='color:{T['state.cooking']}' href='{m['url']}'>Download it</a>, then add it here.")
+
+    def pick_manual(self) -> None:
+        need = [m for m in self.c.manual if m["name"] in self.status.needs]
+        if not need:
+            return
+        f, _ = QFileDialog.getOpenFileName(self, f"Pick {need[0]['name']}", str(Path.home() / "Downloads"))
+        if f:
+            self.add_manual(need[0]["name"], f)
+
+    def add_manual(self, name: str, path: str) -> None:
+        from ..components import python_tool
+
+        python_tool.add_manual(self.c, Path(self.status.dest), name, Path(path))
+        self.show_status(store.status(self.c))
+
     def show_status(self, st: store.Status) -> None:
         self.status = st
+        self._show_manual(st)
+        self.bar.setRange(0, 1000)
         if not self.c.supported():
             self.check.setChecked(False)
             self.check.setEnabled(False)
@@ -160,6 +200,11 @@ class Row(QFrame):
             self.bar.setValue(1000)
             _repolish(self.bar, "done")
             self.done = self.total
+        elif st.needs:
+            self.check.setChecked(False)
+            self.check.setEnabled(False)
+            self.set_state(f"needs {', '.join(st.needs)}", "busy")
+            self.bar.setValue(1000)
         else:
             self.check.setEnabled(True)
             self.check.setChecked(self.c.required)
@@ -189,7 +234,11 @@ class Row(QFrame):
             self.bar.setValue(0)
         elif e.state == "resolving":
             self.set_state("finding the download…", "busy")
+        elif e.state == "installing":
+            self.bar.setRange(0, 0)  # no byte count while packages install: a moving bar
+            self.set_state(e.message or "installing…", "busy")
         elif e.state == "downloading":
+            self.bar.setRange(0, 1000)
             self.done = e.done
             self.bar.setValue(int(e.fraction * 1000))
             text = f"{int(e.fraction * 100)}%"
@@ -204,6 +253,7 @@ class Row(QFrame):
             self.done = self.total
             self.show_status(store.status(self.c))
         elif e.state == "failed":
+            self.bar.setRange(0, 1000)
             self.set_state("failed: " + e.message, "failed")
             _repolish(self.bar, "failed")
         elif e.state == "cancelled":
@@ -277,6 +327,8 @@ class ComponentsDialog(QDialog):
             self.list.addWidget(label)
             if any(c.uses_comfyui for c in comps):
                 self.list.addLayout(self._comfy_row())
+            if any(h.get("gated") for c in comps for h in c.hf):
+                self.list.addLayout(self._token_row())
             for c in comps:
                 r = Row(c, store.status(c))
                 r.check.toggled.connect(self.refresh)
@@ -313,6 +365,30 @@ class ComponentsDialog(QDialog):
         foot.addWidget(self.go)
         outer.addLayout(foot)
         self.refresh()
+
+    def _token_row(self) -> QHBoxLayout:
+        from PySide6.QtWidgets import QLineEdit
+
+        from ..components import hf
+
+        h = QHBoxLayout()
+        h.setContentsMargins(0, 0, 0, 4)
+        label = QLabel("Some models are gated: accept the licence on the model's Hugging Face page, then paste "
+                       "a read token here.")
+        label.setObjectName("sub")
+        label.setWordWrap(True)
+        h.addWidget(label, 1)
+        self.token_edit = QLineEdit()
+        self.token_edit.setEchoMode(QLineEdit.Password)
+        self.token_edit.setPlaceholderText("hf_… (Hugging Face read token)")
+        self.token_edit.setAccessibleName("Hugging Face token")
+        self.token_edit.setMinimumWidth(220)
+        if hf.token(store.read_settings()):
+            self.token_edit.setPlaceholderText("token found ✓ (paste to replace)")
+        self.token_edit.editingFinished.connect(
+            lambda: self.token_edit.text().strip() and store.write_settings({"hf_token": self.token_edit.text().strip()}))
+        h.addWidget(self.token_edit)
+        return h
 
     def _comfy_row(self) -> QHBoxLayout:
         h = QHBoxLayout()

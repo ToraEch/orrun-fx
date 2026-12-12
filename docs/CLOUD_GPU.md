@@ -61,6 +61,10 @@ Needs Python 3.12+, Git for Windows (for bash) and an NVIDIA driver. The PC has 
 
 Only `obelisk` carries `local-gpu`, so the GPU routing never sees two free 4090s.
 
+`tests.yml` sends its Windows test jobs to `obelisk-2` when it is online, idle and has nothing queued
+(`runpod.py pick-ci`); otherwise they run on GitHub's `windows-latest`, so a busy or switched-off PC never
+holds them up. On the PC, Python comes from uv (no MSI installer, no admin).
+
 **Security (public repo).** A job on these runners runs as Tora's Windows account. Fork pull
 requests never route to them (`gpu-tests` checks the PR's head repo), but a fork PR can edit the
 workflow itself, so the real guard is the repo setting Actions -> General -> "Require approval for

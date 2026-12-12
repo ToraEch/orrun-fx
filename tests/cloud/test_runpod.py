@@ -279,3 +279,29 @@ def test_cli_pick_render_minutes(monkeypatch, capsys):
     assert capsys.readouterr().out.strip() == "cloud"  # short render, 4090 busy: own pod now
     runpod.main(["pick", "--repo", "o/r", "--render-minutes", "45"])
     assert capsys.readouterr().out.strip() == "local"  # big render waits for the free 4090
+
+
+def test_pick_ci_runner_uses_pc_only_when_idle_and_unqueued():
+    assert json.loads(runpod.pick_ci_runner(free=True, queued=0)) == ["self-hosted", "pc-ci"]
+    assert json.loads(runpod.pick_ci_runner(free=True, queued=1)) == "windows-latest"
+    assert json.loads(runpod.pick_ci_runner(free=False, queued=0)) == "windows-latest"
+    assert json.loads(runpod.pick_ci_runner(free=False, queued=0, fallback="ubuntu-latest")) == "ubuntu-latest"
+
+
+def test_cli_pick_ci(monkeypatch, capsys):
+    monkeypatch.delenv("GH_RUNNER_PAT", raising=False)
+    assert runpod.main(["pick-ci", "--repo", "o/r"]) == 0
+    assert json.loads(capsys.readouterr().out) == "windows-latest"  # forks get no secrets: hosted runner
+
+    monkeypatch.setenv("GH_RUNNER_PAT", "p")
+    monkeypatch.setattr(runpod, "local_runner_free", lambda repo, label, pat: label == "pc-ci")
+    monkeypatch.setattr(runpod, "local_queue", lambda repo, label, pat: 0)
+    runpod.main(["pick-ci", "--repo", "o/r"])
+    assert json.loads(capsys.readouterr().out) == ["self-hosted", "pc-ci"]
+
+    def boom(*a):
+        raise OSError("network down")
+    monkeypatch.setattr(runpod, "local_runner_free", boom)
+    runpod.main(["pick-ci", "--repo", "o/r"])
+    out = capsys.readouterr()
+    assert json.loads(out.out) == "windows-latest" and "could not check" in out.err

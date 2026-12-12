@@ -84,7 +84,24 @@ def comfyui_dir(home: Path | None = None) -> Path:
     if env:
         return Path(env)
     s = read_settings(home).get("comfyui")
-    return Path(s) if s else Path.home() / "ComfyUI"
+    if s:
+        return Path(s)
+    installed = _installed_comfyui(home)
+    return installed or Path.home() / "ComfyUI"
+
+
+def _installed_comfyui(home: Path | None) -> Path | None:
+    """The ComfyUI folder inside a ComfyUI that setup installed, if there is one."""
+    m = None
+    try:
+        m = json.loads(((home or components_home()) / MARKERS / "comfyui.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    dest = Path(m.get("dest", ""))
+    if not dest.is_absolute():
+        dest = (home or components_home()) / dest
+    hit = _found(dest, "main.py") if dest.is_dir() else None
+    return hit
 
 
 def dest_of(c: Component, home: Path | None = None) -> Path:
@@ -103,6 +120,7 @@ class Status:
     where: str | None = None  # "bundled" or "user"
     version: str = ""
     dest: str = ""
+    needs: tuple[str, ...] = ()  # manual files still to add (installed stays False until they are there)
 
 
 def _marker(home: Path, cid: str) -> Path:
@@ -130,7 +148,8 @@ def status(c: Component, home: Path | None = None) -> Status:
             continue
         m = _read_marker(h, c)
         if m is not None:
-            return Status(c.id, True, where, m.get("version", ""), m.get("dest", ""))
+            needs = tuple(x["name"] for x in c.manual if not (Path(m["dest"]) / x["into"] / x["name"]).is_file())
+            return Status(c.id, not needs, where, m.get("version", ""), m.get("dest", ""), needs)
     return Status(c.id, False)
 
 
@@ -157,6 +176,8 @@ def _found(dest: Path, rel: str) -> Path | None:
 def env_for(c: Component, st: Status) -> dict[str, str]:
     if not st.installed:
         return {}
+    from .python_tool import hf_home, venv_python
+
     dest = Path(st.dest)
     home = dest
     # {components} in env means the folder the component was installed under (user or bundled)
@@ -172,8 +193,9 @@ def env_for(c: Component, st: Status) -> dict[str, str]:
                 continue
             out[k] = str(hit)
         else:
-            text = v.replace("{components}", str(home)).replace("{dest}", str(dest))
-            out[k] = str(Path(text)) if ("{components}" in v or "{dest}" in v) else text  # native separators
+            text = (v.replace("{components}", str(home)).replace("{dest}", str(dest))
+                    .replace("{venv_python}", str(venv_python(dest))).replace("{hf_home}", str(hf_home(home))))
+            out[k] = str(Path(text)) if text != v else text  # native separators
     return out
 
 
@@ -231,6 +253,19 @@ def resolve(c: Component) -> tuple[list[FileSpec], str]:
     """The files to fetch and the version they are. GitHub releases are looked up now."""
     if c.source == "url":
         return list(c.files), c.version
+    if c.source == "python-tool":
+        if not c.tree:
+            return [], c.version
+        t = c.tree
+        name = f"{t['repo'].split('/')[-1]}-{t['commit']}.zip"
+        url = f"https://codeload.github.com/{t['repo']}/zip/{t['commit']}"
+        rules = {"strip": t.get("strip", f"{t['repo'].split('/')[-1]}-{t['commit']}/"), "keep": ["*"], "into": "src/"}
+        return [FileSpec(url=url, sha256="", size=0, path=name, extract=rules)], c.version or t["commit"][:12]
+    if c.source == "github-commit":
+        # pinned by commit: GitHub serves that exact tree; the archive's bytes are not hashed by GitHub
+        name = f"{c.repo.split('/')[-1]}-{c.commit}.zip"
+        url = f"https://codeload.github.com/{c.repo}/zip/{c.commit}"
+        return [FileSpec(url=url, sha256="", size=0, path=name, extract=c.extract or {"keep": ["*"]})], c.commit[:12]
     api = f"https://api.github.com/repos/{c.repo}/releases"
     if c.tag == "latest":
         releases = [r for r in _github_json(f"{api}?per_page=50") if not r.get("draft")
@@ -247,7 +282,7 @@ def resolve(c: Component) -> tuple[list[FileSpec], str]:
         a = assets[name]
         digest = (a.get("digest") or "").removeprefix("sha256:") or None
         spec = FileSpec(url=a["browser_download_url"], sha256=digest or "", size=int(a["size"]), path=name,
-                        extract={"strip": "", "keep": ["*"]})
+                        extract=c.extract or {"strip": "", "keep": ["*"]})
         return [spec], rel["tag_name"]
     raise fetch.DownloadError(f"{c.id}: no release of {c.repo} has a file for this machine")
 
@@ -261,6 +296,7 @@ def _unpack(archive: Path, staging: Path, rules: dict) -> list[str]:
     tokens = platform_tokens()
     strip = rules.get("strip", "")
     keep = [k.format(**tokens) for k in rules.get("keep", ["*"])]
+    prefix = rules.get("into", "")
     written = []
 
     def want(name: str) -> str | None:
@@ -270,7 +306,7 @@ def _unpack(archive: Path, staging: Path, rules: dict) -> list[str]:
             name = name.split(strip, 1)[1]
         if not name or name.endswith("/"):
             return None
-        return name if any(fnmatch.fnmatch(name, k) for k in keep) else None
+        return prefix + name if any(fnmatch.fnmatch(name, k) for k in keep) else None
 
     lower = archive.name.lower()
     if lower.endswith(".zip"):
@@ -297,6 +333,28 @@ def _unpack(archive: Path, staging: Path, rules: dict) -> list[str]:
                 members.append(m)
             t.extractall(staging, members=members, filter="data")
             written += [m.name for m in members if m.isfile()]
+    elif lower.endswith(".7z"):
+        import tempfile
+
+        import py7zr  # LGPL-2.1-or-later; only ComfyUI's portable build comes as .7z
+
+        with tempfile.TemporaryDirectory(dir=staging.parent) as tmp, py7zr.SevenZipFile(archive) as z:
+            names = [n for n in z.getnames() if want(n) is not None]
+            for n in names:
+                if _safe_join(Path(tmp), n) is None:
+                    raise fetch.DownloadError(f"{archive.name}: {n} would land outside the folder")
+            z.extract(path=tmp, targets=names)
+            for n in names:
+                src = Path(tmp) / n
+                if not src.is_file():
+                    continue
+                rel = want(n)
+                out = _safe_join(staging, rel)
+                if out is None:
+                    raise fetch.DownloadError(f"{archive.name}: {n} would land outside the folder")
+                out.parent.mkdir(parents=True, exist_ok=True)
+                os.replace(src, out)
+                written.append(rel)
     else:
         raise fetch.DownloadError(f"{archive.name}: unpacking this kind of archive is not supported")
     if not written:
@@ -342,7 +400,7 @@ def install(c: Component, emit: Listener | None = None, cancel: threading.Event 
     fetched = []
     for f in files:
         target = cache / (f.path or Path(f.url).name)
-        fetch.download(f.url, target, size=f.size, sha256=f.sha256 or None, progress=meter, cancel=cancel)
+        fetch.download(f.url, target, size=f.size or None, sha256=f.sha256 or None, progress=meter, cancel=cancel)
         meter.next_file(f.size)
         fetched.append((f, target))
     emit(Event(c.id, "unpacking", meter.total, meter.total, "unpacking"))
@@ -362,6 +420,12 @@ def install(c: Component, emit: Listener | None = None, cancel: threading.Event 
             shutil.copy2(t, staging / f.path)
             names.append(f.path)
         if dest.exists():
+            for keep in c.preserve:  # e.g. ComfyUI's models: an update must not delete what the user added
+                old, new = dest / keep, staging / keep
+                if old.exists():
+                    shutil.rmtree(new, ignore_errors=True)
+                    new.parent.mkdir(parents=True, exist_ok=True)
+                    os.replace(old, new)
             shutil.rmtree(dest)
         dest.parent.mkdir(parents=True, exist_ok=True)
         os.replace(staging, dest)
@@ -382,6 +446,10 @@ def install(c: Component, emit: Listener | None = None, cancel: threading.Event 
             else:
                 os.replace(t, out)
             names.append(f.path)
+    if c.source == "python-tool":
+        from . import python_tool
+
+        names += python_tool.setup(c, dest, home, emit, cancel, read_settings(home))
     marker = _marker(home, c.id)
     marker.parent.mkdir(parents=True, exist_ok=True)
     try:
@@ -429,6 +497,8 @@ def install_many(components: Iterable[Component], emit: Listener | None = None,
 
     for c in comps:
         safe(Event(c.id, "queued", 0, c.size))
+    # ComfyUI first: models that go into "{comfyui}" then land in the ComfyUI it just installed
+    first = [c for c in comps if c.id == "comfyui"]
 
     def one(c: Component) -> str | None:
         try:
@@ -441,9 +511,12 @@ def install_many(components: Iterable[Component], emit: Listener | None = None,
             safe(Event(c.id, "failed", message=str(e)))
             return str(e)
 
+    done = {c.id: one(c) for c in first}
+    rest = [c for c in comps if c.id not in done]
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        results = list(pool.map(one, comps))
-    return {c.id: r for c, r in zip(comps, results, strict=True)}
+        results = list(pool.map(one, rest))
+    done.update({c.id: r for c, r in zip(rest, results, strict=True)})
+    return {c.id: done[c.id] for c in comps}
 
 
 __all__ = ["Event", "Status", "activate", "bundled_home", "comfyui_dir", "components_home", "dest_of", "env_for",

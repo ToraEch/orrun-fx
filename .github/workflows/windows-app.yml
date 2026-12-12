@@ -16,10 +16,34 @@ concurrency:
 
 permissions:
   contents: read
+  pull-requests: read  # list a PR's files
 
 jobs:
+  changes:
+    # Pull requests build the installer only when they touch what goes into it; every merge to main
+    # still builds, installs and self-tests it. A skipped job counts as passed for branch protection.
+    name: does this change the installer
+    runs-on: ubuntu-latest
+    outputs:
+      installer: ${{ steps.files.outputs.installer }}
+    steps:
+      - id: files
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ "${{ github.event_name }}" != "pull_request" ]; then echo "installer=true" >> "$GITHUB_OUTPUT"; exit 0; fi
+          files=$(gh api "repos/${{ github.repository }}/pulls/${{ github.event.pull_request.number }}/files?per_page=100" --paginate --jq '.[].filename')
+          if echo "$files" | grep -qE '^(packaging/|pyproject\.toml$|src/orrunfx/app/|src/orrunfx/components/|src/orrunfx/__main__\.py$|\.github/workflows/windows-app\.yml$)'; then
+            echo "installer=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "installer=false" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
+
   installer:
     name: build, install and self-test
+    needs: changes
+    if: needs.changes.outputs.installer == 'true'
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -41,6 +65,8 @@ jobs:
       - name: Build orrunfx.exe
         run: pyinstaller --noconfirm --distpath dist --workpath build packaging/orrunfx.spec
       - name: Bundle the components the installer ships (docs/COMPONENTS.md)
+        env:
+          GITHUB_TOKEN: ${{ github.token }}  # uv is a GitHub release: the API call is authenticated
         run: python -m orrunfx.components.cli bundle --out dist/orrunfx/components
       - name: Self-test the built app (started like a double-click, with no console)
         shell: pwsh
@@ -74,6 +100,7 @@ jobs:
           $r | ConvertTo-Json -Depth 5
           if (-not $r.ok) { throw "installed app failed its self-test" }
           if ($r.checks.components.result."steam-audio".where -ne "bundled") { throw "Steam Audio was not shipped" }
+          if ($r.checks.components.result."uv".where -ne "bundled") { throw "uv was not shipped" }
       - name: Download ZOZO through the installed app, then check the app loads it
         timeout-minutes: 20
         shell: pwsh

@@ -12,7 +12,7 @@ from dataclasses import dataclass, field
 from importlib import resources
 from pathlib import Path
 
-SOURCES = ("url", "github-release")
+SOURCES = ("url", "github-release", "github-commit", "python-tool")
 PRODUCTS = ("orrun-fx", "insideout")
 PLATFORMS = ("windows", "linux", "macos")
 _SHA = re.compile(r"^[0-9a-f]{64}$")
@@ -53,9 +53,18 @@ class Component:
     files: tuple[FileSpec, ...] = ()
     repo: str = ""
     tag: str = "latest"
+    commit: str = ""  # github-commit: the pinned commit whose source zip is fetched
+    extract: dict | None = None  # github-release / github-commit: unpack rules for the fetched archive
+    preserve: tuple[str, ...] = ()  # folders (under dest) an update keeps, such as user models
     asset: str = ""
     skip_tags: tuple[str, ...] = ()
     approx_size: int = 0
+    python: str = ""  # python-tool: the Python version for its own environment
+    packages: tuple[str, ...] = ()  # python-tool: pip requirement specs
+    torch_backend: str = ""  # python-tool: PyTorch wheel flavour for uv (cu128, cpu, auto)
+    tree: dict | None = None  # python-tool: {repo, commit, strip, requirements}: source unpacked to <dest>/src
+    hf: tuple[dict, ...] = ()  # python-tool: [{repo, revision, allow, into, gated}] fetched ahead of time
+    manual: tuple[dict, ...] = ()  # python-tool: [{name, url, into, why}] files the user downloads by hand
     drop: tuple[str, ...] = ()  # globs (under dest) deleted after unpacking; say why in the manifest
     env: dict = field(default_factory=dict)
     modules: tuple[str, ...] = ()
@@ -157,6 +166,23 @@ def _component(d: dict) -> Component:
     files = tuple(_file(cid, f) for f in d.get("files", ()))
     if d["source"] == "url" and not files:
         raise ManifestError(f"{cid}: a url component needs at least one [[component.files]]")
+    if d["source"] == "python-tool":
+        if files:
+            raise ManifestError(f"{cid}: a python-tool component has no files list")
+        t = d.get("tree")
+        if t is not None and (not t.get("repo") or not re.fullmatch(r"[0-9a-f]{40}", str(t.get("commit", "")))):
+            raise ManifestError(f"{cid}: tree needs repo and a 40-digit commit")
+        for h in d.get("hf", ()):
+            if "/" not in str(h.get("repo", "")):
+                raise ManifestError(f"{cid}: each hf entry needs repo = \"org/name\"")
+        for m in d.get("manual", ()):
+            if not (m.get("name") and str(m.get("url", "")).startswith("https://") and "into" in m):
+                raise ManifestError(f"{cid}: each manual file needs name, an https url and into")
+        if not (d.get("packages") or t or d.get("hf")):
+            raise ManifestError(f"{cid}: a python-tool needs packages, a tree or hf models")
+    if d["source"] == "github-commit":
+        if files or not d.get("repo") or not re.fullmatch(r"[0-9a-f]{40}", str(d.get("commit", ""))):
+            raise ManifestError(f"{cid}: a github-commit component needs repo and a 40-digit commit, no files")
     if d["source"] == "github-release":
         if files:
             raise ManifestError(f"{cid}: a github-release component picks its asset at install time; drop files")
@@ -165,7 +191,10 @@ def _component(d: dict) -> Component:
         if ":" not in d["asset"]:
             raise ManifestError(f"{cid}: asset must name a picker as module:function")
     return Component(**{**d, "platforms": plats, "files": files, "modules": tuple(d.get("modules", ())),
-                        "skip_tags": tuple(d.get("skip_tags", ())), "drop": tuple(d.get("drop", ()))})
+                        "skip_tags": tuple(d.get("skip_tags", ())), "drop": tuple(d.get("drop", ())),
+                        "packages": tuple(d.get("packages", ())), "hf": tuple(d.get("hf", ())),
+                        "manual": tuple(d.get("manual", ())),
+                        "preserve": tuple(d.get("preserve", ()))})
 
 
 def parse(text: str) -> Manifest:
