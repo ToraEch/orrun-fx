@@ -66,6 +66,7 @@ class Component:
     approx_size: int = 0
     python: str = ""  # python-tool: the Python version for its own environment
     packages: tuple[str, ...] = ()  # python-tool: pip requirement specs
+    packages_no_deps: tuple[str, ...] = ()  # python-tool: installed last with --no-deps
     torch_backend: str = ""  # python-tool: PyTorch wheel flavour for uv (cu128, cpu, auto)
     tree: dict | None = None  # python-tool: {repo, commit, strip, requirements}: source unpacked to <dest>/src
     hf: tuple[dict, ...] = ()  # python-tool: [{repo, revision, allow, into, gated}] fetched ahead of time
@@ -192,10 +193,12 @@ def _component(d: dict) -> Component:
         for h in d.get("hf", ()):
             if "/" not in str(h.get("repo", "")):
                 raise ManifestError(f"{cid}: each hf entry needs repo = \"org/name\"")
+            if h.get("requirements") and not h.get("into"):
+                raise ManifestError(f"{cid}: an hf entry with requirements needs into (a folder under dest)")
         for m in d.get("manual", ()):
             if not (m.get("name") and str(m.get("url", "")).startswith("https://") and "into" in m):
                 raise ManifestError(f"{cid}: each manual file needs name, an https url and into")
-        if not (d.get("packages") or t or d.get("hf")):
+        if not (d.get("packages") or d.get("packages_no_deps") or t or d.get("hf")):
             raise ManifestError(f"{cid}: a python-tool needs packages, a tree or hf models")
     if d.get("locate") and ":" not in d["locate"]:
         raise ManifestError(f"{cid}: locate must name a finder as module:function")
@@ -211,7 +214,8 @@ def _component(d: dict) -> Component:
             raise ManifestError(f"{cid}: asset must name a picker as module:function")
     return Component(**{**d, "platforms": plats, "files": files, "modules": tuple(d.get("modules", ())),
                         "skip_tags": tuple(d.get("skip_tags", ())), "drop": tuple(d.get("drop", ())),
-                        "packages": tuple(d.get("packages", ())), "hf": tuple(d.get("hf", ())),
+                        "packages": tuple(d.get("packages", ())),
+                        "packages_no_deps": tuple(d.get("packages_no_deps", ())), "hf": tuple(d.get("hf", ())),
                         "manual": tuple(d.get("manual", ())),
                         "preserve": tuple(d.get("preserve", ()))})
 

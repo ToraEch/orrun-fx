@@ -284,9 +284,34 @@ modules = ["orrunfx.audio.voice.tts"]
 pins = { "orrunfx.audio.voice.tts:DESIGN_MODEL" = "Qwen/Qwen3-TTS-12Hz-1.7B-VoiceDesign", "orrunfx.audio.voice.tts:CLONE_MODEL" = "Qwen/Qwen3-TTS-12Hz-1.7B-Base" }
 
 [[component]]
+id = "humaneness-vc"
+name = "Humaneness Voice Converter (LAION)"
+purpose = "The default voice converter: turns an actor's take into a character's voice, keeping the performance."
+group = "Film audio"
+product = "orrun-fx"
+required = false
+version = "main"
+licence = "CC-BY-4.0 (credit LAION); bundled Chatterbox parts MIT"
+licence_url = "https://huggingface.co/laion/Humaneness-Voice-Converter/blob/main/NOTICE.md"
+homepage = "https://huggingface.co/laion/Humaneness-Voice-Converter"
+redistribute = true
+bundle = false
+source = "python-tool"
+python = "3.13"
+packages = ["torch==2.9.1"]
+torch_backend = "cu128"
+# the model repo carries infer.py and its requirements; chatterbox-tts goes in without its own (older) pins
+hf = [{ repo = "laion/Humaneness-Voice-Converter", allow = ["infer.py", "model.safetensors", "requirements.txt", "NOTICE.md", "README.md", "conditioning/*"], into = "model", requirements = "requirements.txt" }]
+packages_no_deps = ["chatterbox-tts==0.1.7"]
+approx_size = 5_000_000_000
+dest = "{components}/humaneness-vc"
+env = { ORRUNFX_HUMANENESS_DIR = "{dest}/model", ORRUNFX_HUMANENESS_PYTHON = "{venv_python}" }
+modules = ["orrunfx.audio.voice.convert"]
+
+[[component]]
 id = "meanvc"
-name = "MeanVC (voice conversion)"
-purpose = "Turns an actor's take into a creature's or character's voice, keeping the performance."
+name = "MeanVC (voice conversion, non-English lines)"
+purpose = "Optional second converter for lines not in English (its content encoder was trained on Chinese)."
 group = "Film audio"
 product = "orrun-fx"
 required = false

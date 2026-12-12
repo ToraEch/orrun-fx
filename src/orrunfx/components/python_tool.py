@@ -99,25 +99,7 @@ def setup(c: Component, dest: Path, home: Path, emit, cancel: threading.Event | 
 
     names: list[str] = []
     dest.mkdir(parents=True, exist_ok=True)
-    if c.python or c.packages:
-        uv = uv_executable(home)
-        env = {**os.environ, "UV_PYTHON_INSTALL_DIR": str(home / "python"), "UV_CACHE_DIR": str(home / ".cache" / "uv"),
-               "VIRTUAL_ENV": ""}
-
-        def say(line: str) -> None:
-            emit(Event(c.id, "installing", 0, 0, line))
-
-        say("making its Python environment…")
-        _run([uv, "venv", str(dest / ".venv"), "--python", c.python or "3.12", "--python-preference",
-              "only-managed", "--allow-existing"], env, say, cancel)
-        py = str(venv_python(dest))
-        req = []
-        if c.tree and c.tree.get("requirements"):
-            req = ["-r", str(dest / "src" / c.tree["requirements"])]
-        torch = ["--torch-backend", c.torch_backend] if c.torch_backend else []
-        say("installing its packages (PyTorch is large: this can take a while)…")
-        _run([uv, "pip", "install", "--python", py, *torch, *c.packages, *req], env, say, cancel)
-        names.append(venv_python(dest).relative_to(dest).as_posix())
+    # models first: a model repo may carry the requirements its environment needs (hf "requirements")
     tok = hf.token(settings)
     jobs = [(r, hf.plan(r["repo"], r.get("revision", "main"), r.get("allow"), tok)) for r in c.hf]
     total = sum(f.size for _, (_, files) in jobs for f in files)
@@ -136,6 +118,31 @@ def setup(c: Component, dest: Path, home: Path, emit, cancel: threading.Event | 
         done += sum(f.size for f in files)
         if into is not None:
             names += [(Path(r["into"]) / f.path).as_posix() for f in files]
+    if c.python or c.packages or c.packages_no_deps:
+        uv = uv_executable(home)
+        env = {**os.environ, "UV_PYTHON_INSTALL_DIR": str(home / "python"), "UV_CACHE_DIR": str(home / ".cache" / "uv"),
+               "VIRTUAL_ENV": ""}
+
+        def say(line: str) -> None:
+            emit(Event(c.id, "installing", 0, 0, line))
+
+        say("making its Python environment…")
+        _run([uv, "venv", str(dest / ".venv"), "--python", c.python or "3.12", "--python-preference",
+              "only-managed", "--allow-existing"], env, say, cancel)
+        py = str(venv_python(dest))
+        req = []
+        if c.tree and c.tree.get("requirements"):
+            req = ["-r", str(dest / "src" / c.tree["requirements"])]
+        for r in c.hf:
+            if r.get("requirements"):
+                req += ["-r", str(dest / r["into"] / r["requirements"])]
+        torch = ["--torch-backend", c.torch_backend] if c.torch_backend else []
+        if c.packages or req:
+            say("installing its packages (PyTorch is large: this can take a while)…")
+            _run([uv, "pip", "install", "--python", py, *torch, *c.packages, *req], env, say, cancel)
+        if c.packages_no_deps:  # parts whose own pins would fight the ones above
+            _run([uv, "pip", "install", "--python", py, "--no-deps", *c.packages_no_deps], env, say, cancel)
+        names.append(venv_python(dest).relative_to(dest).as_posix())
     return names
 
 
