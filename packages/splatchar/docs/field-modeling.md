@@ -133,3 +133,67 @@ Thin walls: a 1 mm shell exported at 1.5 mm breaks into 4,313 pieces; 0.5 mm int
 | "Clean meshes for Substance" | **True for painting, not for games or rigs.** The dense mesh gets automatic UVs in seconds and is fine to paint. Low-poly, animation-ready topology still needs retopology, which this does not solve. |
 
 Bottom line: this is a real improvement for robust, AI-driven hard-surface props that end up as splats or painted high-poly meshes. It is not yet a replacement for polygon modeling by hand. The three gaps that decide that are GPU speed, edge-level tools (bevel, loop cut), and a sparse contourer for fine detail.
+
+## GPU speed (experiment 5, 12 December 2026)
+
+`model/gpu.py` compiles the recipe to a flat program for a small stack machine that each GPU thread runs
+for its own point (Warp). It covers primitives, booleans with every blend, shell, offset, mirror,
+array, radial and transforms; cages, profiles, groove, displace and edge nodes stay on the CPU. It matches
+the CPU field to 1e-8 m. `model_render` and `model_export_mesh` take `gpu=true`.
+
+Run by `scripts/field_gpu_bench.py` in the `gpu-field` workflow, on this run's own RunPod RTX 4090. The
+benchmark records the GPU's load before, during and after: only the benchmark's own process was on the
+card (0% use, 1 MiB in use beforehand).
+
+| Cutters | Field, 1M points (GPU) | Field, 1M points (pod CPU) | 512 px preview (GPU) | 512 px preview (pod CPU) | 1.5 mm mesh (GPU sampling) |
+|---|---|---|---|---|---|
+| 10 | 4 ms | 0.57 s | 32 ms | 1.1 s | 0.63 s |
+| 100 | 6 ms | 1.8 s | 43 ms | 3.9 s | 0.67 s |
+| 400 | 12 ms | 3.5 s | 78 ms | 7.3 s | 1.33 s |
+
+Against Blender 5.3 Manifold booleans re-evaluating the same 400 cutters in 0.24 s (measured on the
+cloud CPU, not on the pod, so the comparison is rough): the GPU preview is about 3 times faster, and the
+evaluation alone about 20 times. The mesh export is still slower than Blender (1.3 s against 0.26 s)
+because dual contouring runs in numpy on the CPU; only the field sampling is on the GPU. The preview time
+includes shading on the CPU and copies to and from the card, so the kernels alone are faster still.
+
+Verdict: the speed objection to field modeling goes away on a GPU. Interactive editing of hundreds of
+cutters is comfortably real-time; meshing for export would need dual contouring on the GPU too.
+
+## Gestures: edit what you see (12 December 2026)
+
+Prior art: dragging the surface of a procedural field so its parameters re-solve is published
+([Riso et al. 2024](https://www.mgaillard.fr/content/publications/pdfs/Riso24TOG.pdf),
+[ImplicitDrag 2026](http://sidch.com/docs/pg2026_impldrag.pdf)). Both only change parameters a model already
+has, and ImplicitDrag can not drag sharp edges. `model/gesture.py` adds gestures that change the structure
+of the recipe and work on sharp edges:
+
+- `model_pull`: move the face under a pixel. The owning shape resizes and its opposite side stays put;
+  on a cutter (a pocket floor) the cut gets shallower.
+- `model_bevel`: round or chamfer the edge under a pixel. A straight edge between two flat faces gets an
+  `edge` node that names the faces (`{shape, face}`), so the bevel or inside-corner fillet follows later
+  pulls; only that edge changes. A curved seam (a drilled hole's rim) gets the blend on its boolean.
+- `model_cut`: cut a slot along a stroke of pixels, or drill a hole at one pixel.
+
+Each is one undo step, writes ordinary nodes and says what it changed. `model_render` returns the frame
+its view was fitted to; passing it to the gestures keeps pixels valid after the model's size changes.
+
+Tested with an agent (Claude, in this thread) driving gestures by eye through the MCP server: build an
+L bracket, drill two holes, fillet the inside corner, round the wall's top edge, thicken the wall and cut
+a slot. The first run found three real bugs: the camera reframed after each edit so old pixels missed,
+a round union also bulged the flush outer faces, and errors reached the agent as "Error executing tool"
+with no reason (true of every command on the MCP server). After fixes all six gestures worked first try.
+
+![L bracket made with gestures through MCP](images/field-modeling/gesture_bracket.png)
+
+**Rigid implants.** Tora's idea: a metal data plug in the neck stays rigid on the spine and the skin
+deforms around it. `scripts/neck_plug.py` builds the plug with gestures (pocket pulled shallower, port
+rim chamfered, two grooves cut), seats it on the field body at the back of the neck (joint `c_neck`), and
+writes its collider and the skin rim for the fat and skin solver, which takes it as a rigid collider per
+joint plus a pinned rim ring.
+
+![Neck plug](images/field-modeling/neck_plug.png) ![Seated on the field body](images/field-modeling/neck_plug_seated.png)
+
+Limits: face-following bevels only for box faces and cylinder caps (others fall back to fixed planes and
+say `follows_edits: false`); no bevel of a curved edge on a single shape; pulls through rotated, mirrored
+or repeated operations are refused; the seated render shows the fitted body's lumpy skin.

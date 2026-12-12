@@ -203,3 +203,132 @@ def test_cutter_culling_keeps_the_surface_exact():
     exact = slow >= -0.004  # culling margin is 2 * radius
     assert exact.mean() > 0.5 and np.allclose(fast[exact], slow[exact], atol=1e-12)
     assert np.all(fast >= slow - 1e-12)  # elsewhere only underestimates depth
+
+
+def test_gpu_field_matches_cpu_field():
+    from splatchar.model.gpu import GpuField
+    from splatchar.model.view import render
+
+    r = Recipe()
+    r.add("plate", {"kind": "box", "size": [0.3, 0.2, 0.02], "round": 0.002})
+    hole = {
+        "kind": "cylinder",
+        "radius": 0.03,
+        "height": 0.05,
+        "transform": {"translate": [0.08, 0.03, 0], "rotate": [10, 0, 20]},
+    }
+    r.add("hole", hole)
+    r.add("t", {"kind": "torus", "major": 0.05, "minor": 0.01, "transform": {"translate": [-0.05, 0, 0.01]}})
+    r.add("cap", {"kind": "capsule", "a": [-0.1, -0.08, 0], "b": [0.1, -0.08, 0.02], "radius": 0.01})
+    r.add(
+        "cone",
+        {
+            "kind": "cone",
+            "radius1": 0.02,
+            "radius2": 0.005,
+            "height": 0.04,
+            "transform": {"translate": [0.1, -0.05, 0.02]},
+        },
+    )
+    r.add("u", {"kind": "union", "children": ["plate", "t", "cap"], "blend": "round", "radius": 0.004})
+    cut = {"kind": "subtract", "children": ["u", "hole", "cone"], "blend": "chamfer", "radius": 0.003}
+    r.add("c", {**cut, "transform": {"rotate": [0, 0, 15], "scale": 1.3}}, make_root=True)
+    r.add("m", {"kind": "mirror", "child": "c", "axis": 0}, make_root=True)
+    r.add("sh", {"kind": "shell", "child": "m", "thickness": 0.002}, make_root=True)
+    r.add("ar", {"kind": "radial", "child": "sh", "count": 3, "axis": 2}, make_root=True)
+    p = np.random.default_rng(0).uniform(-0.3, 0.3, (3000, 3)) * [1, 1, 0.3]
+    cpu = np.concatenate([r.distance(p[i : i + 200]) for i in range(0, len(p), 200)])  # no culling
+    g = GpuField(r, "cpu")
+    assert np.abs(g.distance(p) - cpu).max() < 1e-6
+    a = render(r, None, "top", 48)
+    b = render(r, None, "top", 48, gpu=True)
+    assert np.mean(np.abs(a - b) > 0.05) < 0.01  # same picture up to float32 edge pixels
+
+
+def _top_px(r, x, y, size=256):
+    from splatchar.model import view
+
+    lo, hi = r.bounds()
+    fwd, up, right, c, rad, ext = view.camera("top", lo, hi, size)
+    v = np.array([x, y, 0.0]) - c
+    return (v @ right / ext + 1) / 2 * size - 0.5, (-(v @ up) / ext + 1) / 2 * size - 0.5
+
+
+def test_gestures_pull_bevel_cut_and_undo():
+    from splatchar.model import gesture
+
+    r = Recipe()
+    r.add("plate", {"kind": "box", "size": [0.3, 0.2, 0.02]})
+    r.add("pocket", {"kind": "box", "size": [0.06, 0.06, 0.02], "transform": {"translate": [-0.06, 0, 0.01]}})
+    r.add("hole", {"kind": "cylinder", "radius": 0.03, "height": 0.05, "transform": {"translate": [0.08, 0.03, 0]}})
+    r.add("cut", {"kind": "subtract", "children": ["plate", "pocket", "hole"]}, make_root=True)
+    # pull the top face up 5 mm: the plate grows upward only
+    out = gesture.pull(r, *_top_px(r, 0.0, -0.07), 0.005, view="top", size=256)
+    assert out["shape"] == "plate" and r.nodes["plate"]["size"][2] == pytest.approx(0.025)
+    assert r.distance(np.array([[0.0, -0.07, -0.0099]]))[0] < 0  # bottom stayed
+    # pull the pocket floor up 4 mm: the cutter shrinks, the pocket gets shallower
+    out = gesture.pull(r, *_top_px(r, -0.06, 0.0), 0.004, view="top", size=256)
+    assert out["shape"] == "pocket" and out["cutter"]
+    assert r.distance(np.array([[-0.06, 0.0, 0.0015]]))[0] < 0  # floor now at +2 mm
+    # chamfer the hole's rim (a seam): only that cutter's seams get the blend
+    out = gesture.bevel(r, *_top_px(r, 0.11, 0.03), 0.003, "chamfer", view="top", size=256)
+    assert out["edge"] == "seam" and r.nodes["cut"]["blend"] == "chamfer"
+    assert r.distance(np.array([[0.11 + 0.0005, 0.03, 0.0145]]))[0] > 0  # rim corner removed
+    # round one straight outer edge: that edge only
+    out = gesture.bevel(r, *_top_px(r, 0.15, -0.05), 0.004, "round", view="top", size=256)
+    assert out["edge"] == "single" and out["length_m"] == pytest.approx(0.2, abs=0.002)
+    assert r.distance(np.array([[0.1495, -0.05, 0.0145]]))[0] > 0  # this edge rounded
+    assert r.distance(np.array([[-0.1495, -0.05, 0.0145]]))[0] < 0  # the opposite edge is still sharp
+    # cut a slot along a stroke
+    before = len(r.history)
+    out = gesture.cut(r, [_top_px(r, -0.12, -0.08), _top_px(r, 0.0, -0.08)], 0.01, 0.004, view="top", size=256)
+    assert len(r.history) == before + 1  # one undo step
+    assert r.distance(np.array([[-0.06, -0.08, 0.014]]))[0] > 0  # inside the slot
+    assert r.distance(np.array([[-0.06, -0.08, 0.009]]))[0] < 0  # below its floor
+    r.undo()
+    assert r.distance(np.array([[-0.06, -0.08, 0.014]]))[0] < 0
+    # gestures write ordinary nodes: the bevel stays editable
+    r.set("cut", {"radius": 0.006})
+    assert r.distance(np.array([[0.11 + 0.002, 0.03, 0.0135]]))[0] > 0
+
+
+def test_bevel_refuses_smooth_surface():
+    from splatchar.model import gesture
+    from splatchar.model.recipe import RecipeError
+
+    r = Recipe()
+    r.add("ball", {"kind": "sphere", "radius": 0.1})
+    with pytest.raises(RecipeError, match="no sharp edge"):
+        gesture.bevel(r, 128, 128, 0.01, view="top", size=256)
+
+
+def test_bevel_and_fillet_follow_later_pulls():
+    from splatchar.model import gesture
+
+    r = Recipe()
+    r.add("base", {"kind": "box", "size": [0.12, 0.08, 0.012]})
+    r.add("wall", {"kind": "box", "size": [0.012, 0.08, 0.06], "transform": {"translate": [-0.054, 0, 0.03]}})
+    r.add("bracket", {"kind": "union", "children": ["base", "wall"]}, make_root=True)
+    frame = [list(r.bounds()[0]), list(r.bounds()[1])]
+    kw = {"view": "three_quarter", "size": 512, "frame": frame}
+    out = gesture.bevel(r, 137, 277, 0.006, "round", **kw)  # inside corner between base and wall
+    assert out["follows_edits"] and not out["convex"]
+    out = gesture.bevel(r, 137, 121, 0.004, "round", **kw)  # wall's top outer edge
+    assert out["follows_edits"] and out["convex"]
+    gesture.pull(r, 137, 220, 0.004, **kw)  # thicken the wall by 4 mm towards +x
+    # the fillet moved with the wall face: material in the new corner, none left at the old one
+    assert r.distance(np.array([[-0.0435, 0.0, 0.0075]]))[0] < 0
+    assert r.distance(np.array([[-0.0445, 0.0, 0.0595]]))[0] > 0  # new top edge rounded
+    assert r.distance(np.array([[-0.0482, 0.0, 0.0595]]))[0] < 0  # old edge position is solid, no void
+
+
+def test_mcp_tool_errors_reach_the_agent():
+    from splatchar.mcp_server import _reporting
+
+    def boom(path: str) -> dict:
+        raise ValueError("nothing under that pixel")
+
+    from mcp.server.mcpserver.exceptions import ToolError
+
+    with pytest.raises(ToolError, match="nothing under that pixel"):
+        _reporting(boom)("x")

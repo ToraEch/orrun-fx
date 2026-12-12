@@ -33,7 +33,7 @@ import numpy as np
 from . import sdf
 from .cage import Cage, MeshField
 
-SHAPES = {"box", "sphere", "cylinder", "torus", "capsule", "cone", "profile", "cage"}
+SHAPES = {"box", "sphere", "cylinder", "torus", "capsule", "cone", "profile", "cage", "halfspace", "edge"}
 BOOLEANS = {"union", "intersect", "subtract"}
 MODIFIERS = {"groove", "shell", "offset", "mirror", "array", "radial", "displace"}
 KINDS = SHAPES | BOOLEANS | MODIFIERS
@@ -335,6 +335,11 @@ class Recipe:
             return sdf.capsule(q, n["a"], n["b"], n["radius"])
         if k == "cone":
             return sdf.cone(q, n["radius1"], n["radius2"], n["height"])
+        if k == "halfspace":
+            nn = np.asarray(n["normal"], np.float64)
+            return q @ (nn / np.linalg.norm(nn)) - float(n.get("offset", 0.0))
+        if k == "edge":
+            return self._edge_field(n, q)
         if k == "profile":
             if n.get("mode", "extrude") == "revolve":
                 return sdf.revolve(q, n["points"])
@@ -348,6 +353,65 @@ class Recipe:
                 self._cache[key] = mf
             return mf(q)
         raise RecipeError(f"unknown shape {k!r}")
+
+    # ------------------------------------------------------------ edges that follow their faces
+
+    def face_plane(self, ref: dict) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """A box face (or cylinder cap) named {shape, face: "+x" ... "-z"} as it is now: outward normal,
+        a point on it, and its two in-plane half-extent vectors (rectangle; caps give a square)."""
+        n = self.nodes[ref["shape"]]
+        face = ref["face"]
+        ax, sgn = "xyz".index(face[1]), (1.0 if face[0] == "+" else -1.0)
+        t = n.get("transform") or {}
+        R = sdf.rotation_matrix(t["rotate"]) if "rotate" in t else np.eye(3)
+        s = float(t.get("scale", 1.0))
+        off = np.asarray(t.get("translate", (0, 0, 0)), np.float64) + np.asarray(ref.get("offset", (0, 0, 0)))
+        if n["kind"] == "box":
+            h = 0.5 * np.asarray(n["size"], np.float64)
+        elif n["kind"] == "cylinder" and ax == 2:
+            h = np.array([n["radius"], n["radius"], 0.5 * n["height"]], np.float64)
+        else:
+            raise RecipeError(f"edge: {ref['shape']} face {face} is not a flat box face or cylinder cap")
+        e = np.zeros(3)
+        e[ax] = sgn
+        others = [i for i in range(3) if i != ax]
+        u, v = np.zeros(3), np.zeros(3)
+        u[others[0]], v[others[1]] = h[others[0]], h[others[1]]
+        normal = -(R @ e) if ref.get("inside") else R @ e  # inside: the face of a cutter, seen from the cut
+        return normal, off + s * (R @ (e * h)), s * (R @ u), s * (R @ v)
+
+    def edge_geometry(self, n: dict):
+        """Edge line between the two referenced faces, as they are now: point E, direction d, normals and
+        the run [s0, s1] along d where both faces exist."""
+        (n0, p0, u0, v0), (n1, p1, u1, v1) = (self.face_plane(f) for f in n["faces"])
+        d = np.cross(n0, n1)
+        if np.linalg.norm(d) < 1e-9:
+            raise RecipeError("edge: the two faces are parallel")
+        d /= np.linalg.norm(d)
+        E = np.linalg.solve(np.stack([n0, n1, d]), np.array([n0 @ p0, n1 @ p1, d @ (0.5 * (p0 + p1))]))
+        spans = []
+        for p, u, v in ((p0, u0, v0), (p1, u1, v1)):
+            c = np.array([(p + a * u + b * v - E) @ d for a in (-1, 1) for b in (-1, 1)])
+            spans.append((c.min(), c.max()))
+        s0, s1 = max(spans[0][0], spans[1][0]), min(spans[0][1], spans[1][1])
+        return E, d, n0, n1, s0, s1
+
+    def _edge_field(self, n: dict, p: np.ndarray) -> np.ndarray:
+        E, d, n0, n1, s0, s1 = self.edge_geometry(n)
+        r, mode = float(n["radius"]), n.get("mode", "round")
+        h0, h1 = (p - E) @ n0, (p - E) @ n1
+        if n.get("convex", True):
+            body = np.maximum(np.maximum(h0, h1), -sdf.intersect(h0, h1, mode, r))
+            inward = -(n0 + n1)
+        else:
+            body = np.maximum(sdf.union(h0, h1, mode, r), -np.minimum(h0, h1))
+            inward = n0 + n1
+        inward = inward / np.linalg.norm(inward)
+        w = np.cross(d, inward)
+        q = p - (E + 0.5 * (s0 + s1) * d)
+        local = np.stack([q @ d, q @ inward, q @ w], 1)
+        box = sdf.box(local, [max(s1 - s0, 1e-9), 4.0 * r, 4.0 * r])
+        return np.maximum(body, box)
 
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
         """Conservative axis-aligned bounds, following the tree: cutters add nothing, intersections clip."""
@@ -423,12 +487,19 @@ class Recipe:
     def _node_bounds_local(self, nid: str) -> tuple[np.ndarray, np.ndarray]:
         n = self.nodes[nid]
         k = n["kind"]
+        if k == "edge":
+            E, d, n0, n1, s0, s1 = self.edge_geometry(n)
+            r = 2.0 * float(n["radius"])
+            a, b = E + s0 * d, E + s1 * d
+            return np.minimum(a, b) - 1.5 * r, np.maximum(a, b) + 1.5 * r
         if k in SHAPES:
             w = _to_world(_local_corners(n), n.get("transform"))
             return w.min(0), w.max(0)
         if k in ("union",):
             bs = [self._node_bounds(c) for c in n["children"]]
-            r = float(n.get("radius", 0.0))
+            # only a smooth union can bulge past its parts (by at most radius / 4); round and chamfer
+            # blends add material inside the corner between them
+            r = 0.25 * float(n.get("radius", 0.0)) if n.get("blend", "sharp") == "smooth" else 0.0
             return np.min([b[0] for b in bs], 0) - r, np.max([b[1] for b in bs], 0) + r
         if k == "intersect":
             bs = [self._node_bounds(c) for c in n["children"]]
@@ -488,7 +559,7 @@ def check_node(node_id: str, n: dict, existing: dict) -> None:
         "cage": ["cage"], "union": ["children"], "intersect": ["children"], "subtract": ["children"],
         "groove": ["children", "depth", "width"], "shell": ["child", "thickness"], "offset": ["child", "amount"],
         "mirror": ["child"], "array": ["child", "count", "step"], "radial": ["child", "count"],
-        "displace": ["child", "amplitude", "scale"],
+        "displace": ["child", "amplitude", "scale"], "halfspace": ["normal"], "edge": ["faces", "radius"],
     }[kind]  # fmt: skip
     missing = [r for r in req if r not in n]
     if missing:
@@ -498,6 +569,21 @@ def check_node(node_id: str, n: dict, existing: dict) -> None:
     if kind in BOOLEANS and n.get("blend", "sharp") not in ("sharp", "smooth", "round", "chamfer"):
         raise RecipeError(f"{node_id}: blend must be sharp, smooth, round or chamfer")
     _check_params(node_id, n)
+    if kind == "edge":
+        fs = n["faces"]
+        if not (isinstance(fs, list) and len(fs) == 2 and all(isinstance(f, dict) for f in fs)):
+            raise RecipeError(f"{node_id}: faces must be two {{shape, face}} references")
+        for f in fs:
+            if f.get("shape") not in existing:
+                raise RecipeError(f"{node_id}: face shape {f.get('shape')!r} does not exist")
+            if f.get("face") not in ("+x", "-x", "+y", "-y", "+z", "-z"):
+                raise RecipeError(f"{node_id}: face must be one of +x -x +y -y +z -z")
+        try:
+            Recipe(nodes={**existing, node_id: n}).edge_geometry(n)
+        except (RecipeError, KeyError, np.linalg.LinAlgError) as e:
+            raise RecipeError(f"{node_id}: {e}") from e
+        if n.get("mode", "round") not in ("round", "chamfer"):
+            raise RecipeError(f"{node_id}: mode must be round or chamfer")
     if kind == "cage":
         c = Cage.from_dict(n["cage"])
         if c.open_edges():
@@ -506,8 +592,8 @@ def check_node(node_id: str, n: dict, existing: dict) -> None:
 
 _POSITIVE = {"radius", "height", "major", "minor", "depth", "thickness", "scale", "width", "count"}
 _NONNEG = {"round", "radius1", "radius2"}
-_NUMBERS = _POSITIVE | _NONNEG | {"amount", "amplitude"}
-_VEC3 = {"size", "a", "b", "step"}
+_NUMBERS = _POSITIVE | _NONNEG | {"amount", "amplitude", "offset"}
+_VEC3 = {"size", "a", "b", "step", "normal"}
 
 
 def _num(x) -> bool:
@@ -531,6 +617,8 @@ def _check_params(node_id: str, n: dict) -> None:
         elif k in _VEC3:
             if not (isinstance(v, (list, tuple)) and len(v) == 3 and all(_num(x) for x in v)):
                 raise RecipeError(f"{node_id}: {k} must be [x, y, z] numbers, got {v!r}")
+            if k == "normal" and not np.linalg.norm(np.asarray(v, np.float64)) > 0:
+                raise RecipeError(f"{node_id}: normal must not be zero")
             if k == "size" and min(v) <= 0:
                 raise RecipeError(f"{node_id}: size must be positive, got {v!r}")
     if "axis" in n and n["axis"] not in (0, 1, 2):
@@ -605,6 +693,8 @@ def _local_corners(n: dict) -> np.ndarray:
             lo = np.array([v[:, 0].min(), v[:, 1].min(), -0.5 * n["depth"]])
             hi = np.array([v[:, 0].max(), v[:, 1].max(), 0.5 * n["depth"]])
         return np.array([[x, y, z] for x in (lo[0], hi[0]) for y in (lo[1], hi[1]) for z in (lo[2], hi[2])])
+    elif k == "halfspace":  # unbounded: only meaningful under an intersect (or as a cutter)
+        h = np.full(3, 1.0e3)
     elif k == "cage":
         v = np.asarray(n["cage"]["verts"], np.float64)
         lo, hi = v.min(0), v.max(0)

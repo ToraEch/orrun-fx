@@ -25,6 +25,7 @@ Shapes (centred at the origin before the transform):
   profile {points: [[x,y],...] closed polygon, any winding, concave ok; mode: extrude {depth} along Z centred, round
           | revolve: points are [r, z], revolved around Z}
   cage {cage: {verts, faces, creases}, levels}  use model_cage_new and model_cage_edit
+  halfspace {normal: [x,y,z], offset}  everything below the plane dot(p, normal) = offset; use under intersect
 Operations:
   union | intersect {children: [...], blend: sharp|smooth|round|chamfer, radius}
   subtract {children: [base, cutter, ...], blend, radius}   blends shape only the seams between children
@@ -34,7 +35,10 @@ Operations:
   mirror {child, axis: 0|1|2}  mirrors the positive side onto the negative side
   array {child, count, step: [x,y,z]}  copies at i*step     radial {child, count, axis: 0|1|2}  copies around the axis
   displace {child, pattern: knurl|ripples|bumps, amplitude, scale}
-An operation added on top of the current root becomes the new root (or pass make_root)."""
+An operation added on top of the current root becomes the new root (or pass make_root).
+Gestures edit what you see instead of the tree: model_pull (move a face), model_bevel (round or chamfer the edge
+under a pixel), model_cut (cut a slot along pixels). Each writes ordinary nodes, is one undo step, and says what
+it changed, so every gesture stays editable afterwards with model_set."""
 
 
 def _load(path: str) -> Recipe:
@@ -216,23 +220,34 @@ def model_render(
     zoom: float = 1.0,
     by_shape: bool = False,
     supersample: int = 1,
+    gpu: bool = False,
+    frame: list | None = None,
 ) -> dict:
-    """Render the exact field to a PNG (CPU sphere tracing; true sharp edges). by_shape tints each shape.
-    Views: front, back, left, right, top, three_quarter. supersample=2 anti-aliases fine detail."""
-    from .view import render
+    """Render the exact field to a PNG (sphere tracing; true sharp edges). by_shape tints each shape.
+    Views: front, back, left, right, top, bottom, three_quarter. supersample=2 anti-aliases fine detail.
+    gpu=True traces with Warp (primitives and operations only; cages and profiles stay on the CPU).
+    Returns the frame the view was fitted to: pass it to model_pick and the gestures so pixels from this
+    image stay valid after edits change the model's size (or pass it back here to keep the camera still)."""
+    from .view import frame_of, render
 
     t = time.time()
-    render(_load(path), out, view=view, size=size, zoom=zoom, by_shape=by_shape, supersample=supersample)
-    return {"image": str(out), "seconds": round(time.time() - t, 2)}
+    r = _load(path)
+    lo, hi = frame_of(r, frame)
+    fr = [[float(v) for v in lo], [float(v) for v in hi]]
+    render(r, out, view=view, size=size, zoom=zoom, by_shape=by_shape, supersample=supersample, gpu=gpu, frame=fr)
+    return {"image": str(out), "frame": fr, "seconds": round(time.time() - t, 2)}
 
 
 @command
-def model_pick(path: str, x: float, y: float, view: str = "three_quarter", size: int = 512, zoom: float = 1.0) -> dict:
-    """What is under pixel (x, y) of a model_render with the same view, size and zoom: the shape id
+def model_pick(
+    path: str, x: float, y: float, view: str = "three_quarter", size: int = 512, zoom: float = 1.0,
+    frame: list | None = None,
+) -> dict:  # fmt: skip
+    """What is under pixel (x, y) of a model_render with the same view, size, zoom and frame: the shape id
     (cage, primitive or cutter) to edit, and the point and normal hit."""
     from .view import pick_pixel
 
-    return pick_pixel(_load(path), x, y, view=view, size=size, zoom=zoom)
+    return pick_pixel(_load(path), x, y, view=view, size=size, zoom=zoom, frame=frame)
 
 
 @command
@@ -334,16 +349,23 @@ def _components(nv: int, f: np.ndarray) -> int:
 
 
 @command
-def model_export_mesh(path: str, out: str, voxel: float = 0.0, sharp: bool = True) -> dict:
+def model_export_mesh(path: str, out: str, voxel: float = 0.0, sharp: bool = True, gpu: bool = False) -> dict:
     """Export a closed triangle mesh (OBJ) at any resolution. sharp=True keeps hard edges (dual
-    contouring); sharp=False is the rounded surface-nets baseline."""
+    contouring); sharp=False is the rounded surface-nets baseline. gpu=True samples the field with
+    Warp (primitives and operations only; cages and profiles stay on the CPU)."""
     from .contour import contour
 
     r = _load(path)
     lo, hi = r.bounds()
     voxel = voxel or float(np.max(hi - lo)) / 200.0
     t = time.time()
-    v, f = contour(r.distance, r.gradient, lo, hi, voxel, mode="sharp" if sharp else "smooth")
+    dist, grad = r.distance, r.gradient
+    if gpu:
+        from .gpu import GpuField
+
+        g = GpuField(r)
+        dist, grad = g.distance, g.gradient
+    v, f = contour(dist, grad, lo, hi, voxel, mode="sharp" if sharp else "smooth")
     write_obj(out, v, f)
     return {
         "mesh": str(out),
@@ -413,3 +435,50 @@ def write_ply(path, s, albedo) -> Path:
 
 
 __all__ = [k for k in dir() if k.startswith("model_")] + ["SHAPES"]
+
+
+@command
+def model_pull(
+    path: str, x: float, y: float, distance: float, view: str = "three_quarter", size: int = 512, zoom: float = 1.0,
+    frame: list | None = None,
+) -> dict:  # fmt: skip
+    """Gesture: move the face under pixel (x, y) of a model_render (same view, size, zoom) by distance metres
+    along its outward normal (negative pushes in). Resizes the shape that owns the face, cutters included."""
+    from .gesture import pull
+
+    r = _load(path)
+    out = pull(r, x, y, distance, view=view, size=size, zoom=zoom, frame=frame)
+    r.save(path)
+    return {**out, **_summary(r)}
+
+
+@command
+def model_bevel(
+    path: str, x: float, y: float, radius: float, mode: str = "round", view: str = "three_quarter",
+    size: int = 512, zoom: float = 1.0, frame: list | None = None,
+) -> dict:  # fmt: skip
+    """Gesture: round (mode=round) or chamfer the sharp edge under pixel (x, y) by radius metres. Click on or
+    right next to the edge. A seam between two shapes (a drilled hole's rim) gets the blend for that cutter;
+    a straight edge of one shape is bevelled alone, other edges stay sharp."""
+    from .gesture import bevel
+
+    r = _load(path)
+    out = bevel(r, x, y, radius, mode=mode, view=view, size=size, zoom=zoom, frame=frame)
+    r.save(path)
+    return {**out, **_summary(r)}
+
+
+@command
+def model_cut(
+    path: str, stroke: list, width: float, depth: float, view: str = "three_quarter", size: int = 512,
+    zoom: float = 1.0, frame: list | None = None,
+) -> dict:  # fmt: skip
+    """Gesture: cut a slot width metres wide and depth deep along a stroke of pixels [[x, y], ...] drawn on a
+    model_render (same view, size, zoom). Sharp walls, round ends; bevel the rim afterwards with model_bevel.
+    A single pixel [[x, y]] drills a round hole of diameter width, depth deep, along the surface normal."""
+    from .gesture import cut
+
+    r = _load(path)
+    out = cut(r, stroke, width, depth, view=view, size=size, zoom=zoom, frame=frame)
+    r.save(path)
+    return {**out, **_summary(r)}

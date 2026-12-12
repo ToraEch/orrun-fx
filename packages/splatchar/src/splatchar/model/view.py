@@ -92,21 +92,29 @@ def trace(recipe, o, d, far: float, steps: int = 200, eps: float = 2e-5):
 
 def render(
     recipe, path=None, view="three_quarter", size: int = 512, zoom: float = 1.0, by_shape: bool = False,
-    color=(0.78, 0.79, 0.82), supersample: int = 1,
+    color=(0.78, 0.79, 0.82), supersample: int = 1, gpu: bool = False, frame=None,
 ) -> np.ndarray:  # fmt: skip
+    """gpu=True traces and shades with the Warp field (model.gpu); same image within float32."""
     if supersample > 1:
-        big = render(recipe, None, view, size * supersample, zoom, by_shape, color)
+        big = render(recipe, None, view, size * supersample, zoom, by_shape, color, gpu=gpu, frame=frame)
         img = big.reshape(size, supersample, size, supersample, 3).mean((1, 3))
         if path:
             write_png(path, img ** (1 / 2.2))
         return img
-    lo, hi = recipe.bounds()
+    lo, hi = frame_of(recipe, frame)
     o, d, far = rays(view, lo, hi, size, zoom)
-    t, hit = trace(recipe, o, d, far)
+    field = None
+    if gpu:
+        from .gpu import GpuField
+
+        field = GpuField(recipe)
+        t, hit = field.trace(o, d, far)
+    else:
+        t, hit = trace(recipe, o, d, far)
     img = np.tile(BACKGROUND, (size * size, 1))
     if hit.any():
         p = o[hit] + t[hit, None] * d[hit]
-        n = recipe.gradient(p)
+        n = field.gradient(p) if field else recipe.gradient(p)
         fwd = d[0]
         _, up, right, *_ = camera(view, lo, hi, size, zoom)
         key = -fwd * 0.5 + up * 0.65 - right * 0.55
@@ -150,9 +158,20 @@ def pick(recipe, origin, direction) -> dict:
     }
 
 
-def pick_pixel(recipe, x: float, y: float, view="three_quarter", size: int = 512, zoom: float = 1.0) -> dict:
-    """Pick at pixel (x, y) of a ``render`` with the same view, size and zoom."""
-    lo, hi = recipe.bounds()
+def frame_of(recipe, frame=None):
+    """The box a view is fitted to: ``frame`` ([lo, hi], as ``render`` reports it) or the model's bounds.
+    Passing a render's frame back keeps pixel coordinates valid after edits change the bounds."""
+    if frame is not None:
+        lo, hi = np.asarray(frame[0], np.float64), np.asarray(frame[1], np.float64)
+        return lo, hi
+    return recipe.bounds()
+
+
+def pick_pixel(
+    recipe, x: float, y: float, view="three_quarter", size: int = 512, zoom: float = 1.0, frame=None
+) -> dict:
+    """Pick at pixel (x, y) of a ``render`` with the same view, size, zoom (and frame)."""
+    lo, hi = frame_of(recipe, frame)
     fwd, up, right, center, radius, extent = camera(view, lo, hi, size, zoom)
     sx = (x + 0.5) / size * 2 - 1
     sy = -((y + 0.5) / size * 2 - 1)
