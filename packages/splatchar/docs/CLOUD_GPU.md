@@ -17,7 +17,7 @@ A light job estimated at over an hour on a 4090 moves to a faster card (`FAST_GP
 | Secret | Status | What |
 | --- | --- | --- |
 | `RUNPOD_API_KEY` | Added 11 December 2026 | RunPod API key with pods: write |
-| `GH_RUNNER_PAT` | **Still needed** | Fine-grained GitHub token for this repository only, permission "Administration: Read and write". It registers each pod as a one-job runner and checks whether a local runner is free |
+| `GH_RUNNER_PAT` | Added 11 December 2026 | Fine-grained GitHub token for this repository only, permission "Administration: Read and write". It registers each pod as a one-job runner and checks whether a local runner is free |
 
 Without `GH_RUNNER_PAT` the workflow skips GPU jobs with a notice instead of failing.
 
@@ -25,6 +25,10 @@ Without `GH_RUNNER_PAT` the workflow skips GPU jobs with a notice instead of fai
 
 - Every push to `main`, and pull requests labelled `gpu`.
 - By hand: Actions, gpu-tests, Run workflow, pick the tier.
+
+## Spike job
+
+`gpu-spike` (`.github/workflows/gpu-spike.yml`) runs the phase 1 spike on a pod: it installs torch, gsplat and Meta's `mhr` package on the CUDA devel image (gsplat compiles its kernels on first use), downloads MHR's LOD 1 assets, checks the loader against Meta's model, then runs `splatchar run-stretch-spike --render yes`. Results are the `spike-results` artifact. It runs on pull requests labelled `gpu-spike` and by hand.
 
 ## Safety rails
 

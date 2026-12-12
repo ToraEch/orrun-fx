@@ -1,6 +1,6 @@
-# Character package format, v0.1
+# Character package format, v0.2
 
-Status: draft, 11 December 2026. The code in `src/splatchar/` is the reference: `package.py` writes and reads it, `validate.py` checks it, and `splats.py` defines the splat binding maths. Where this page and the code disagree, the tests decide and this page is fixed.
+Status: draft, 12 December 2026 (v0.2 adds field-riding skin: the skin sheet and sheet-bound splats; v0.1 packages still read). The code in `src/splatchar/` is the reference: `package.py` writes and reads it, `validate.py` checks it, and `splats.py` defines the splat binding maths. Where this page and the code disagree, the tests decide and this page is fixed.
 
 ## Why it looks like this
 
@@ -26,7 +26,7 @@ Choices are made for the best splat character first. InsideOut's package layout 
     geo.usda               body mesh (rest pose) and collision proxy
     rig.usda               UsdSkel skeleton and skin weights
     anatomy.usda           muscles; fat thickness on the body          (optional)
-    splats.usda            skin surfels and fuzz Gaussians             (optional)
+    splats.usdc            skin surfels and fuzz Gaussians, binary     (optional; .usda in v0.1)
     looks.usda             appearance sources, e.g. UDIM textures       (optional, not written yet)
 ```
 
@@ -45,6 +45,7 @@ Choices are made for the best splat character first. InsideOut's package layout 
 | `/<Name>/Geo/Body` (rig layer) | `SkelBindingAPI` | `skel:skeleton`, identity `geomBindTransform`, `jointIndices` and `jointWeights` with up to 8 influences per point, summing to 1 |
 | `/<Name>/Anatomy/Muscles/<muscle>` | `Scope` | See Muscles below |
 | `/<Name>/Anatomy/Joints/<joint>` | `Scope` | Optional. Degrees of freedom and limits, see Joints below |
+| `/<Name>/Geo/SkinSheet` | `Points`, purpose `guide` | v0.2 field-riding skin particles, see Skin sheet below |
 | `/<Name>/Anatomy/Organs/<organ>` | `Scope` | Optional. Soft volumes under the muscles, see Organs below |
 | `/<Name>/Anatomy/Fat` | `Scope` | Optional. Fat layer of the field body, see Fat below |
 | `/<Name>/Splats/Skin` | `ParticleField` with `ParticleFieldKernelGaussianSurfletAPI` | Skin surfels, see Splats below |
@@ -52,7 +53,7 @@ Choices are made for the best splat character first. InsideOut's package layout 
 
 ## Skeleton
 
-- Joint names come from the body model and are recorded in `splatchar:bodyModel`. For `anny`, the 104 joints in `src/splatchar/data/anny_skeleton.json` (Anny's default rig, CC0 data, the same set InsideOut builds). The MHR joint list is added with the MHR loader.
+- Joint names come from the body model and are recorded in `splatchar:bodyModel`. For `anny`, the 104 joints in `src/splatchar/data/anny_skeleton.json` (Anny's default rig, CC0 data, the same set InsideOut builds). For `mhr`, MHR's own 127 joints (`body_world`, `root`, `l_uparm`, ...) in MHR's order, read from its `rig.npz` by `src/splatchar/mhr.py`; bind matrices are MHR's inverse bind pose, inverted and converted to metres and Z up.
 - Names are sanitised for USD by replacing anything outside `[A-Za-z0-9_]` with `_` (`upperarm01.L` becomes `upperarm01_L`).
 - Matrices are stored the USD way (row vectors). In our numpy code they are column-vector matrices, `M @ p`; the writer transposes.
 - Creatures may add joints. The validator only warns about names outside the reference list.
@@ -144,13 +145,51 @@ Also on each splat prim: `splatchar:kernel` (`surfel` or `gaussian`), the relati
 
 GPU and torch implementations (Warp, gsplat) must match `splatchar.splats.pose` within 1e-5 m.
 
+## Skin sheet and field-riding splats (v0.2)
+
+Skin can ride the anatomy field instead of a mesh. The skin is a sheet of particles with no faces: the fat and skin solver holds each one at its rest fat depth on the combined field of bones, muscles and fat, lets it slide along the surface, and pulls it back toward its rest point (its skinned anchor pushed to that depth) so painted detail does not drift. The body mesh is then only the target shape the sheet was seeded from, and the source of collision proxies and previews.
+
+`/<Name>/Geo/SkinSheet` is a `Points` prim:
+
+| Attribute | Type | Meaning |
+| --- | --- | --- |
+| `points`, `normals` | point3f[], normal3f[] (vertex) | Rest particle positions and unit rest normals (the field gradient) |
+| `primvars:splatchar:sheet:edges` | int2[], constant | Neighbour pairs for the sheet's springs: rest k-nearest neighbours (k = 8), symmetrised, never across sheets; rest lengths come from the rest points |
+| `primvars:splatchar:sheet:fatDepth` | float, vertex | Rest signed distance to the muscle and bone field, metres (optional) |
+| `primvars:splatchar:sheet:pinned` | bool, vertex | Particles the solver must not move (optional) |
+| `SkelBindingAPI` (rig layer) | | Anchor skin weights, up to 8 per particle, like the body |
+
+A splat prim says how it is bound with `splatchar:bind:mode`: `triangle` (the v0.1 binding above, and the meaning when the attribute is absent) or `sheet`. Sheet-bound splats replace the triangle primvars with:
+
+| Primvar | Type | Meaning |
+| --- | --- | --- |
+| `splatchar:bind:particles` | int[], elementSize K | Sheet particle ids (K = 8) |
+| `splatchar:bind:weights` | float[], elementSize K | Gaussian weights of those particles, >= 0, sum 1 |
+| `splatchar:bind:restDelta` | float3 | Rest position minus the weighted rest centroid of the particles |
+| `splatchar:bind:restOrientation` | quatf | Rest orientation in world space; its z axis is the weighted rest normal |
+| `splatchar:bind:localScale` | float3 | As for triangle binding; z is 0 for surfels |
+
+and a relationship `splatchar:bind:sheet` to `Geo/SkinSheet`. Material primvars are the same in both modes.
+
+**Posing a sheet-bound splat** (`splatchar.sheet.pose_sheet_splats` is the reference). From the posed particle positions `x` and normals `n` (the solver's smoothed field normals):
+
+1. Weighted centroids `Xc`, `xc` and normals `n0`, `n1` of the splat's particles.
+2. Tangent offsets `dX = T0 (X_i - Xc)`, `dx = T1 (x_i - xc)` (T projects onto the plane of the normal).
+3. Deformation gradient `F = (sum w dx dX^T + n1 n0^T) (sum w dX dX^T + n0 n0^T)^-1`: stretch and shear of the sheet, normal to normal.
+4. Position `xc + F restDelta`; surfel axes `F R0 S`, laid in the posed tangent plane and orthogonalised as for triangles; `stretch = sqrt(area ratio)` as before.
+
+On a flat patch any affine deformation is reproduced exactly.
+
 ## Versions
 
-`versions.json` has `format`, `formatVersion`, `character` and a list of `versions`. Each entry records number, version, date, note, files, breaking changes and a fingerprint: body topology hash, point count, joint names, muscle names, skin and fuzz splat counts. A new version is breaking if the topology changes (bindings and weights would no longer line up), a joint or muscle is removed or renamed, or joint order changes. Breaking versions are refused unless allowed.
+`versions.json` has `format`, `formatVersion`, `character` and a list of `versions`. Each entry records number, version, date, note, files, breaking changes and a fingerprint: body topology hash, point count, joint names, muscle names, skin and fuzz splat counts. A new version is breaking if the topology changes (bindings and weights would no longer line up), a joint or muscle is removed or renamed, or joint order changes. Breaking versions are refused unless allowed. The fingerprint also records the sheet particle count.
 
-## Not in v0.1 yet
+## MHR bodies
+
+`splatchar.mhr` loads MHR's converted release assets (`rig.npz`, `lod<N>.npz`) with numpy alone and matches Meta's torch model to under 1e-5 m. MHR is centimetres, Y up, facing +Z; on load points and matrices are rotated +90 degrees about X, scaled by 0.01 and lifted so the lowest rest point is on Z = 0. MHR's zero pose is already an A-pose (upper arms about 48 degrees below horizontal), so it is the rest pose. Pose correctives are not baked into the rest mesh. Faces are triangles, so `bind:triangle` uses MHR's own faces.
+
+## Not in v0.2 yet
 
 - `looks.usda` with appearance sources (UDIM textures, painted rest-space fields, AI-made views). Fitted material already lives on the splats (`splatchar:albedo`, `roughness`, `specular`, `normal`); capture folders are described in docs/appearance.md.
-- The MHR loader and its joint list; conversion from MHR's centimetres and Y up on load.
 - Import and export of PLY and SPZ splats, and static glTF `KHR_gaussian_splatting`.
 - Animation layers and simulation caches (fat and skin results), and their hand-off to Orrun FX.

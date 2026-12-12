@@ -461,6 +461,94 @@ def render_body(path: str, out_png: str, poses: str = "", view: str = "front", s
 
 
 @command
+def create_mhr_character(
+    out_dir: str,
+    name: str = "MHRBody",
+    lod: int = 1,
+    splats: int = 200000,
+    binding: str = "sheet",
+    assets: str = "",
+    note: str = "",
+) -> dict:
+    """Publish Meta's MHR body (A-pose, metres, Z up) with skin surfels as a new package version.
+
+    ``binding``: "sheet" (field-riding: surfels on skin-sheet particles, format v0.2) or "triangle"
+    (surfels on the body mesh triangles). Needs the MHR assets (rig.npz, lod<N>.npz):
+    ``pip install mhr && mhr-download-assets --lod 1``, then pass their folder as ``assets`` or set
+    MHR_ASSETS."""
+    from .mhr import MHRModel
+    from .package import publish
+    from .surfels import seed_surfels
+
+    if binding not in ("sheet", "triangle"):
+        raise ValueError("binding must be 'sheet' or 'triangle'")
+    m = MHRModel.load(assets or None, int(lod))
+    ch = m.character(name)
+    if int(splats) > 0:
+        ch.splats = seed_surfels(ch.body.points, m.faces, int(splats))
+        if binding == "sheet":
+            from .sheet import bind_to_sheet, seed_sheet
+            from .splats import quat_to_matrix, rest_world
+
+            ch.sheet = seed_sheet(ch.body.points, m.faces, 0.008, ch.body.joint_indices, ch.body.joint_weights)
+            pos, quat, scale = rest_world(ch.body.points, ch.splats)
+            s = ch.splats
+            ch.splats = bind_to_sheet(
+                ch.sheet,
+                pos,
+                quat_to_matrix(quat)[:, :, 2],
+                scale,
+                s.opacity,
+                s.albedo,
+                roughness=s.roughness,
+                specular=s.specular,
+            )
+    pub = publish(ch, out_dir, note=note or f"MHR LOD {lod} body, {binding} binding")
+    return {
+        "path": str(pub.path),
+        "version": pub.version,
+        "points": len(ch.body.points),
+        "joints": len(ch.skeleton.joints),
+        "splats": len(ch.splats) if ch.splats is not None else 0,
+        "binding": binding,
+        "sheet_particles": len(ch.sheet) if ch.sheet is not None else 0,
+        "height_cm": ch.measurements["height_cm"],
+        "arm_angle_deg": round(m.arm_angle_deg(), 2),
+    }
+
+
+@command
+def run_stretch_spike(out_dir: str, splats: int = 200000, lod: int = 1, assets: str = "", render: str = "auto") -> dict:
+    """Phase 1 gate: surfels on the MHR body under 1.5x skin stretch; reports holes and smearing.
+
+    ``render``: "auto" renders with gsplat when CUDA is available, "yes" requires it, "no" skips it."""
+    from . import spike
+
+    report = spike.run(out_dir, n_splats=int(splats), lod=int(lod), assets=assets or None)
+    want = render.lower()
+    if want != "no":
+        try:
+            import torch
+
+            cuda = torch.cuda.is_available()
+        except ImportError:
+            cuda = False
+        if cuda:
+            from .render import render_spike
+
+            setup = spike.mhr_setup(int(splats), int(lod), assets or None)
+            report["render"] = render_spike(setup, f"{out_dir}/images")
+        elif want == "yes":
+            raise RuntimeError("render='yes' needs torch with CUDA and gsplat")
+    summary = {k: v for k, v in report.items() if k != "cases"}
+    summary["cases"] = {
+        k: {"bound": v["bound"], "naive_hole_fraction": v["naive"]["hole_fraction"]} for k, v in report["cases"].items()
+    }
+    summary["ok"] = report["pass"]
+    return summary
+
+
+@command
 def list_commands() -> dict:
     """List every command with its parameters."""
     return {"commands": describe()}

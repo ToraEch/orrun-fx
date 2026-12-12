@@ -13,7 +13,8 @@ from pxr import Usd, UsdGeom, UsdSkel, UsdVol
 from . import conventions as C
 from .anatomy import PROFILES
 from .issues import Issue
-from .package import read_splats
+from .package import read_sheet, read_splats, sheet_rest_world
+from .sheet import SheetSplats
 from .skeleton import anny_joint_names
 from .splats import rest_world
 
@@ -41,6 +42,9 @@ def validate_stage(stage: Usd.Stage) -> list[Issue]:
     fmt = root.GetAttribute(f"{C.NS}:format")
     if not fmt or fmt.Get() != C.FORMAT:
         err("format", rp, f"missing {C.NS}:format = {C.FORMAT!r}")
+    fv = root.GetAttribute(f"{C.NS}:formatVersion")
+    if fv and fv.Get() not in C.READABLE_FORMAT_VERSIONS:
+        warn("format_version", rp, f"format version {fv.Get()!r} is newer than this reader ({C.FORMAT_VERSION})")
 
     body_prim = stage.GetPrimAtPath(rp.AppendPath(f"{C.GEO}/{C.BODY}"))
     if not body_prim or not body_prim.IsA(UsdGeom.Mesh):
@@ -171,6 +175,9 @@ def _check_splats(stage, sp, name, kernel, points, err, warn):
         err("splat_kernel", sp.GetPath(), f"{name} splats must use the {kernel} kernel, not {s.kernel}")
     if kernel == C.KERNEL_SURFEL and not sp.HasAPI(UsdVol.ParticleFieldKernelGaussianSurfletAPI):
         err("splat_kernel", sp.GetPath(), "skin surfels must apply ParticleFieldKernelGaussianSurfletAPI")
+    if isinstance(s, SheetSplats):
+        _check_sheet_splats(stage, sp, s, rest, err, warn)
+        return
     n = len(s)
     arrays = [
         ("barycentric", s.barycentric),
@@ -215,6 +222,58 @@ def _check_splats(stage, sp, name, kernel, points, err, warn):
     expect, _, _ = rest_world(rest, s)
     if len(pos) != n or np.abs(pos - expect).max() > 1e-4:
         err("splat_rest_mismatch", sp.GetPath(), "rest positions do not match the binding on the body")
+
+
+def _check_sheet_splats(stage, sp, s: SheetSplats, rest, err, warn):
+    """v0.2 sheet binding: particle ids in range, weights sum to 1, rest positions agree, the sheet is sane."""
+    path = sp.GetPath()
+    sheet = read_sheet(stage)
+    P = len(rest)
+    n = len(s)
+    arrays = [
+        ("weights", s.weights),
+        ("restDelta", s.rest_delta),
+        ("restOrientation", s.rest_orientation),
+        ("localScale", s.local_scale),
+        ("opacity", s.opacity),
+        ("albedo", s.albedo),
+        ("roughness", s.roughness),
+        ("specular", s.specular),
+    ]
+    wrong = [k for k, v in arrays if v is not None and len(v) != n]
+    if wrong:
+        err("splat_sizes", path, f"arrays disagree with {n} splats: {', '.join(wrong)}")
+        return
+    if n == 0:
+        warn("no_splats", path, "splat prim is empty")
+        return
+    if s.particles.min() < 0 or s.particles.max() >= P:
+        err("splat_particle", path, "binding particle index out of range")
+        return
+    if (s.weights < -1e-6).any() or (np.abs(s.weights.sum(1) - 1) > 1e-4).any():
+        err("splat_weights", path, "particle weights must be >= 0 and sum to 1")
+    if (s.local_scale[:, :2] <= 0).any() or (s.local_scale[:, 2] != 0).any():
+        err("splat_scale", path, "surfel scales must be positive in x and y and exactly 0 in z")
+    if (s.opacity < 0).any() or (s.opacity > 1).any():
+        err("splat_opacity", path, "opacity must be linear 0..1")
+    if (np.abs(np.linalg.norm(s.rest_orientation, axis=1) - 1) > 1e-3).any():
+        err("splat_orientation", path, "orientations must be unit quaternions")
+    pos = np.asarray(sp.GetAttribute("positions").Get(), np.float64)
+    expect, _, _ = sheet_rest_world(sheet, s)
+    if len(pos) != n or np.abs(pos - expect).max() > 1e-4:
+        err("splat_rest_mismatch", path, "rest positions do not match the binding on the skin sheet")
+    sh_path = path.GetParentPath().GetParentPath().AppendPath(f"{C.GEO}/{C.SKIN_SHEET}")
+    if len(sheet.rest_normals) != P or (np.abs(np.linalg.norm(sheet.rest_normals, axis=1) - 1) > 1e-3).any():
+        err("sheet_normals", sh_path, "every sheet particle needs a unit rest normal")
+    e = sheet.edges
+    if len(e) == 0:
+        err("sheet_edges", sh_path, "the skin sheet has no edges")
+    elif e.min() < 0 or e.max() >= P or (e[:, 0] == e[:, 1]).any():
+        err("sheet_edges", sh_path, "sheet edges must join two different, existing particles")
+    if (np.abs(sheet.joint_weights.sum(1) - 1) > 1e-3).any():
+        err("sheet_weights", sh_path, "sheet anchor skin weights must sum to 1")
+    if sheet.fat_depth is not None and len(sheet.fat_depth) != P:
+        err("sheet_fat_depth", sh_path, "fatDepth needs one value per particle")
 
 
 def validate_path(path) -> list[Issue]:

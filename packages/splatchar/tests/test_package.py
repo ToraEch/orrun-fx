@@ -38,7 +38,7 @@ def test_package_layout_and_conventions(published):
     vdir = pub.path.parent
     assert pub.version == "stub_arm_v001"
     assert sorted(p.name for p in vdir.iterdir()) == sorted(
-        ["stub_arm.usda", "geo.usda", "rig.usda", "anatomy.usda", "splats.usda"]
+        ["stub_arm.usda", "geo.usda", "rig.usda", "anatomy.usda", "splats.usdc"]
     )
     stage = Usd.Stage.Open(str(pub.path))
     assert UsdGeom.GetStageMetersPerUnit(stage) == 1.0

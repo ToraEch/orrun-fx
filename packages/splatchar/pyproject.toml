@@ -18,8 +18,9 @@ dependencies = [
 [project.optional-dependencies]
 mcp = ["mcp>=2.0,<3"]
 gpu = ["warp-lang>=1.10"]
+spike = ["scipy>=1.11"]  # surface coverage metrics; renders also need torch (CUDA) and gsplat
 splat = ["torch>=2.4", "gsplat>=1.5"]  # appearance fitting on the GPU; the RunPod image has both
-dev = ["pytest>=8", "ruff>=0.6", "mcp>=2.0,<3"]
+dev = ["pytest>=8", "ruff>=0.6", "mcp>=2.0,<3", "scipy>=1.11"]
 
 [project.scripts]
 splatchar = "splatchar.cli:main"

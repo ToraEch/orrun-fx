@@ -18,7 +18,7 @@ The main risks are relighting quality under heavy deformation, the lack of a fil
 
 ## Status, architecture and conventions
 
-**Status (11 December 2026):** research and roadmap done; no code yet. Next is the phase 1 spike: 2D Gaussian surfels bound to an MHR body, stored as a USD package.
+**Status (12 December 2026):** phase 1 spike passes its gate on CPU for both bindings, mesh-bound and field-riding (see the scorecard below); package format v0.2 holds both. GPU renders and timing are next.
 
 **Architecture**
 
@@ -197,7 +197,7 @@ The three projects are independent. This one is an untested experiment, so it ow
 
 ## Splats vs polygons scorecard
 
-Polygons lead everything today because no splat character exists yet; the scorecard is updated at each roadmap gate. Hero means photoreal humans in close-up; non-hero means crowd, background, game-style or stylized characters, where speed and cost matter more than the last few percent of realism. Every test runs the same character, poses and lights through both pipelines.
+Polygons lead every row until a test says otherwise; the scorecard is updated at each roadmap gate. Splats are scored in two versions: **mesh-bound** (surfels on the MHR mesh triangles) and **field-riding** (surfels on a skin particle sheet riding the anatomy field). Hero means photoreal humans in close-up; non-hero means crowd, background, game-style or stylized characters, where speed and cost matter more than the last few percent of realism. Every test runs the same character, poses and lights through both pipelines.
 
 | Criterion | Hero photoreal: leader | Non-hero: leader | Test that settles it |
 | --- | --- | --- | --- |
@@ -211,7 +211,18 @@ Polygons lead everything today because no splat character exists yet; the scorec
 | Interop (cloth, engines, editing) | Polygons | Polygons | Can it wear simulated cloth, open in a game engine and be edited by an artist without custom tools |
 | Anatomy correctness | Polygons (untested) | Polygons (untested) | Validator plus a review of 20 random bodies, including extremes and one alien |
 
-**First update due:** at the phase 1 spike gate, which gives first numbers for Render speed and Memory and file size, and an early look at Skin realism. Relighting is scored at the phase 4 gate.
+### Phase 1 update (12 December 2026)
+
+No leader changes yet: no row has been run through both pipelines. What phase 1 measured on the MHR body (LOD 1, 200,000 skin surfels, 2.3 mm sigma; field-riding adds 29,600 sheet particles):
+
+| Measure | Mesh-bound | Field-riding | What it means |
+| --- | --- | --- | --- |
+| 1.5x stretch gate (forearm along; along and around; whole body) | Pass: holes 0.012 to 0.08%, the same as at rest; pattern blur at most 1.04x rest | Pass: the same hole rates; blur at most 1.03x | Stretched skin stays closed and sharp relative to its texture. Surfels that ignore stretch open holes in up to 11% of the skin, so the test is sensitive |
+| Real muscle field (stub arm, 90 degree elbow, biceps 1.27x thicker) | Not applicable: skin follows the mesh | Holes 0.04%, blur 1.04x; rest pull cuts the worst skin slide (99th percentile) from 7.2 to 4.0 mm | Field-riding skin slides over bulging muscle without tearing; the rest pull keeps painted detail in place |
+| Package size, one body | 21 MB | 30 MB | Splats stored binary in v0.2 (64 MB as text in v0.1). A polygon body with a 4K texture set is likely similar or smaller; not yet measured side by side |
+| Render speed and GPU memory | Pending | Pending | gsplat 2DGS at 1080p on a 4090: the GPU job is ready and waits on the `GH_RUNNER_PAT` Actions secret |
+
+Early read: hero photoreal stays open, and the deciding tests are skin realism (phase 4 renders) and relighting. For non-hero characters, file size and render speed decide, and splats have not yet shown they can beat a polygon body plus textures. Between the two splat versions, field-riding matches mesh-bound on every measured test and adds sliding skin, so it is the one to carry forward. Mesh-bound remains as a fallback and as the export path.
 
 ## Sources
 

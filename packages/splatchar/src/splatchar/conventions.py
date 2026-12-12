@@ -9,7 +9,8 @@ A-pose rest. See docs/format/character-package.md for the full spec.
 from __future__ import annotations
 
 FORMAT = "splatchar.package/1"
-FORMAT_VERSION = "0.1"
+FORMAT_VERSION = "0.2"
+READABLE_FORMAT_VERSIONS = ("0.1", "0.2")
 
 METERS_PER_UNIT = 1.0
 UP_AXIS = "Z"
@@ -20,6 +21,7 @@ TIME_CODES_PER_SECOND = 24.0
 
 # Layers of a package, weakest first. The root layer sublayers them strongest first.
 LAYERS = ("geo", "rig", "anatomy", "splats", "looks")
+BINARY_LAYERS = {"splats": "usdc"}  # v0.2: written as binary crate files
 REQUIRED_LAYERS = ("geo", "rig")
 
 # Prim layout under the root /<Name> (a SkelRoot)
@@ -52,6 +54,18 @@ BIND_BARY = "primvars:splatchar:bind:barycentric"  # float3, sums to 1
 BIND_OFFSET = "primvars:splatchar:bind:offset"  # float, metres along the rest normal
 BIND_ORIENT = "primvars:splatchar:bind:localOrientation"  # quatf, in the triangle frame
 BIND_SCALE = "primvars:splatchar:bind:localScale"  # float3, metres, in the triangle frame
+# v0.2: how a splat prim is bound. "triangle" (v0.1, default when absent) or "sheet" (field-riding)
+BIND_MODE = "splatchar:bind:mode"
+BIND_MODE_TRIANGLE = "triangle"
+BIND_MODE_SHEET = "sheet"
+BIND_PARTICLES = "primvars:splatchar:bind:particles"  # int[], elementSize K, skin sheet particle ids
+BIND_WEIGHTS = "primvars:splatchar:bind:weights"  # float[], elementSize K, sum to 1
+BIND_REST_DELTA = "primvars:splatchar:bind:restDelta"  # float3, rest position minus weighted rest centroid
+BIND_REST_ORIENT = "primvars:splatchar:bind:restOrientation"  # quatf, world rest frame, z = rest normal
+SKIN_SHEET = "SkinSheet"  # /<Name>/Geo/SkinSheet: Points prim, the skin particles (v0.2)
+SHEET_EDGES = "primvars:splatchar:sheet:edges"  # int2[], constant: neighbour pairs
+SHEET_FAT_DEPTH = "primvars:splatchar:sheet:fatDepth"  # float, vertex: rest depth in the field, metres
+SHEET_PINNED = "primvars:splatchar:sheet:pinned"  # bool, vertex
 ALBEDO = "primvars:splatchar:albedo"  # color3f, linear ACEScg
 ROUGHNESS = "primvars:splatchar:roughness"  # float, 0..1
 SPECULAR = "primvars:splatchar:specular"  # float, 0..1 (F0 scale, 0.5 = 4% skin default)
