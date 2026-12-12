@@ -94,6 +94,15 @@ kind (which used to check nothing and now raises). `tests/core/test_validate_edg
 and `tests/coupling/test_scheduler_edges.py` pin those down. Mutants that only drop
 `strict=True` from a `zip` survive on purpose: the lengths are already checked.
 
+### The GPU job
+
+The GPU job (4090 or a pod) runs the suite in parallel with `--gpu`, minus tests
+marked `cpu_heavy`: slow tests pinned to `device="cpu"` that the CPU jobs already
+run on every PR (the list is `_CPU_HEAVY` in `tests/conftest.py`). The full sound
+gate on the GPU (~12 minutes on a pod) runs in the nightly step only. Each run
+prints its 30 slowest tests; add a test to `_CPU_HEAVY` or mark it `nightly` when
+it grows past a minute there.
+
 A Hypothesis failure prints the shortest input that breaks the rule and a
 `@reproduce_failure(...)` line that replays it exactly.
 
