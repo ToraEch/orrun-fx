@@ -290,6 +290,11 @@ when a timed snap engages are refused. Not on VBD. Tests: `tests/cloth/test_snap
 and part again, a swinging strap is caught as it passes, a sheet's corner is caught up, a charm hangs from a
 strap until it is let go).
 
+## Instant preview: Orrun Drape
+
+Our own small drape network, trained on our ZOZO sims, previews a garment in well under a second;
+ZOZO still makes the final cloth. See [NEURAL_CLOTH.md](NEURAL_CLOTH.md).
+
 ## Known limits (next milestones)
 
 1. **Stiff leather in VBD.** At 48 substeps and 10 iterations VBD does not fully converge on stiff, light strips: a
