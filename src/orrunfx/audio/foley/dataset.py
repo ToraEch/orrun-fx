@@ -143,7 +143,7 @@ def build(sources: list[str | Path], out_dir: str | Path, max_len: float = 3.0, 
         except DatasetError as e:
             refused.append(str(e))
             continue
-        for f in sorted(folder.rglob("*.wav")):
+        for f in sorted(folder.rglob("*.wav"), key=lambda q: q.relative_to(folder).as_posix()):  # same order on every OS
             txt = f.with_suffix(".txt")
             cap = txt.read_text(encoding="utf-8").strip() if txt.is_file() else caption_from_name(f.stem)
             try:
