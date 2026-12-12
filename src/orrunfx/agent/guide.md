@@ -13,7 +13,8 @@ orrun-fx is a GPU simulation engine for film VFX with a node graph on top. You d
 A scene is **cooked from a node graph**:
 
 ```
-source nodes (Rigid Box, Fluid Block, Tank)  →  modifiers (Array, Transform, Randomize, Merge, Set Density)
+source nodes (Rigid Box, Breakable, Fluid Block, Tank)  →  modifiers (Array, Transform, Randomize, Merge, Set Density,
+    Fracture, Glue)
     →  solver nodes (Rigid Solver, Fluid Solver)  →  Output
 ```
 
@@ -95,6 +96,29 @@ set_coupling(source="rigid", target="fluid", mode="lagged")   # two-way, one sub
 set_coupling(source="rigid", target="fluid", mode="one_way")  # boxes push water; water never pushes back
 remove_coupling(source="rigid", target="fluid")
 ```
+
+### Destruction: solids that break
+
+A `breakable` is a solid (a box, or a modeled closed mesh) that is cut into pieces before the shot in its
+material's pattern (concrete chunks, glass shards, wood splinters, stone slabs), with touching pieces glued
+together. The glue carries the real loads and breaks where a hit, a fall or the weight above pulls, crushes,
+shears or bends it past the material's strength, so cracks run on their own. Strength is the real material's
+times `strength`; lower it for an easier break. More pieces near the hit (`impact` with `impact_focus`) also
+break more easily. A modeled solid breaks too: `"shape": "mesh"` with `"source"` (an OBJ, USD or glTF file) or
+inline `"points"` and `"triangles"` (a closed surface).
+
+```
+create_object(kind="breakable", name="wall", params={"position": [0, 0, 0.5], "half_extents": [0.6, 0.1, 0.5],
+              "material": "concrete", "pieces": 40, "impact": [0, -0.1, 0.6], "impact_focus": 1.5})
+create_object(kind="rigid_box", name="ram", params={"position": [0, -0.6, 0.6], "half_extents": [0.15, 0.15, 0.15],
+              "density": 7800, "velocity": [0, 10, 0]})
+step(frames=24)
+get_scene_stats()   # rigid.breakables.wall: pieces, bonds, broken
+```
+
+The Fracture node sets piece count, style, impact and rough faces for every breakable on its wire; the Glue
+node sets strength and anchoring. `list_materials()["structural"]` lists the materials. Caches export every
+piece as a mesh, with its broken faces in a GeomSubset named `interior`.
 
 ### Garments, straps and hardware
 

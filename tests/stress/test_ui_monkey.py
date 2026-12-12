@@ -403,6 +403,7 @@ def check_consistent(w):
     fresh = G.Graph(graph).cook()
     assert [b.name for b in fresh.rigid_boxes] == [b.name for b in scene.rigid_boxes]
     assert [f.name for f in fresh.fluids] == [f.name for f in scene.fluids]
+    assert [b.name for b in fresh.breakables] == [b.name for b in scene.breakables if b.shape == "box"]
 
 
 def run_monkey(app, w, errors, seed, steps):

@@ -32,6 +32,7 @@ from ..cloth import materials
 from ..scene.scene import (
     AnimatedBox,
     Attachment,
+    Breakable,
     FluidBlock,
     Garment,
     Hardware,
@@ -47,6 +48,7 @@ from ..scene.scene import (
     hardware_from_dict,
     retry_sharing,
     mesh_collider_from_dict,
+    breakable_from_dict,
 )
 from . import nodegraph as G
 from . import params as P
@@ -56,6 +58,7 @@ from .simulation import Simulation
 
 KINDS = {
     "rigid_box": RigidBox,
+    "breakable": Breakable,
     "fluid_block": FluidBlock,
     "garment": Garment,
     "strap": Strap,
@@ -456,6 +459,11 @@ class Engine(SoundCommands, AudioCommands):
     def create_object(self, kind: str, name: str, **params) -> dict:
         """Add an object. kind:
         rigid_box (position, half_extents, density, velocity);
+        breakable (a solid that breaks: position, half_extents, rotation, material (concrete, brick, stone, glass,
+        cast_iron, timber, plasterboard, sheet_steel, aluminium, titanium), pieces, style (auto|voronoi|concrete|
+        glass|wood|stone), seed, impact (world point) + impact_focus, grain, detail, strength (x the material's),
+        glue on|off, anchored on|off, velocity, density (0 = material's); shape "mesh" with source (OBJ/USD/glTF)
+        or points + triangles breaks a modeled closed solid);
         fluid_block (lo, hi, spacing, density, viscosity);
         garment (panels: [{name, outline: [[u, v], ...], position, rotation, wrap_radius, material, curves:
         [[edge, c1u, c1v, c2u, c2v], ...] for Bézier edges, holes: [[u, v, size], ...], folds:
@@ -476,6 +484,9 @@ class Engine(SoundCommands, AudioCommands):
         Materials: see list_materials. Pin parts with attach."""
         _check(V.check_choice, kind, KINDS, "kind")
         _check(V.check_name, name)
+        if kind == "breakable" and params.get("shape", "box") != "box":
+            return self._create_mesh_breakable(name, params)
+        params = {k: v for k, v in params.items() if k != "shape"} if kind == "breakable" else params
         if kind in CLOTH_KINDS:  # cloth objects are not graph nodes yet: they live in the scene directly
             if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
                 raise CommandError(f"object {name!r} already exists")
@@ -500,13 +511,30 @@ class Engine(SoundCommands, AudioCommands):
 
         def change(g: G.Graph):
             g.add_node(kind, name, params)
-            g.connect(name, "objects", self._ensure_solver(g, "rigid" if kind == "rigid_box" else "fluid"), "objects")
+            g.connect(name, "objects", self._ensure_solver(g, "fluid" if kind == "fluid_block" else "rigid"), "objects")
 
         def verify(cooked: G.Cooked):
-            if name not in [o.name for o in (*cooked.rigid_boxes, *cooked.fluids)]:
+            if name not in [o.name for o in (*cooked.rigid_boxes, *cooked.breakables, *cooked.fluids)]:
                 raise G.GraphError(f"{name!r} would not reach the Output; check the solver's wiring")
 
         self._edit(f"create {name}", change, verify)
+        return self.get_object(name)
+
+    def _create_mesh_breakable(self, name: str, params: dict) -> dict:
+        """A breakable modeled solid (an OBJ, USD or glTF file, or inline points and triangles). It lives in
+        the scene itself, outside the node graph, until meshes travel on the graph's wires."""
+        if name in self.scene.object_names() or name in self.scene.graph["nodes"]:
+            raise CommandError(f"object {name!r} already exists")
+        try:
+            obj = breakable_from_dict({"name": name, **params})
+            from ..destruction.build import check
+
+            check(obj)
+        except (TypeError, KeyError, ValueError) as e:
+            raise CommandError(str(e)) from None
+        self._checkpoint(f"create {name}")
+        self.scene.add(obj)
+        self._invalidate()
         return self.get_object(name)
 
     def _check_snap(self, sn: Snap) -> None:
@@ -523,9 +551,14 @@ class Engine(SoundCommands, AudioCommands):
         if sn.release_time is not None and sn.engage_time is not None and sn.release_time <= sn.engage_time:
             raise ValueError(f"snap {sn.name!r}: it can only release after it engages")
 
+    def _in_scene(self, obj) -> bool:
+        """Objects that live in the scene itself, not made by graph nodes (cloth, modeled breakables)."""
+        return isinstance(obj, tuple(KINDS[k] for k in CLOTH_KINDS)) or (
+            isinstance(obj, Breakable) and obj.shape != "box")
+
     @_guarded(mutates=True)
     def delete_object(self, name: str) -> dict:
-        if isinstance(self._find(name), tuple(KINDS[k] for k in CLOTH_KINDS)):
+        if self._in_scene(self._find(name)):
             self._checkpoint(f"delete {name}")
             self.scene.remove(name)
             self._invalidate()
@@ -544,12 +577,25 @@ class Engine(SoundCommands, AudioCommands):
     def set_param(self, name: str, param: str, value: Any) -> dict:
         obj = self._find(name)
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
-        settable = P.SPECS.get(kind) or {f.name for f in fields(obj) if f.name not in ("name", "solver")}
+        settable = (P.SPECS.get(kind) if not self._in_scene(obj) else None) or {
+            f.name for f in fields(obj) if f.name not in ("name", "solver")}
         if not isinstance(param, str) or param not in settable:
             raise CommandError(f"{name!r} has no settable parameter {param!r}; valid: {sorted(settable)}")
         candidate = {param: value}
         if param in ("lo", "hi"):
             candidate = {"lo": obj.lo, "hi": obj.hi, param: value}
+        if kind == "breakable" and obj.shape != "box":
+            try:
+                fresh = breakable_from_dict({**asdict(obj), param: value})
+                from ..destruction.build import check
+
+                check(fresh)
+            except (TypeError, KeyError, ValueError) as e:
+                raise CommandError(str(e)) from None
+            self._checkpoint(f"set {name}.{param}")
+            setattr(obj, param, getattr(fresh, param))
+            self._invalidate()
+            return self.get_object(name)
         _validate_box(kind, candidate)
         if kind in CLOTH_KINDS:
             if isinstance(obj, Garment | AnimatedBox) and param in ("panels", "seams", "keys"):
@@ -577,8 +623,8 @@ class Engine(SoundCommands, AudioCommands):
         if not isinstance(offset, (list, tuple)) or len(offset) != 3 or not all(V.is_number(v) for v in offset):
             raise CommandError("offset needs 3 finite numbers (x, y, z)")
         kind = next(k for k, cls in KINDS.items() if isinstance(obj, cls))
-        if kind in CLOTH_KINDS:
-            keys = {"hardware": ("position",), "strap": ("start", "end")}
+        if self._in_scene(obj):
+            keys = {"hardware": ("position",), "strap": ("start", "end"), "breakable": ("position",)}
             if kind not in keys:
                 raise CommandError(f"{kind} objects cannot be moved this way yet")
             moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True)) for k in keys[kind]}
@@ -588,7 +634,7 @@ class Engine(SoundCommands, AudioCommands):
             self._invalidate()
             return self.get_object(name)
         moved = {k: tuple(a + b for a, b in zip(getattr(obj, k), offset, strict=True))
-                 for k in (("position",) if kind == "rigid_box" else ("lo", "hi"))}
+                 for k in (("position",) if kind in ("rigid_box", "breakable") else ("lo", "hi"))}
         node = self._source_node(name)
         params = self.scene.graph["nodes"][node]["params"]  # move the node's own start, before any modifiers
         moved = {k: [a + b for a, b in zip(params[k], offset, strict=True)] for k in moved}
@@ -736,8 +782,11 @@ class Engine(SoundCommands, AudioCommands):
 
     @_guarded(mutates=False)
     def list_materials(self) -> dict:
-        """The physical material library: sheet materials (cloth, leather, webbing) and rigid ones (metals)."""
-        return materials.library()
+        """The physical material library: sheet materials (cloth, leather, webbing), rigid ones (metals) and
+        structural ones for breakables (concrete, glass, timber...: strength, stiffness, how they break)."""
+        from ..destruction.materials import library as structural_library
+
+        return {**materials.library(), "structural": structural_library()}
 
     @_guarded(mutates=True)
     def set_coupling(self, source: str, target: str, mode: str = "lagged") -> list[dict]:
@@ -1052,7 +1101,7 @@ class Engine(SoundCommands, AudioCommands):
 
 def _sim_part(d: dict) -> dict:
     """The part of a scene that the simulation depends on (not markers, layout or the graph's shape)."""
-    keys = ("settings", "tank", "rigid_boxes", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
+    keys = ("settings", "tank", "rigid_boxes", "breakables", "fluids", "coupling", "garments", "straps", "hardware", "animated_boxes",
             "mesh_colliders", "snaps", "attachments")  # fmt: skip
     return {k: d.get(k) for k in keys}
 
