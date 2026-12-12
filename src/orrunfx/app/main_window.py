@@ -64,7 +64,7 @@ from .widgets import Area, AreaHeader, PropPanel, icon_button, join
 from .worker import SimWorker, Snapshot
 
 SCENE_FILTER = "orrun-fx scenes (*.orrun *.json)"
-ANIM_COMMANDS = ("set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation")
+ANIM_COMMANDS = ("set_node_flag", "set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation")
 NODE_OWNER = "__node__:"  # prefix of a property field's owner when it edits a graph node
 
 
@@ -617,6 +617,7 @@ class MainWindow(QMainWindow):
         self.node_view.nodeSelected.connect(self._on_graph_node)
         self.node_view.linkAdded.connect(self.add_link)
         self.node_view.addRequested.connect(self.add_node)
+        self.node_view.flagToggled.connect(self.toggle_flag)
         self.node_view.node_types = self.engine.describe_node_types()
         self.selected_node: str | None = None  # a node that is not an object (Array, a solver…)
         self.anim_node: str | None = None  # the node whose keys the Curves editor and timeline show
@@ -1961,8 +1962,11 @@ class MainWindow(QMainWindow):
         self.outliner.blockSignals(False)
         self.node_view.set_graph(self.engine.describe_graph())
         self.node_view.select_object(self.selected)
+        if self.selected_node in self.engine.scene.graph["nodes"]:
+            self.node_view.select_node(self.selected_node)  # keep a selected node selected, so Q/W/R toggle back
         self.spreadsheet.refresh()
         self._refresh_anim()
+        self._refresh_flags()
         self.slider.lanes = [(s, f"solver.{s}") for s, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids)) if objs]
         self.slider.fps = scene.settings.fps
         self.slider.update()
@@ -2226,6 +2230,42 @@ class MainWindow(QMainWindow):
         c.currentTextChanged.connect(lambda text: self._edit(name, key, None, text))
         return c
 
+    # -- node flags: display, bypass, template ------------------------------------------------------------
+    def toggle_flag(self, node: str, flag: str) -> None:
+        g = self.engine.scene.graph
+        if node not in g["nodes"]:
+            return
+        on = g.get("display") != node if flag == "display" else not g["nodes"][node].get("flags", {}).get(flag)
+        self._graph_edit("set_node_flag", node=node, flag=flag, on=on)
+
+    def _refresh_flags(self) -> None:
+        """Node badges, and the displayed and template nodes in the viewport, for the current frame."""
+        from . import geo_overlay as O
+
+        frame = float(self.slider.value())
+        try:
+            status = self.engine.node_status(frame)
+        except Exception as e:  # noqa: BLE001 - badges must never take the window down
+            self._log("error", f"node status: {e}", {})
+            return
+        self.node_view.set_status(status["nodes"])
+        g = self.engine.scene.graph
+
+        def mesh(node):
+            st = status["nodes"].get(node, {})
+            if st.get("error") or st.get("upstream_error"):
+                return None
+            try:
+                return O.build(self.engine.geometry(node, frame=frame), node)
+            except CommandError:
+                return None
+
+        disp = status["display"]
+        self.viewport.overlay_display = mesh(disp) if disp else None
+        self.viewport.overlay_templates = [m for m in (mesh(k) for k, n in g["nodes"].items()
+                                                       if n.get("flags", {}).get("template") and k != disp) if m]
+        self.viewport.update()
+
     # -- keyframes and expressions in the properties pane --------------------------------------------------
     def _anim_node_of(self, owner: str) -> str | None:
         """The graph node a property field animates: the node itself, or the source node of an object."""
@@ -2357,6 +2397,10 @@ class MainWindow(QMainWindow):
             sp.frame = frame
             if self._upstream_animated(sp.node):
                 sp.refresh()
+        shown = [k for k in (g.get("display"),) if k in g["nodes"]]
+        shown += [k for k, n in g["nodes"].items() if n.get("flags", {}).get("template")]
+        if any(self._upstream_animated(k) for k in shown):
+            self._refresh_flags()
 
     def _upstream_animated(self, node: str) -> bool:
         g = G.Graph(self.engine.scene.graph)

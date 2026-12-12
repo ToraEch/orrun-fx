@@ -36,6 +36,7 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Takes | Variations of parameter values in one scene | **Covered** by wedging and scene version control | 2 |
 | Viewport handles and tool states | Drag gizmos in the viewport to edit parameters | **Add**: handles for transforms, emitters, pins, fracture centres | 2 |
 | Spreadsheet (geometry inspector) | Table of every attribute value | **Covered**: Spreadsheet panel, `get_geometry` for agents | 2 |
+| Display, bypass and template flags; node error and time badges | See any node, A/B a node, show a reference wireframe; spot the broken node | **Covered**: flag strips and Q/W/R hotkeys in the node editor, red error and clock badges, `set_node_flag` and `get_node_status` for agents ([NODE_GRAPH.md](NODE_GRAPH.md#flags-and-badges)) | 2 |
 | Modeling SOPs (PolyExtrude, Boolean, Quad Remesh, Subdivide) | General modeling | **Blender** for modeling. **Add** only the few that sims need: boolean, remesh, tetrahedralize, VDB from mesh, scatter, smooth | 2 |
 | Heightfield terrain tools | Terrain generation and erosion | **Skip** for now (Blender or World Creator); revisit for Orrun landscapes | later |
 | CHOPs (motion channels) | Signal processing on animation | **Skip**; a few filters (smooth, lag, noise) on parameters cover it | later |
@@ -182,7 +183,7 @@ Nuke stays the compositor (or Blender's compositor). Orrun FX only needs to hand
 | Geometry Nodes with simulation zones; XPBD Solver node for cloth and hair (5.2 LTS, experimental); volume-grid building blocks for custom fluids (5.3) | Node-based procedural sims | **Better**: GPU solvers, intersection-free ZOZO cloth and real coupling. Blender now has node cloth, so ours must win on contact, garments and coupling, not on simply having nodes. Borrow zones and grid building blocks for custom solvers | 2 |
 | Bundles and closures (5.0) | Struct-like sockets; pass a sub-graph as a value | **Add**: bundle sockets and "function" inputs on nodes, useful for custom forces and spell presets | 3 |
 | Volume grid nodes, Advect Grid (5.0) | VDB grids in nodes | **Covered** (NanoVDB nodes) | 3 |
-| Viewer node and spreadsheet | Inspect any node's data | **Add** (same as the spreadsheet above) | 2 |
+| Viewer node and spreadsheet | Inspect any node's data | **Covered**: the display flag shows any node in the viewport, the Spreadsheet shows its values | 2 |
 | Mantaflow smoke and liquids | Built-in fluids | **Better**: our pyro and FLIP aim far past it | 3 to 4 |
 | Cloth, soft body, rigid body, dynamic paint, particles | Built-in sims | **Better** (but note: Blender cloth beat NeDO on stiff straps in our tests, so it stays a reference for stiff gear; ZOZO now holds stiff leather) | 2 |
 | F3 search, Quick Favourites, pie menus | Fast command access | **Covered** in part (Ctrl+K palette). **Add**: favourites and pie menus | 2 |

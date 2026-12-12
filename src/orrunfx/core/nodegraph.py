@@ -436,6 +436,8 @@ class Graph:
         self._node(node_id)
         del self.nodes[node_id]
         self.data["links"] = [e for e in self.links if node_id not in (e["from"], e["to"])]
+        if self.data.get("display") == node_id:
+            self.data.pop("display")
 
     def set_param(self, node_id: str, param: str, value: Any) -> None:
         n = self._node(node_id)
@@ -449,6 +451,51 @@ class Graph:
         except (ValueError, TypeError) as e:
             raise GraphError(str(e)) from None
         return value
+
+    # -- flags (display, bypass, template) ---------------------------------------------------------------
+    FLAGS = ("display", "bypass", "template")
+
+    def set_flag(self, node_id: str, flag: str, on: bool = True) -> None:
+        """display: the one node the viewport shows (its geometry or objects); bypass: the node passes its
+        first matching input straight through, as if it were not there; template: shown in the viewport as a
+        faint wireframe for reference (any number of nodes)."""
+        if flag not in self.FLAGS:
+            raise GraphError(f"unknown flag {flag!r}; flags are {', '.join(self.FLAGS)}")
+        if not isinstance(on, bool):
+            raise GraphError("a flag is true or false")
+        n = self._node(node_id)
+        t = self.type_of(node_id)
+        if flag == "display":
+            if on and not any(s.type in ("geometry", "objects") for s in t.outputs):
+                raise GraphError(f"{t.label} has no geometry or objects to display")
+            if on:
+                self.data["display"] = node_id
+            elif self.data.get("display") == node_id:
+                self.data.pop("display")
+            return
+        if flag == "bypass" and on and t.category in ("solver", "output"):
+            raise GraphError(f"a {t.label} cannot be bypassed; disconnect it instead")
+        if flag == "template" and on and not any(s.type in ("geometry", "objects") for s in t.outputs):
+            raise GraphError(f"{t.label} has no geometry or objects to show as a template")
+        f = n.setdefault("flags", {})
+        if on:
+            f[flag] = True
+        else:
+            f.pop(flag, None)
+            if not f:
+                n.pop("flags")
+
+    def flag(self, node_id: str, flag: str) -> bool:
+        if flag == "display":
+            return self.data.get("display") == node_id
+        return bool(self._node(node_id).get("flags", {}).get(flag))
+
+    def display_node(self) -> str | None:
+        d = self.data.get("display")
+        return d if d in self.nodes else None
+
+    def templates(self) -> list[str]:
+        return [k for k, n in self.nodes.items() if n.get("flags", {}).get("template")]
 
     # -- animation (keyframes and expressions) -----------------------------------------------------------
     def _channel(self, node_id: str, channel: str) -> tuple[ParamSpec, int | None]:
@@ -687,6 +734,9 @@ class Graph:
                 raise GraphError(f"node {k!r}: parameters {sorted(n.get('params', {}))} do not match {sorted(t.params)}")
             for p, v in n["params"].items():
                 self._checked(t, p, v)
+            fl = n.get("flags", {})
+            if not isinstance(fl, dict) or any(f not in ("bypass", "template") or v is not True for f, v in fl.items()):
+                raise GraphError(f"node {k!r}: flags must be {{\"bypass\": true, \"template\": true}}")
             anim, expr = n.get("anim", {}), n.get("expr", {})
             if not isinstance(anim, dict) or not isinstance(expr, dict):
                 raise GraphError(f"node {k!r}: anim and expr must be {{channel: ...}}")
@@ -706,6 +756,8 @@ class Graph:
                     raise GraphError(f"node {k!r}, channel {chan!r}: {e}") from None
         if len(self.of_type("output")) > 1:
             raise GraphError("the graph has more than one Output node")
+        if "display" in self.data and self.data["display"] not in self.nodes:
+            self.data.pop("display")  # a display flag on a node that is gone: drop it, nothing else depends on it
         for e in self.links:
             out, inp = self.type_of(e["from"]).output(e["out"]), self.type_of(e["to"]).input(e["in"])
             if out.type != inp.type:
@@ -766,6 +818,40 @@ class Graph:
             cache[run.keys[k]] = v
         return out
 
+    def status(self, cache: dict | None = None, frame: float = 0.0, fps: float = 24.0,
+               limit: int = 2000) -> dict[str, dict]:
+        """Per node: whether it cooks (error message, or an error upstream of it) and whether it changes over
+        time. Every node is tried, wired to the Output or not, in input-first order, so a broken node is named
+        and the nodes after it are marked as waiting on it. ``limit`` caps the work on huge graphs."""
+        cache = cache if cache is not None else {}
+        run = _Run(self, cache, Cooked(), frame, fps)
+        out: dict[str, dict] = {}
+        ups: dict[str, list[str]] = {}
+        for e in self._data_links():
+            ups.setdefault(e["to"], []).append(e["from"])
+        order = _topo(list(self.nodes), ups)
+        for i, k in enumerate(order):
+            st = {"error": None, "upstream_error": None, "time_dependent": False}
+            if i >= limit:
+                out[k] = st
+                continue
+            bad = next((u for u in ups.get(k, []) if out.get(u, {}).get("error") or out.get(u, {}).get("upstream_error")), None)
+            try:
+                st["time_dependent"] = self.time_dependent(k) or any(out.get(u, {}).get("time_dependent") for u in ups.get(k, []))
+            except GraphError:
+                pass
+            if bad is not None:
+                st["upstream_error"] = bad
+            else:
+                try:
+                    run.value(k)
+                except (GraphError, ValueError, TypeError, KeyError) as e:
+                    st["error"] = str(e)
+            out[k] = st
+        for k, v in run.values.items():
+            cache[run.keys[k]] = v
+        return out
+
     def _assemble(self, solvers: list[dict], res: Cooked) -> None:
         by_kind: dict[str, dict] = {}
         for s in solvers:
@@ -821,13 +907,18 @@ class Graph:
             for extra in ("anim", "expr"):
                 if n.get(extra):
                     d[extra] = copy.deepcopy(n[extra])
+            d["flags"] = {"display": self.data.get("display") == k, **{f: bool(n.get("flags", {}).get(f))
+                                                                     for f in ("bypass", "template")}}
             if t.makes:
                 d["object"] = k
             if t.solver:
                 d["solver"] = t.solver
             nodes.append(d)
         edges = [{**e, "fixed": False} for e in self.links]
-        return {"nodes": nodes, "edges": edges}
+        out = {"nodes": nodes, "edges": edges}
+        if self.display_node():
+            out["display"] = self.display_node()
+        return out
 
 
 class _Run:
@@ -852,7 +943,8 @@ class _Run:
             n = self.g.nodes[node_id]
             ups = [[s.name, [[self.key(e["from"]), e["out"]] for e in self.incoming(node_id, s.name)]]
                    for s in self.g.type_of(node_id).inputs]
-            blob = json.dumps([n["type"], node_id, self.params_of(node_id), ups], sort_keys=True)
+            bypass = bool(n.get("flags", {}).get("bypass"))
+            blob = json.dumps([n["type"], node_id, self.params_of(node_id), ups, bypass], sort_keys=True)
             keys[node_id] = hashlib.sha1(blob.encode()).hexdigest()
         return keys[node_id]
 
@@ -882,12 +974,55 @@ class _Run:
                 inputs[s.name] = got if s.multi else (got[0] if got else None)
             p = {n: (tuple(v) if isinstance(v, list) else v) for n, v in self.params_of(node_id).items()}
             try:
-                out = t.cook(Ctx(node_id, self.frame, self.fps), inputs, p)
+                if self.g.nodes[node_id].get("flags", {}).get("bypass"):
+                    out = _bypassed(t, inputs)
+                else:
+                    out = t.cook(Ctx(node_id, self.frame, self.fps), inputs, p)
             except GeometryError as e:  # an attribute or group a node needs is missing, etc.
                 raise GraphError(f"node {node_id!r}: {e}") from None
             self.res.cooked.append(node_id)
         self.values[node_id] = out
         return out
+
+
+def _bypassed(t: NodeType, inputs: dict) -> dict:
+    """A bypassed node's outputs: each output takes the first input of the same type, or an empty value."""
+    from .geometry import Geometry
+
+    out = {}
+    for o in t.outputs:
+        val = None
+        for s in t.inputs:
+            if s.type == o.type and s.name in inputs:
+                got = inputs[s.name]
+                if s.multi:
+                    got = (Bundle.merge(got) if o.type == "objects" else Geometry.merge(got)) if got else None
+                if got is not None:
+                    val = got
+                    break
+        if val is None:
+            val = Bundle() if o.type == "objects" else Geometry() if o.type == "geometry" else None
+        out[o.name] = val
+    return out
+
+
+def _topo(nodes: list[str], ups: dict[str, list[str]]) -> list[str]:
+    """Nodes with every input before the node (data wires have no loops)."""
+    order, state = [], {}
+    for root in nodes:
+        stack = [(root, False)]
+        while stack:
+            k, done = stack.pop()
+            if done:
+                state[k] = 2
+                order.append(k)
+                continue
+            if state.get(k):
+                continue
+            state[k] = 1
+            stack.append((k, True))
+            stack += [(u, False) for u in ups.get(k, []) if not state.get(u)]
+    return order
 
 
 def _split_ref(ref: str, g: Graph) -> tuple[str, str]:
