@@ -86,3 +86,23 @@ def test_cli(tmp_path, capsys):
     assert '"loose_sheet_two_sided"' in capsys.readouterr().out
     assert listening.main(["answer", str(tmp_path), "loose_sheet_two_sided=Q"]) == 2
     assert listening.main(["answer", str(tmp_path / "missing"), "x=A"]) == 2
+
+
+def test_texture_counts_clicks_and_tells_crackle_from_rustle():
+    from orrunfx.audio.modal import texture
+
+    rate = 48_000
+    rng = np.random.default_rng(0)
+    rustle = rng.normal(0, 0.01, 2 * rate)
+    times = np.sort(rng.uniform(0.05, 1.95, 80))
+    crackle = rustle.copy()
+    for t in times:
+        i = int(t * rate)
+        crackle[i : i + 24] += rng.choice([-1, 1]) * 0.5 * np.hanning(24)
+    got = texture.clicks(crackle, rate)
+    assert 60 <= len(got) <= 85  # a few land within the minimum gap of another
+    assert np.min(np.abs(got[:, None] - times[None, :]), axis=1).max() < 0.002
+    a, b = texture.analyse(crackle, rate), texture.analyse(rustle, rate)
+    assert a["clicks"] > 10 * max(b["clicks"], 1)
+    assert a["click_energy_share"] > 0.3 > b["click_energy_share"]
+    assert set(a["octave_db"]) == {str(c) for c in texture.BANDS} and max(a["octave_db"].values()) == 0
