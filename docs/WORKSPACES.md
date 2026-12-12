@@ -31,16 +31,17 @@ copied or re-imported, because there is only one character.
 
 ## Layouts
 
-Tabs, grouped by a thin rule: **Layout** · **Poly · Splat** · **Cloth · FX · Review**.
+Tabs, grouped by a thin rule: **Layout** · **Character · Poly · Splat** · **Cloth · FX · Review**.
 
 | Workspace | Areas | Characters show as | For |
 | --- | --- | --- | --- |
 | Layout (Ctrl+1) | Outliner, Activity, Properties, Node Editor, viewport, timeline | last choice | building and simulating the scene |
-| Poly (Ctrl+2) | Outliner, **Character**, Properties, viewport, timeline | Mesh | the posed mesh: Cycles look, UDIM textures, cloth colliders |
-| Splat (Ctrl+3) | Outliner, **Character**, Properties, viewport, timeline | Surfels | the posed surfels: splat look, painting, field modeling |
+| Character (Ctrl+2) | **Create** (left), viewport, Outliner, **Character**, timeline | last choice | making characters: body and face sliders, presets, tier, background batches |
+| Poly (Ctrl+3) | Outliner, **Character**, Properties, viewport, timeline | Mesh | the posed mesh: Cycles look, UDIM textures, cloth colliders |
+| Splat (Ctrl+4) | Outliner, **Character**, Properties, viewport, timeline | Surfels | the posed surfels: splat look, painting, field modeling |
 | Cloth | (greyed out until cloth draws in the viewport) | | |
-| FX (Ctrl+4) | Outliner, Properties, Node Editor | last choice | effects networks |
-| Review (Ctrl+5) | viewport and timeline only | last choice | watching the shot |
+| FX (Ctrl+5) | Outliner, Properties, Node Editor | last choice | effects networks |
+| Review (Ctrl+6) | viewport and timeline only | last choice | watching the shot |
 
 Ctrl+PgUp and Ctrl+PgDn step through the tabs (as in Blender); the command palette (Ctrl+K) lists every
 workspace with its hint.
@@ -149,9 +150,9 @@ To build this, the character core needs, beyond the contract above:
 | Phase | What |
 | --- | --- |
 | W1 | Workspaces (PR 66) |
-| W2 | One character, two views (done, its PR follows W1) |
-| **W3. Create** (new) | Character workspace; New Character flow; Body, Face and Motion test panels; hero and background tiers for one character. Needs the core's adapter (M2) and the live shape setting |
-| **W4. Families and batches** (new) | Family panel on the `family_*` commands; background batches, contact sheet, reroll, promote |
+| W2 | One character, two views (PR 72) |
+| **W3. Create** | Character workspace; New Character dialog; Body, Face, Tier and Batch pages in the Create area; background batches with a contact sheet, reroll and promote (the creation commands include the batch, so batches moved here from W4) |
+| **W4. Families** | Family tab on the `family_*` commands (family tree, inherit, family presets, family batches); Motion test panel |
 | W5. Workspace tools | was W3: Poly and Splat tools (needs P1 and S2) |
 | W6. Polish | was W4: transitions, first-run choice of pipeline, remappable keys |
 
@@ -163,8 +164,8 @@ Each phase is one PR, merged on green, with UI tests, the UI monkey test and scr
 | --- | --- | --- |
 | **W1. Workspaces** (PR 66) | Workspace table; Poly and Splat tabs with identity colour; Character area with both output cards and an empty state; characters in the outliner with both outputs; Show switch; viewport hint in an empty character workspace; Ctrl+1..5, Ctrl+PgUp/PgDn, palette entries; layouts saved between sessions; Import Character (Ctrl+I) from File, the area and the palette | nothing (imports InsideOut packages through `import_character`) |
 | **W2. One character, two views** | Viewport draws character meshes (clay shaded, posed per frame) and surfels (round splats on the skin's tangent plane), in the GPU and the software viewport; Compare splits the view in two with one camera and labels each half with its output and count; Final Render switch per character in the Character area; frame-all includes characters | the shared character core (`Character` object, posed mesh and surfels from `splatchar`) for surfels; meshes work on imported packages first |
-| W3. Create | See "Creating characters in the app" above | M2 adapter, live shape setting |
-| W4. Families and batches | See above | family commands (PR 67), batch command |
+| **W3. Create** | Character tab (Ctrl+2) with a Create area on the left. **New Character** (Ctrl+Shift+N, File menu, the empty state): name, hero or background, start from the base body, a random draw (seed) or a body preset, and the final output. **Body** and **Face** pages: the 25 shape sliders in population sigmas (0 = average, ±3), height read out in cm, double-click resets, presets with an amount. While a slider is dragged the window sends `set_character_sliders(final=False)` at most once a frame (and holds back when the worker is behind), and the worker sends the reshaped frame at once; the release sends one `final=True` edit, so a drag is one undo step. **Tier** page: hero or background, a table of what each tier gives (mesh LOD, surfels, binding, skin sim) from `character_tiers`, Promote and Publish. **Batch** page: count, seed, name prefix and sigma ranges, `create_character_batch`, a contact sheet with Reroll and Promote. Without the creation commands (before the core lands) the area says so and offers Import character instead | creation commands (`new_character`, `character_sliders`, ...) from the character core; tested against a fake engine with the documented shapes until then |
+| W4. Families | Family tab on `family_shape_edit`, `family_presets`, `family_apply_preset`, `family_batch`, `family_member_mesh` (all on main since PR 73); Motion test panel | family commands (PRs 67, 68, 71, 73) |
 | W5. Workspace tools (was W3) | Poly: shading modes, UDIM and collider overlays, bake and export actions. Splat: density and opacity views, painter brushes, field-modeling cages, through the `char_look` and `char_model` commands | S2 (painter and field modeling commands), P1 (mesh export) |
 | W6. Polish (was W4) | Smooth transition when switching (cross-fade under 150 ms), first-run choice "I work with polygons / splats / both" that sets the default workspace, remappable workspace keys | W2 |
 

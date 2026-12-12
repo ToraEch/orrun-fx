@@ -44,6 +44,10 @@ def snapshot(engine: Engine, step_ms: float = 0.0) -> Snapshot:
     return s
 
 
+# commands that change what the current frame shows without a rebuild: send that frame at once
+LIVE = {"set_character_sliders": lambda a: a.get("final") is False}
+
+
 class SimWorker(QObject):
     frameReady = Signal(object)  # Snapshot
     commandDone = Signal(str, object)  # command name, result
@@ -78,7 +82,7 @@ class SimWorker(QObject):
                 return
             result = getattr(self.engine, name)(**args)
             self.commandDone.emit(name, result)
-            if self.engine.sim is not None and name in ("build", "reset"):
+            if self.engine.sim is not None and (name in ("build", "reset") or LIVE.get(name, lambda a: False)(args)):
                 self.frameReady.emit(snapshot(self.engine))
         except Exception as e:  # report to the UI instead of killing the thread
             self.failed.emit(f"{name}: {e}")
