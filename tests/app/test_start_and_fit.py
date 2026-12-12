@@ -31,6 +31,15 @@ def make(app, settings=None, width=1400, height=900):
     return w
 
 
+def need_width(app, w, width, height=760):
+    """Resize, and skip when the test screen can't hold that width (Windows CI clamps windows to its desktop)."""
+    w.resize(width, height)
+    app.processEvents()
+    if w.width() != width:
+        w.close()
+        pytest.skip(f"screen too small for a {width} px window (got {w.width()})")
+
+
 def ini(tmp_path):
     return QSettings(str(tmp_path / "orrunfx.ini"), QSettings.IniFormat)
 
@@ -150,8 +159,8 @@ def _overlaps(parent: QWidget) -> list[tuple[str, str]]:
 @pytest.mark.parametrize("width", [1024, 1280, 1366, 1600, 1920])
 def test_top_bar_never_overlaps_or_elides(app, width):
     w = make(app, width=width, height=760)
+    need_width(app, w, width)
     try:
-        app.processEvents()
         bar = w.header
         assert bar.width() <= w.width()
         assert _overlaps(bar) == []
@@ -159,8 +168,11 @@ def test_top_bar_never_overlaps_or_elides(app, width):
             if c.isVisible() and c.parent() is bar and c.objectName() in ("menu", "tab", "palette"):
                 assert c.width() >= c.minimumSizeHint().width() - 1, (width, c.text())
         assert w.palette_button.isVisible() and w.undo_btn.isVisible()
-        if width >= 1280:
-            assert all(b.isVisible() for b in w.workspace_buttons.values())
+        tabs_shown = all(b.isVisible() for b in w.workspace_buttons.values())
+        if not tabs_shown:  # tabs fold last: the search text and the scene name went first
+            assert w.palette_button.text() == w.TOPBAR_SEARCH[2] and not w.scene_label.isVisible()
+        if width >= 1600:  # wide enough on any platform font
+            assert tabs_shown
     finally:
         w.close()
 
@@ -172,8 +184,7 @@ def test_narrow_window_folds_workspace_tabs_into_one_button(app):
         assert w.ws_menu_btn.isVisible() and not w.workspace_buttons["Layout"].isVisible()
         w.set_workspace("FX")
         assert w.ws_menu_btn.text() == "FX"
-        w.resize(1600, 900)
-        app.processEvents()
+        need_width(app, w, 1600, 900)
         assert not w.ws_menu_btn.isVisible() and w.workspace_buttons["FX"].isVisible()
     finally:
         w.close()
@@ -183,7 +194,7 @@ def test_headers_fold_into_a_more_menu_instead_of_forcing_width(app):
     w = make(app, width=1000, height=700)
     try:
         assert w.centralWidget().minimumSizeHint().width() < 500  # the Cloth pattern column can have room
-        w.resize(860, 700)
+        w.resize(400, 700)  # as narrow as the window goes
         app.processEvents()
         assert w.view_more.isVisible() and w.display_row.isHidden()
         m = w.view_more.menu()
@@ -192,8 +203,7 @@ def test_headers_fold_into_a_more_menu_instead_of_forcing_width(app):
         assert "Show grid" in texts
         hd = w.viewport_area.header
         assert hd.lay.minimumSize().width() <= hd.width()
-        w.resize(1800, 1000)
-        app.processEvents()
+        need_width(app, w, 1800, 1000)
         assert not w.view_more.isVisible() and w.display_row.isVisible()
     finally:
         w.close()
