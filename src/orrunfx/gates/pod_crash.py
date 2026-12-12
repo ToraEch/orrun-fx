@@ -410,8 +410,13 @@ def pilot_scene(shot: Shot, a: dict, workdir: Path, device: str | None = None):
     return s, tl, hold, {**summary, "restraints": straps}
 
 
-def run_pilot(shot: Shot, a: dict, workdir: Path, device: str | None = None, log=print, first: float = -0.25):
-    """Run pass 2. Returns (scene, timeline, hold, dressing summary, frames dict, checks data)."""
+def run_pilot(shot: Shot, a: dict, workdir: Path, device: str | None = None, log=print, first: float = -0.25,
+              budget_minutes: float = 30.0):
+    """Run pass 2. Returns (scene, timeline, hold, dressing summary, frames dict, checks data).
+
+    ZOZO slows to a crawl, rather than failing, when keyed debris pins cloth against something; past
+    ``budget_minutes`` the pass stops and says where the cloth was, instead of running into the job's limit.
+    """
     from ..core.simulation import Simulation
 
     scene, tl, hold, summary = pilot_scene(shot, a, workdir, device)
@@ -429,6 +434,7 @@ def run_pilot(shot: Shot, a: dict, workdir: Path, device: str | None = None, log
     last_ok = None
     try:
         for f in range(n):
+            tf = time.time()
             try:
                 sim.step(1)
             except RuntimeError as e:
@@ -438,6 +444,13 @@ def run_pilot(shot: Shot, a: dict, workdir: Path, device: str | None = None, log
                 raise RuntimeError(f"pass 2 stopped at {(f + 1) / FPS:.2f} s ({(f + 1) / FPS - hold - tl.shot0:+.2f} s from "
                                    f"the shot's start): {str(e)[:300]}") from e  # fmt: skip
             last_ok = {nm: cloth.positions(nm).copy() for nm in names}
+            took = time.time() - tf
+            if took > 20:
+                log(f"  pass 2: slow frame {f + 1} ({(f + 1) / FPS - hold - tl.shot0:+.2f} s from the shot's start) took {took:.0f} s")
+            if time.time() - t0 > budget_minutes * 60:
+                _diagnose(a, tl, hold, last_ok, f + 1, log)
+                raise RuntimeError(f"pass 2 ran past its {budget_minutes:g}-minute budget at {(f + 1) / FPS:.2f} s "
+                                   f"({(f + 1) / FPS - hold - tl.shot0:+.2f} s from the shot's start)")  # fmt: skip
             if sim.unstable_solvers():
                 raise RuntimeError(f"pass 2 went unstable at {(f + 1) / FPS:.2f} s")
             k = f + 1
@@ -581,7 +594,8 @@ def write_shot(out: Path, shot: Shot, a: dict, tl: Timeline | None, frames: dict
     (out / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
 
 
-def run(out: Path, shot: Shot, device: str | None = None, cloth: bool = True, log=print) -> tuple[bool, list]:
+def run(out: Path, shot: Shot, device: str | None = None, cloth: bool = True, log=print,
+        pass2_minutes: float = 30.0) -> tuple[bool, list]:
     t0 = time.time()
     log(f"pass 1: hull and cryo liquid ({shot.seconds:g} s)")
     a = run_hull(shot, device, log)
@@ -591,7 +605,8 @@ def run(out: Path, shot: Shot, device: str | None = None, cloth: bool = True, lo
     if cloth:
         t1 = time.time()
         log("pass 2: pilot, suit and straps (ZOZO)")
-        scene, tl, hold, summary, frames, tri, kinds, data = run_pilot(shot, a, out / "work", device, log)
+        scene, tl, hold, summary, frames, tri, kinds, data = run_pilot(shot, a, out / "work", device, log,
+                                                                         budget_minutes=pass2_minutes)
         checks += check_pilot(a, tl, frames, kinds, data)
         info.update({"pass2_seconds": round(time.time() - t1, 1), "hold": hold, "setup": tl.shot0,
                      "cloth_points": int(sum(v.shape[0] for v in frames[0].values())) if 0 in frames else 0,
@@ -608,9 +623,10 @@ def main(argv=None) -> int:
     ap.add_argument("--spacing", type=float, default=Shot.spacing, help="liquid particle spacing [m]")
     ap.add_argument("--resolution", type=float, default=Shot.resolution, help="suit mesh size [m]")
     ap.add_argument("--no-cloth", action="store_true", help="pass 1 only (no ZOZO)")
+    ap.add_argument("--pass2-minutes", type=float, default=30.0, help="stop pass 2 (ZOZO) after this long")
     a = ap.parse_args(argv)
     shot = Shot(seconds=a.seconds, spacing=a.spacing, resolution=a.resolution)
-    ok, checks = run(Path(a.out), shot, a.device, cloth=not a.no_cloth)
+    ok, checks = run(Path(a.out), shot, a.device, cloth=not a.no_cloth, pass2_minutes=a.pass2_minutes)
     for name, passed, detail in checks:
         print(f"  [{'PASS' if passed else 'FAIL'}] {name}: {detail}")
     print("GATE PASSED" if ok else "GATE FAILED")

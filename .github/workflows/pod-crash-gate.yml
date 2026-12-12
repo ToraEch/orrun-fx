@@ -174,10 +174,11 @@ jobs:
           echo "BL=$BL" >> "$GITHUB_ENV"
       - name: Simulate the shot (CUDA)
         id: sim
+        timeout-minutes: 45
         run: |
           set +e
           "$VPY" -m orrunfx.gates.pod_crash --out out/shot --device cuda:0 --spacing "$SPACING" --resolution "$RESOLUTION" 2>&1 \
-            | grep -v "^Module\|it/s\]$"
+            | grep --line-buffered -v "^Module\|it/s\]$"
           echo "gate=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
           test -f out/shot/manifest.json
       - name: Render (Cycles, OptiX)
