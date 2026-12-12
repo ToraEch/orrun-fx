@@ -44,6 +44,7 @@ from PySide6.QtWidgets import (
 )
 
 from .. import __version__
+from ..core import animation as A
 from ..core import nodegraph as G
 from ..core import params as P
 from ..core.commands import PRESETS, CommandError, Engine
@@ -53,6 +54,7 @@ from .character_panel import CharacterPanel
 from .create_panel import CreatePanel, NewCharacterDialog
 from .icons import icon
 from .node_editor import NodeView
+from .curve_editor import CurveEditor
 from .palette import CommandPalette, Entry
 from .spreadsheet import Spreadsheet
 from .theme import TOKENS, stylesheet
@@ -62,6 +64,7 @@ from .widgets import Area, AreaHeader, PropPanel, icon_button, join
 from .worker import SimWorker, Snapshot
 
 SCENE_FILTER = "orrun-fx scenes (*.orrun *.json)"
+ANIM_COMMANDS = ("set_keyframe", "delete_keyframe", "set_keyframes", "set_expression", "clear_animation")
 NODE_OWNER = "__node__:"  # prefix of a property field's owner when it edits a graph node
 
 
@@ -91,7 +94,7 @@ CREATE_READS = ("character_sliders", "character_presets", "character_tiers")
 CREATE_EDITS = ("new_character", "set_character_sliders", "apply_character_preset", "set_character_outputs",
                 "create_character_batch", "reroll_character", "promote_character", "publish_character")
 CREATE_COMMANDS = CREATE_READS + CREATE_EDITS
-LAYOUT_VERSION = 3  # bump when the set of docks changes, so layouts saved by older builds are not restored
+LAYOUT_VERSION = 4  # bump when the set of docks changes, so layouts saved by older builds are not restored
 VIEWS = (("persp", "view_perspective", "Perspective"), ("front", "axis_front", "Front"),
          ("side", "axis_side", "Side"), ("top", "axis_top", "Top"))  # fmt: skip
 DISPLAY = (("grid", "grid", "Grid"), ("tank", "shading_bbox", "Tank"), ("particles", "particles", "Particles"),
@@ -121,6 +124,63 @@ PANELS = {
     "mesh_collider": (("Transform", ("position",)), ("Collision", ("friction", "hold"))),
 }
 OBJECT_NODES = ("rigid_box", "fluid_block", "breakable")  # node types that make an object
+
+
+class KeyButton(QWidget):
+    """The keyframe button beside a number field: a filled diamond on a key, a hollow one (with a dot when
+    animated) otherwise, an f for an expression. Painted directly, so no stylesheet can shrink it."""
+
+    clicked = Signal()
+
+    def __init__(self, state: str, colour: str):
+        super().__init__()
+        self.setObjectName("keyButton")
+        self.state, self.colour = state, QColor(colour)
+        self.setFixedSize(22, 22)
+        self.setCursor(Qt.PointingHandCursor)
+        self._hover = False
+
+    def enterEvent(self, e):
+        self._hover = True
+        self.update()
+
+    def leaveEvent(self, e):
+        self._hover = False
+        self.update()
+
+    def mouseReleaseEvent(self, e):
+        if e.button() == Qt.LeftButton and self.rect().contains(e.position().toPoint()):
+            self.clicked.emit()
+
+    def paintEvent(self, _):
+        from PySide6.QtCore import QPointF as _P
+        from PySide6.QtGui import QPainter, QPen, QPolygonF
+
+        p = QPainter(self)
+        p.setRenderHint(QPainter.Antialiasing)
+        if self._hover:
+            p.setPen(Qt.NoPen)
+            p.setBrush(QColor(TOKENS["bg.hover"]))
+            p.drawRoundedRect(self.rect(), 4, 4)
+        c = QColor(TOKENS["text.hi"]) if self._hover and self.state == "none" else self.colour
+        cx, cy, r = self.width() / 2, self.height() / 2, 6.5
+        if self.state == "expression":
+            f = p.font()
+            f.setPixelSize(15)
+            f.setItalic(True)
+            f.setBold(True)
+            p.setFont(f)
+            p.setPen(c)
+            p.drawText(self.rect(), Qt.AlignCenter, "f")
+        else:
+            p.setPen(QPen(c, 1.6))
+            p.setBrush(c if self.state == "keyed" else Qt.NoBrush)
+            p.drawPolygon(QPolygonF([_P(cx, cy - r), _P(cx + r, cy), _P(cx, cy + r), _P(cx - r, cy)]))
+            if self.state == "animated":
+                p.setPen(Qt.NoPen)
+                p.setBrush(c)
+                p.drawEllipse(_P(cx, cy), 2.0, 2.0)
+        p.end()
 
 
 def badge(text: str, colour: str) -> QLabel:
@@ -564,6 +624,7 @@ class MainWindow(QMainWindow):
         self.node_view.addRequested.connect(self.add_node)
         self.node_view.node_types = self.engine.describe_node_types()
         self.selected_node: str | None = None  # a node that is not an object (Array, a solver…)
+        self.anim_node: str | None = None  # the node whose keys the Curves editor and timeline show
         self._reserved: set[str] = set()  # names given to queued create commands
         self.node_view.message.connect(lambda m: self.notice(m, 5000))
         self.node_dock = self._dock("Node Editor", "nodetree", self.node_view, Qt.BottomDockWidgetArea)
@@ -574,6 +635,20 @@ class MainWindow(QMainWindow):
         self.spreadsheet = Spreadsheet(self.engine)
         self.spreadsheet_dock = self._dock("Spreadsheet", "grid", self.spreadsheet, Qt.BottomDockWidgetArea)
         self.tabifyDockWidget(self.node_dock, self.spreadsheet_dock)
+        # curves: keyframed and expression channels of the selected node (Blender's Graph Editor)
+        self.curves = CurveEditor()
+        self.curves.keysEdited.connect(lambda n, c, keys: self._anim_edit("set_keyframes", n, c, keys=keys))
+        self.curves.keyAdded.connect(lambda n, c, f, v: self._anim_edit("set_keyframe", n, c, frame=f, value=v))
+        self.curves.keyDeleted.connect(lambda n, c, f: self._anim_edit("delete_keyframe", n, c, frame=f))
+        self.curves.frameRequested.connect(self.go_to)
+        self.curves.message.connect(lambda m: self.notice(m, 5000))
+        self.curves_dock = self._dock("Curves", "keyframe_hlt", self.curves, Qt.BottomDockWidgetArea)
+        self.curves_dock.header.add(icon_button("zoom_all", "Frame all keys  (Home)", lambda: self.curves.frame_all()))
+        norm = self.curves_dock.header.add(icon_button("view_ortho", "Normalize: scale each curve to fit  (N)",
+                                                       checkable=True))
+        norm.setChecked(True)
+        norm.toggled.connect(self.curves.set_normalize)
+        self.tabifyDockWidget(self.node_dock, self.curves_dock)
         self.node_dock.raise_()
         self.coupling_list = QListWidget()  # shown in Scene properties
         self.coupling_list.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
@@ -762,6 +837,8 @@ class MainWindow(QMainWindow):
 
     def _on_graph_node(self, node_id) -> None:
         self.spreadsheet.show_node(node_id)
+        self.anim_node = node_id if node_id in self.engine.scene.graph["nodes"] else None
+        self._refresh_anim()
         nodes = self.engine.scene.graph["nodes"]
         is_object = node_id in nodes and nodes[node_id]["type"] in OBJECT_NODES
         had = self.selected_node
@@ -904,6 +981,7 @@ class MainWindow(QMainWindow):
         self.slider.setRange(0, self.end_frame)
         self.slider.set_play_range(0, self.end_frame)
         self.slider.valueChanged.connect(self._scrub)
+        self.slider.valueChanged.connect(self._time_changed)
         self.slider.rangeChanged.connect(self._on_range_dragged)
         self.slider.markerActivated.connect(self.edit_marker)
         body = QFrame()
@@ -1190,7 +1268,7 @@ class MainWindow(QMainWindow):
 
     def docks(self) -> tuple:
         return (self.outliner_dock, self.params_dock, self.log_dock, self.node_dock, self.character_dock,
-                self.create_dock, self.spreadsheet_dock, self.agent_dock)
+                self.create_dock, self.spreadsheet_dock, self.agent_dock, self.curves_dock)
 
     def area_under_cursor(self):
         """The dock the mouse is over, or None (the viewport, timeline or outside the window)."""
@@ -1720,12 +1798,12 @@ class MainWindow(QMainWindow):
         self.pending = max(0, self.pending - 1)
         if name in ("new_scene", "load_scene", "create_object", "delete_object", "set_param", "set_tank",
                     "set_coupling", "set_settings", "undo", "redo", "translate_object", "remove_coupling",
-                    "create_node", "delete_node", "connect", "disconnect", "set_node_param"):
+                    "create_node", "delete_node", "connect", "disconnect", "set_node_param", *ANIM_COMMANDS):
             self._refresh_scene()
         if name in ("new_scene", "load_scene", "add_marker", "remove_marker", "undo", "redo", "set_param",
                     "set_settings", "create_object", "delete_object", "set_coupling", "set_tank", "translate_object",
                     "remove_coupling", "set_node_layout", "create_node", "delete_node", "connect", "disconnect",
-                    "set_node_param"):
+                    "set_node_param", *ANIM_COMMANDS):
             self._refresh_markers()
             self._update_undo_buttons()
         if name in ("undo", "redo"):
@@ -1792,6 +1870,7 @@ class MainWindow(QMainWindow):
         self.slider.setValue(snap.frame)
         self.slider.blockSignals(False)
         self.slider.update()
+        self._time_changed(snap.frame)
         if self.cooking is not None:
             self.cook_bar.setValue(snap.frame)
             self.cook_label.setText(f"Cooking {snap.frame} / {self.cooking['target']}")
@@ -1910,6 +1989,7 @@ class MainWindow(QMainWindow):
         self.node_view.set_graph(self.engine.describe_graph())
         self.node_view.select_object(self.selected)
         self.spreadsheet.refresh()
+        self._refresh_anim()
         self.slider.lanes = [(s, f"solver.{s}") for s, objs in (("rigid", [*scene.rigid_boxes, *scene.breakables]),
                                                                 ("fluid", scene.fluids)) if objs]
         self.slider.fps = scene.settings.fps
@@ -1965,6 +2045,9 @@ class MainWindow(QMainWindow):
         self.viewport.selected = name
         self.viewport.update()
         self.node_view.select_object(name)
+        if name in self.engine.scene.graph["nodes"]:
+            self.anim_node = name
+            self._refresh_anim()
         self.show_props("object")
         for i in range(self.outliner.topLevelItemCount()):
             g = self.outliner.topLevelItem(i)
@@ -2050,7 +2133,9 @@ class MainWindow(QMainWindow):
                     lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
                     lab.setToolTip(spec.help)
                     grid.addWidget(lab, row, 0)
-                    grid.addWidget(self._spin(owner, key, v, spec, axis.lower()), row, 1)
+                    spin = self._spin(owner, key, v, spec, axis.lower())
+                    grid.addWidget(spin, row, 1)
+                    self._anim_decor(grid, row, spin, owner, key, axis.lower())
                     row += 1
                 grid.setRowMinimumHeight(row, 6)
                 row += 1
@@ -2060,7 +2145,9 @@ class MainWindow(QMainWindow):
                 lab.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
                 lab.setToolTip(spec.help)
                 grid.addWidget(lab, row, 0)
-                grid.addWidget(self._spin(owner, key, values[key], spec), row, 1)
+                spin = self._spin(owner, key, values[key], spec)
+                grid.addWidget(spin, row, 1)
+                self._anim_decor(grid, row, spin, owner, key, None)
                 row += 1
         panel.body_layout.addLayout(grid)
 
@@ -2080,7 +2167,8 @@ class MainWindow(QMainWindow):
         self.params_layout.addWidget(about)
         if node["params"]:
             panel = PropPanel("Parameters")
-            self._rows(panel, node["type"], NODE_OWNER + node_id, node["params"], list(t.params))
+            values = self._values_now(node_id, node["params"])
+            self._rows(panel, node["type"], NODE_OWNER + node_id, values, list(t.params))
             self.params_layout.addWidget(panel)
         self.params_layout.addStretch(1)
 
@@ -2112,6 +2200,9 @@ class MainWindow(QMainWindow):
                 self.params_layout.addWidget(note)
         for title, keys in panels:
             panel = PropPanel(title)
+            if self._anim_node_of(name):  # an animated object shows its values on the current frame
+                plain = self.engine.scene.graph["nodes"][name]["params"]
+                obj = {**obj, **{k: v for k, v in self._values_now(name, plain).items() if k in obj}}
             self._rows(panel, kind, name, obj, keys)
             panel.body.setEnabled(maker == name)
             self.params_layout.addWidget(panel)
@@ -2172,6 +2263,181 @@ class MainWindow(QMainWindow):
         c.currentTextChanged.connect(lambda text: self._edit(name, key, None, text))
         return c
 
+    # -- keyframes and expressions in the properties pane --------------------------------------------------
+    def _anim_node_of(self, owner: str) -> str | None:
+        """The graph node a property field animates: the node itself, or the source node of an object."""
+        nodes = self.engine.scene.graph["nodes"]
+        node = owner[len(NODE_OWNER):] if owner.startswith(NODE_OWNER) else owner
+        if node in nodes and (owner.startswith(NODE_OWNER) or G.NODE_TYPES[nodes[node]["type"]].makes):
+            return node
+        return None
+
+    def _chan_state(self, node: str, chan: str) -> str:
+        """none, animated (keys, not on this frame), keyed (a key on this frame) or expression."""
+        n = self.engine.scene.graph["nodes"].get(node, {})
+        if chan in n.get("expr", {}):
+            return "expression"
+        keys = n.get("anim", {}).get(chan)
+        if not keys:
+            return "none"
+        return "keyed" if any(k[0] == self.slider.value() for k in keys) else "animated"
+
+    def _values_now(self, node: str, plain: dict) -> dict:
+        """A node's parameter values at the current frame (keyframes and expressions applied)."""
+        try:
+            return G.Graph(self.engine.scene.graph).params_at(node, float(self.slider.value()),
+                                                              self.engine.scene.settings.fps)
+        except G.GraphError:
+            return plain
+
+    def _anim_decor(self, grid, row: int, spin, owner: str, key: str, axis) -> None:
+        """A keyframe diamond beside a number field, a colour edge for keyed or expression fields, and a
+        right-click menu: set or delete a key, add or edit an expression, clear the animation."""
+        node = self._anim_node_of(owner)
+        if node is None:
+            return
+        chan = A.channel_name(key, axis)
+        state = self._chan_state(node, chan)
+        colour = {"keyed": "#ffbe33", "animated": "#7bd88f", "expression": TOKENS["state.cached"],
+                  "none": TOKENS["text.faint"]}[state]
+        btn = KeyButton(state, colour)
+        btn.setToolTip({"keyed": f"Delete the key on frame {self.slider.value()}",
+                        "animated": f"Key {chan} on frame {self.slider.value()}",
+                        "expression": "Driven by an expression (right-click the field to edit)",
+                        "none": f"Key {chan} on frame {self.slider.value()}"}[state])
+        btn.clicked.connect(lambda: self.toggle_key(node, chan, spin))
+        grid.addWidget(btn, row, 2)
+        edge = {"keyed": "#ffbe33", "animated": "#7bd88f", "expression": TOKENS["state.cached"]}.get(state)
+        if edge:
+            spin.setStyleSheet(f"QDoubleSpinBox {{ border-left: 3px solid {edge}; }}")
+        if state == "expression":
+            text = self.engine.scene.graph["nodes"][node]["expr"][chan]
+            spin.setReadOnly(True)
+            spin.setToolTip(f"= {text}\nRight-click to edit the expression")
+        spin.setContextMenuPolicy(Qt.CustomContextMenu)
+        spin.lineEdit().setContextMenuPolicy(Qt.CustomContextMenu)
+        menu = lambda pos, w=spin: self.anim_menu(node, chan, spin).popup(w.mapToGlobal(pos))  # noqa: E731
+        spin.customContextMenuRequested.connect(menu)
+        spin.lineEdit().customContextMenuRequested.connect(lambda pos: self.anim_menu(node, chan, spin).popup(
+            spin.lineEdit().mapToGlobal(pos)))
+
+    def anim_menu(self, node: str, chan: str, spin=None) -> QMenu:
+        m = QMenu(self)
+        m.addSection(f"{node}.{chan}")
+        state = self._chan_state(node, chan)
+        frame = self.slider.value()
+        m.addAction(f"Insert keyframe at {frame}", lambda: self._anim_edit(
+            "set_keyframe", node, chan, frame=float(frame), value=spin.value() if spin is not None else None))
+        if state == "keyed":
+            m.addAction(f"Delete keyframe at {frame}", lambda: self._anim_edit("delete_keyframe", node, chan,
+                                                                              frame=float(frame)))
+        m.addAction("Edit expression…" if state == "expression" else "Add expression…",
+                    lambda: self.edit_expression(node, chan))
+        if state != "none":
+            m.addAction("Clear animation", lambda: self._anim_edit("clear_animation", node, chan))
+        m.addSeparator()
+        m.addAction("Show in Curves", lambda: (self.curves_dock.show(), self.curves_dock.raise_(),
+                                               self._on_graph_node(node)))
+        return m
+
+    def toggle_key(self, node: str, chan: str, spin=None) -> None:
+        state = self._chan_state(node, chan)
+        frame = float(self.slider.value())
+        if state == "keyed":
+            self._anim_edit("delete_keyframe", node, chan, frame=frame)
+        elif state == "expression":
+            self.edit_expression(node, chan)
+        else:
+            self._anim_edit("set_keyframe", node, chan, frame=frame, value=spin.value() if spin is not None else None)
+
+    def edit_expression(self, node: str, chan: str, text: str | None = None) -> None:
+        """Ask for an expression (empty removes it). ``text`` skips the dialog (tests, scripts). The dialog is
+        window-modal but not blocking (open(), not exec()), so playback and cooking keep running behind it."""
+        if text is not None:
+            self._anim_edit("set_expression", node, chan, expression=text)
+            return
+        old = self.engine.scene.graph["nodes"].get(node, {}).get("expr", {}).get(chan, "")
+        prev = getattr(self, "expression_dialog", None)
+        if prev is not None:
+            prev.close()
+        dlg = QInputDialog(self)
+        dlg.setWindowTitle(f"Expression for {node}.{chan}")
+        dlg.setLabelText("F = frame, T = seconds, value = keyed value, ch(\"node.param\") reads another parameter.\n"
+                         "Functions: sin cos sqrt abs min max clamp lerp fit smoothstep noise rand floor ceil round…\n"
+                         "Leave empty to remove the expression.")
+        dlg.setTextValue(old)
+        dlg.setAttribute(Qt.WA_DeleteOnClose)
+        dlg.textValueSelected.connect(lambda t: self._anim_edit("set_expression", node, chan, expression=t))
+        self.expression_dialog = dlg
+        dlg.destroyed.connect(lambda *_: setattr(self, "expression_dialog", None))
+        dlg.open()
+
+    def _anim_edit(self, command: str, node: str, chan: str, **args) -> None:
+        param, comp = A.split_channel(chan)
+        component = "xyz"[comp] if comp is not None else None
+        self.anim_node = node
+        self._graph_edit(command, node=node, param=param, component=component, **args)
+
+    def _time_changed(self, frame: int) -> None:
+        """The playhead moved: animated values in Properties, the Spreadsheet and Curves follow it."""
+        if frame == getattr(self, "_anim_frame", None):
+            return
+        self._anim_frame = frame
+        self.curves.set_frame(frame)
+        g = self.engine.scene.graph
+        shown = self.selected_node or (self.selected if self.selected in g["nodes"] else None)
+        if shown and shown in g["nodes"] and (g["nodes"][shown].get("anim") or g["nodes"][shown].get("expr")):
+            if not any(w.hasFocus() for w in self.params.findChildren(QWidget)):
+                self._fill_props()
+        sp = self.spreadsheet
+        if sp.node and sp.node in g["nodes"]:
+            sp.frame = frame
+            if self._upstream_animated(sp.node):
+                sp.refresh()
+
+    def _upstream_animated(self, node: str) -> bool:
+        g = G.Graph(self.engine.scene.graph)
+        todo, seen = [node], set()
+        while todo:
+            k = todo.pop()
+            if k in seen or k not in g.nodes:
+                continue
+            seen.add(k)
+            if g.time_dependent(k):
+                return True
+            todo += [e["from"] for e in g.links if e["to"] == k]
+        return False
+
+    def _refresh_anim(self) -> None:
+        """Curves and timeline keys for the node being looked at."""
+        g = G.Graph(self.engine.scene.graph)
+        node = getattr(self, "anim_node", None)
+        if node not in g.nodes:
+            node = self.selected if self.selected in g.nodes else None
+        self.anim_node = node
+        lo, hi = self.slider._min, self.slider.maximum()
+        channels, frames = {}, set()
+        if node:
+            n = g.nodes[node]
+            step = max(0.25, (hi - lo) / 300.0)
+            fps = self.engine.scene.settings.fps
+            for chan in sorted(set(n.get("anim", {})) | set(n.get("expr", {}))):
+                keys = [list(k) for k in n.get("anim", {}).get(chan, [])]
+                frames |= {k[0] for k in keys}
+                lo2 = min([lo, *(k[0] for k in keys)])
+                hi2 = max([hi, *(k[0] for k in keys)])
+                samples, f = [], float(lo2)
+                try:
+                    while f <= hi2 + 1e-9:
+                        samples.append((f, g.channel_value(node, chan, f, fps)))
+                        f += step
+                except G.GraphError:
+                    pass
+                channels[chan] = {"keys": keys, "expression": n.get("expr", {}).get(chan), "samples": samples}
+        self.curves.set_channels(node, channels, (lo, hi))
+        self.slider.keyframes = sorted(frames)
+        self.slider.update()
+
     def _line(self, name, key, value, spec: P.ParamSpec) -> QLineEdit:
         e = QLineEdit(str(value))
         e.setMaxLength(spec.max_len)
@@ -2206,6 +2472,17 @@ class MainWindow(QMainWindow):
             new = value
         if (list(new) if axis else new) == (list(current) if axis else current):
             return
+        anim_node = node or (name if not settings and self._anim_node_of(name) else None)
+        if anim_node and not isinstance(value, (str, bool)):
+            chan = A.channel_name(key, axis)
+            state = self._chan_state(anim_node, chan)
+            if state == "expression":
+                self.notice(f"{anim_node}.{chan} is driven by an expression; right-click the field to edit it")
+                self._fill_props()
+                return
+            if state in ("keyed", "animated"):  # animated: an edit keys the current frame (Blender's autokey)
+                self._anim_edit("set_keyframe", anim_node, chan, frame=float(self.slider.value()), value=value)
+                return
         target = self.slider.value()
         self.cancel_cook()
         self.stop()

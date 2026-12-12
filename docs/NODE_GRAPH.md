@@ -45,7 +45,7 @@ One `objects` wire can carry any mix of rigid bodies, fluids and tanks. A solver
 ## Where it goes next
 
 1. **Geometry on the wire.** Done for points and polygons with attributes and groups ([GEOMETRY.md](GEOMETRY.md)); volumes and GPU kernels next.
-2. **Time.** Nodes that read the frame, keyframed and expression-driven parameters, and nodes after the solvers (mesh the fluid, cache, export) cooked per frame.
+2. **Time.** Keyframed and expression-driven parameters are done ([ANIMATION.md](ANIMATION.md)); nodes after the solvers (mesh the fluid, cache, export) cooked per frame are next.
 3. **Error states.** Keep a broken node in the graph with a badge instead of refusing the edit, once the editor can show it.
 4. **Subgraphs and assets.** Group nodes, expose parameters, save as a reusable preset node (the "spell" presets).
 5. **Per-pair coupling and constraints** as relation wires between objects, not only between solvers.

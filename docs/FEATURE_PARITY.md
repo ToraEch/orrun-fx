@@ -31,8 +31,8 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | VOPs (visual programming) | Node-based version of wrangles | **Add** later; agents and wrangles cover most use first | 4 |
 | For-each loops and compile blocks | Run a sub-network per piece, fast | **Add**: for-each subnet node | 2 |
 | Subnets and Digital Assets (HDAs) | Package a network as one reusable node with its own UI | **Covered** in part (subnets in UI track). **Add**: packaged assets with promoted parameters, versioning and help text, shareable as files | 2 to 3 |
-| Parameter expressions and channel references | A parameter computed from another, or from time | **Add**: expressions in parameters (Python subset), links between parameters | 2 |
-| Keyframes and animation curves on any parameter | Animate stiffness, wind, emission rate | **Add**: keyframable parameters with a curve editor | 2 |
+| Parameter expressions and channel references | A parameter computed from another, or from time | **Covered**: safe expression subset with `ch()` references ([ANIMATION.md](ANIMATION.md)) | 2 |
+| Keyframes and animation curves on any parameter | Animate stiffness, wind, emission rate | **Covered**: keyframes on every number parameter, Curves editor. Solvers reading them per step come with force and emitter nodes | 2 |
 | Takes | Variations of parameter values in one scene | **Covered** by wedging and scene version control | 2 |
 | Viewport handles and tool states | Drag gizmos in the viewport to edit parameters | **Add**: handles for transforms, emitters, pins, fracture centres | 2 |
 | Spreadsheet (geometry inspector) | Table of every attribute value | **Covered**: Spreadsheet panel, `get_geometry` for agents | 2 |

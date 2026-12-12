@@ -54,6 +54,12 @@ def _method(name: str, fn):
             ) from None
         except AGENT_ERRORS as e:
             raise CommandError(f"{type(e).__name__}: {e}") from None
+        except OSError as e:  # a folder that cannot be written, a file that cannot be read
+            raise CommandError(f"char_{name}: {e}") from None
+        except Exception as e:
+            if type(e).__module__.startswith("pxr"):  # USD could not open or read the file it was given
+                raise CommandError(f"char_{name}: USD could not read it: {str(e).strip()[:300]}") from None
+            raise
 
     sig = inspect.signature(fn)
     self_param = inspect.Parameter("self", inspect.Parameter.POSITIONAL_OR_KEYWORD)

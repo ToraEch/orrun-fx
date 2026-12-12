@@ -45,7 +45,7 @@ class Workspace:
 
 WORKSPACES: tuple[Workspace, ...] = (
     Workspace("Layout", "view3d", "Build and simulate the scene: objects, nodes and the timeline",
-              ("Outliner", "Properties", "Activity", "Agent", "Node Editor", "Spreadsheet"), shortcut="Ctrl+1"),
+              ("Outliner", "Properties", "Activity", "Agent", "Node Editor", "Spreadsheet", "Curves"), shortcut="Ctrl+1"),
     Workspace("Character", "outliner_ob_armature",
               "Make characters: shape the body and face, pick hero or background, make background batches",
               ("Outliner", "Character", "Create"), group="character", shortcut="Ctrl+2"),
@@ -60,7 +60,7 @@ WORKSPACES: tuple[Workspace, ...] = (
     Workspace("Cloth", "mod_cloth", "Cloth workspace arrives with cloth in the viewport", (), group="shot",
               enabled=False),
     Workspace("FX", "mod_physics", "Effects: the node network and its parameters",
-              ("Outliner", "Properties", "Agent", "Node Editor", "Spreadsheet"), group="shot", shortcut="Ctrl+5"),
+              ("Outliner", "Properties", "Agent", "Node Editor", "Spreadsheet", "Curves"), group="shot", shortcut="Ctrl+5"),
     Workspace("Review", "render_animation", "Watch the shot: the viewport and timeline only", (), group="shot",
               shortcut="Ctrl+6"),
 )
