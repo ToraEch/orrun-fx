@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import numpy as np
 import warp as wp
 
 from ..coupling.coupler import Coupler, CouplingRule
@@ -18,6 +19,28 @@ def default_device(requested: str | None = None) -> str:
     return "cuda:0" if wp.is_cuda_available() else "cpu"
 
 
+@wp.kernel
+def _count_bad(x: wp.array[float], bad: wp.array[wp.int32]):
+    i = wp.tid()
+    if not wp.isfinite(x[i]):
+        wp.atomic_add(bad, 0, 1)
+
+
+def nonfinite_count(arrays, device) -> int:
+    """How many NaN/inf numbers the Warp arrays hold, counted on the device (one int copied back)."""
+    bad = wp.zeros(1, dtype=wp.int32, device=device)
+    host = 0
+    for a in arrays:
+        if a is None or a.size == 0:
+            continue
+        if isinstance(a, np.ndarray):  # solvers that keep their state on the host (ZOZO)
+            host += int(np.count_nonzero(~np.isfinite(a)))
+            continue
+        flat = a.view(dtype=float).flatten()
+        wp.launch(_count_bad, flat.size, [flat, bad], device=device)
+    return int(bad.numpy()[0]) + host
+
+
 def resolve_cloth_backend(scene: Scene, requested: str | None = None) -> str:
     """The cloth backend to use: the request, else the scene's setting; "auto" picks ZOZO where it fits."""
     backend = requested or scene.settings.cloth_backend
@@ -28,6 +51,9 @@ def resolve_cloth_backend(scene: Scene, requested: str | None = None) -> str:
     sources = {r["source"] for r in scene.coupling if r["target"] == "cloth"}
     two_way = any(o.solver in sources and not isinstance(o, AnimatedBox) for o in scene.colliders())
     return "zozo" if available()[0] and not two_way else "vbd"
+
+
+TINY_BOX = 0.01  # half extent [m] below which rigid boxes keep the full substep count
 
 
 class Simulation:
@@ -53,7 +79,12 @@ class Simulation:
         if scene.rigid_boxes:
             # XPBD rigid bodies stay stable at half the fluid's substeps (gate results within 1 cm, see
             # docs/PERFORMANCE.md) and the rigid solver is most of a frame's kernel launches.
-            solvers["rigid"] = NewtonRigidSolver(substeps=rigid_substeps or substeps)
+            rs = rigid_substeps or substeps
+            if min(min(b.half_extents) for b in scene.rigid_boxes) < TINY_BOX:
+                # boxes under ~2 cm need the fluid's full step and handover rate, or lagged contact
+                # forces can spin them up (found by the extreme-settings test)
+                rs = max(rs, substeps)
+            solvers["rigid"] = NewtonRigidSolver(substeps=rs)
         if scene.fluids:
             solvers["fluid"] = SPHFluidSolver(substeps=substeps)
         if scene.garments or scene.straps or scene.hardware:
@@ -98,6 +129,15 @@ class Simulation:
 
     def reset(self) -> None:
         self.scheduler.reset()
+
+    def unstable_solvers(self) -> list[str]:
+        """Solvers whose state holds NaN or inf (cheap: counted on the device)."""
+        out = []
+        for name, s in self.solvers.items():
+            arrays = s.state_arrays() if hasattr(s, "state_arrays") else []
+            if arrays and nonfinite_count(arrays, self.device):
+                out.append(name)
+        return out
 
     def stats(self) -> dict:
         out = {"frame": self.frame, "time": self.time, "device": self.device, "frame_graph": self.scheduler.graphs}
