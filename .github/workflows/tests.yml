@@ -32,7 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     outputs:
-      windows: ${{ steps.pick.outputs.windows }}
+      windows: ${{ steps.pick.outputs.windows || '"windows-latest"' }}
       code: ${{ steps.files.outputs.code }}
       quarantine: ${{ steps.quarantine.outputs.ids }}
     steps:
@@ -59,6 +59,8 @@ jobs:
           fi
       - uses: actions/checkout@v4
       - id: pick
+        # Fork PRs never get the PC runner (the PC's job guard refuses them too; see packaging/runners).
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}  # empty on fork PRs, which then stay on GitHub's runners
           GH_ACTIONS_TOKEN: ${{ github.token }}
