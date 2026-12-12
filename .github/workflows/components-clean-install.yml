@@ -1,0 +1,80 @@
+name: components clean install
+
+# A clean machine fetches real tools the way a user's setup window does: Blender (checked against
+# blender.org's sha256 list) and a pinned ComfyUI node, into an empty components folder. Then the app's
+# variables must point at them, Blender must start, the update check must find nothing, and uninstall
+# must leave nothing behind. Weekly, by hand, and when this file changes (the downloads are ~400 MB).
+on:
+  schedule:
+    - cron: "41 7 * * 1"
+  pull_request:
+    paths:
+      - .github/workflows/components-clean-install.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  clean-install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    env:
+      ORRUNFX_COMPONENTS_HOME: ${{ runner.temp }}/components
+      ORRUNFX_COMFYUI: ${{ runner.temp }}/ComfyUI
+      GITHUB_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Install orrun-fx
+        run: python -m pip install -e .
+      - name: Libraries Blender needs on a bare Linux runner
+        if: runner.os == 'Linux'
+        run: |
+          sudo rm -f /etc/apt/sources.list.d/microsoft-prod.* && sudo apt-get update -qq
+          sudo apt-get install -y -qq libxi6 libxxf86vm1 libxfixes3 libxrender1 libgl1 libegl1 libxkbcommon0 libsm6
+      - name: Download Blender and a ComfyUI node into an empty folder
+        shell: bash
+        run: |
+          test ! -e "$ORRUNFX_COMPONENTS_HOME"
+          orrunfx-components install blender comfyui-ipadapter-plus
+          orrunfx-components list
+      - name: The app's variables point at them and Blender starts
+        shell: bash
+        run: |
+          python - <<'EOF'
+          import os, subprocess
+          from orrunfx.components import activate, load, status
+          m = load()
+          st = status(m.get("blender"))
+          assert st.installed and st.where == "user", st
+          env = activate(m)
+          exe = os.environ["ORRUNFX_BLENDER"]
+          assert exe.startswith(os.environ["ORRUNFX_COMPONENTS_HOME"]), exe
+          out = subprocess.run([exe, "--factory-startup", "-b", "--version"], capture_output=True, text=True,
+                               timeout=300).stdout
+          print(out.splitlines()[0])
+          assert out.startswith("Blender " + m.get("blender").version), out
+          assert os.path.isfile(os.path.join(os.environ["ORRUNFX_COMFYUI"], "custom_nodes",
+                                             "ComfyUI_IPAdapter_plus", "__init__.py"))
+          EOF
+      - name: Nothing to update right after installing
+        shell: bash
+        run: orrunfx-components updates | tee updates.txt && grep -q "up to date" updates.txt
+      - name: Uninstall leaves nothing behind
+        shell: bash
+        run: |
+          orrunfx-components uninstall blender
+          orrunfx-components uninstall comfyui-ipadapter-plus
+          test ! -e "$ORRUNFX_COMPONENTS_HOME/blender/5.3.1"
+          test ! -e "$ORRUNFX_COMFYUI/custom_nodes/ComfyUI_IPAdapter_plus/__init__.py"

@@ -74,6 +74,56 @@ def test_an_obj_cube_reads_closed_with_its_volume(tmp_path):
     assert H.hardware_boxes(h) == [((0.01, 0.01, 0.01), (0.01, 0.01, 0.01))]
 
 
+def write_gltf(path, verts, tris, binary=False, node=None):
+    """A one-mesh glTF (or .glb) holding ``verts`` (float32) and ``tris`` (uint16 indices)."""
+    import base64
+    import json
+    import struct
+
+    v = np.asarray(verts, np.float32)
+    i = np.asarray(tris, np.uint16).ravel()
+    pad = (-i.nbytes) % 4
+    data = i.tobytes() + b"\0" * pad + v.tobytes()
+    doc = {
+        "asset": {"version": "2.0"},
+        "scene": 0,
+        "scenes": [{"nodes": [0]}],
+        "nodes": [node or {"name": "root", "children": [1]}, {"name": "buckle", "mesh": 0}],
+        "meshes": [{"name": "buckle_mesh", "primitives": [{"attributes": {"POSITION": 1}, "indices": 0}]}],
+        "buffers": [{"byteLength": len(data)}],
+        "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": i.nbytes},
+                        {"buffer": 0, "byteOffset": i.nbytes + pad, "byteLength": v.nbytes}],
+        "accessors": [{"bufferView": 0, "componentType": 5123, "count": len(i), "type": "SCALAR"},
+                      {"bufferView": 1, "componentType": 5126, "count": len(v), "type": "VEC3",
+                       "min": v.min(0).tolist(), "max": v.max(0).tolist()}],
+    }  # fmt: skip
+    if binary:
+        text = json.dumps(doc).encode()
+        text += b" " * ((-len(text)) % 4)
+        data += b"\0" * ((-len(data)) % 4)
+        body = struct.pack("<II", len(text), 0x4E4F534A) + text + struct.pack("<II", len(data), 0x004E4942) + data
+        path.write_bytes(b"glTF" + struct.pack("<II", 2, 12 + len(body)) + body)
+    else:
+        doc["buffers"][0]["uri"] = "data:application/octet-stream;base64," + base64.b64encode(data).decode()
+        path.write_text(json.dumps(doc))
+    return str(path)
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_a_gltf_cube_reads_z_up_with_its_node_transform(tmp_path, binary):
+    # glTF is Y up: a cube lifted 3 along glTF's +Y sits 3 up in Orrun FX's Z; its node scales it by 2
+    node = {"name": "root", "translation": [0, 3, 0], "scale": [2, 2, 2], "children": [1]}
+    src = write_gltf(tmp_path / ("cube.glb" if binary else "cube.gltf"), CUBE_V, cube_tris(), binary, node)
+    v, f = H.read_mesh(src)
+    assert len(v) == 8 and len(f) == 12
+    assert np.allclose(v.min(0), (0, -2, 3)) and np.allclose(v.max(0), (2, 0, 5))
+    h = Hardware("plate", (0, 0, 1), shape="mesh", source=src, scale=0.01)
+    assert H.volume(h) == pytest.approx(0.02**3)  # closed and turned outward (the quarter turn keeps handedness)
+    assert len(H.read_mesh(src, "buckle")[0]) == 8 and len(H.read_mesh(src, "buckle_mesh")[0]) == 8
+    with pytest.raises(ValueError, match="no mesh named 'strap'"):
+        H.read_mesh(src, "strap")
+
+
 def test_an_inside_out_mesh_is_turned_outward():
     flipped = [(a, c, b) for a, b, c in cube_tris()]
     v, f = H.closed_surface(CUBE_V, flipped)
@@ -112,7 +162,7 @@ def test_mesh_pieces_are_checked_when_made():
         H.check(Hardware("x", (0, 0, 0), (0.01, 0.01, 0.01), points=tuple(CUBE_V), triangles=tuple(cube_tris())))
     with pytest.raises(ValueError, match="no such file"):
         H.check(Hardware("x", (0, 0, 0), shape="mesh", source="nowhere.obj"))
-    with pytest.raises(ValueError, match="read OBJ or USD"):
+    with pytest.raises(ValueError, match="read OBJ, USD or glTF"):
         H.check(Hardware("x", (0, 0, 0), shape="mesh", source="ring.stl"))
     with pytest.raises(ValueError, match="scale must be positive"):
         H.check(Hardware("x", (0, 0, 0), shape="mesh", points=tuple(CUBE_V), triangles=tuple(cube_tris()), scale=0))

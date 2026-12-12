@@ -19,7 +19,7 @@ else reads that list:
 | id | What it is | Used by | Licence | How it arrives | Size |
 | --- | --- | --- | --- | --- | --- |
 | `steam-audio` | Steam Audio 4.8.1 (Valve): set acoustics | Orrun FX sound | Apache-2.0 | inside the installer (this platform's library only, about 53 MB) | 181 MB download |
-| `zozo` | ZOZO contact solver (st-tech): the hero cloth solver | Orrun FX cloth | Apache-2.0 | setup downloads it (newest release for this PC) | large; it carries its own Python and CUDA runtime |
+| `zozo` | ZOZO contact solver (st-tech), Orrun FX's own build: the hero cloth solver, plus buckling (`packaging/zozo/*.patch`) | Orrun FX cloth | Apache-2.0 | setup downloads it (newest `zozo-...` release of this repo for this PC, built by `zozo-release.yml`; upstream's release until one exists) | large; it carries its own Python and CUDA runtime |
 | `comfyui` | ComfyUI portable for NVIDIA (newest release), with its own Python and PyTorch | InsideOut AI texture painting | GPL-3.0 | optional download (Windows); models then go into it, and updates keep your models | about 2 GB |
 | `comfyui-ipadapter-plus` | IPAdapter Plus nodes for ComfyUI (pinned commit) | InsideOut AI texture painting | GPL-3.0 | optional download into ComfyUI's custom_nodes | small |
 | `blender` | Blender 5.3.1 (official build from blender.org) | `orrunfx-blender` renders, the InsideOut add-on | GPL-3.0-or-later | a Blender you already have is found and used (shown as "found on this PC"); otherwise an optional download (Windows, Linux) | about 400 MB |
@@ -82,6 +82,15 @@ deletes the files setup put there; your own ComfyUI models are never touched.
 - Archives are unpacked beside the old version and swapped in at the end, so a failed update leaves the
   old one working. Paths that would land outside the folder are refused.
 
+## Updates
+
+"Check for updates" in the setup window (and `orrunfx-components updates [--install]`) compares each tool
+setup downloaded with what it would fetch now: the newest release for tools that follow releases (ZOZO,
+ComfyUI, uv), or the version the list pins (it changes when Orrun FX itself updates). Tools with a newer
+version get ticked with "update: old → new"; downloading them swaps the new version in and keeps what
+`preserve` names (ComfyUI's models). Tools inside the installer update with the installer, and a copy you
+installed yourself (Blender) is never touched. With no network the check just finds nothing.
+
 ## Adding a tool (keep this list up to date)
 
 When code starts to download anything, the same change adds it here. `tests/components/test_drift.py`
@@ -109,3 +118,7 @@ are still fine as downloads: the user fetches them from the maker's server throu
   installed app (`orrunfx.exe --install-components zozo`) and checks the frozen app can load it.
 - `components.yml` runs `orrunfx-components check-links` every Monday and whenever `components.toml`
   changes: every file must still be on its server with the same size and sha256.
+- `components-clean-install.yml` (Mondays, by hand, and when it changes) is a clean-machine run on
+  Windows and Linux: it downloads Blender (checked against blender.org's sha256 list) and a pinned ComfyUI
+  node into an empty folder, checks `ORRUNFX_BLENDER` points at it and Blender starts, that the update
+  check finds nothing, and that uninstalling leaves nothing behind.

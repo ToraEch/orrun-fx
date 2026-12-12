@@ -302,6 +302,8 @@ def a_window(r, w):
                 row.accept.setChecked(not row.accept.isChecked())
         if d.comfy_label is not None and d.comfy_start.isEnabled() and r.random() < 0.3:
             d.start_comfyui(popen=lambda *a, **k: None)  # the button's path, without starting a server
+        if r.random() < 0.3:  # what "Check for updates" does with its answer (no lookup online)
+            d.on_updates({cid: "9.9" for cid in d.rows if d.rows[cid].status.installed and r.random() < 0.5})
         d.refresh()
         d.close()
     else:

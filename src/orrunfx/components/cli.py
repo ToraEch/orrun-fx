@@ -5,6 +5,7 @@
   orrunfx-components install zozo ...     download and install (ids, --required or --all)
   orrunfx-components uninstall ID         remove a downloaded component
   orrunfx-components bundle --out DIR     install the installer's bundled components into DIR (CI)
+  orrunfx-components updates [--install]  newer versions of what setup installed
   orrunfx-components check-links          ask every server whether each file is still there, same size
                                           and hash (CI runs it weekly and when components.toml changes)
 """
@@ -26,6 +27,7 @@ from .store import (
     Event,
     _checked,
     activate,
+    check_updates,
     components_home,
     dest_of,
     install_many,
@@ -198,6 +200,8 @@ def main(argv: list[str] | None = None) -> int:
     p = sub.add_parser("bundle")
     p.add_argument("--out", required=True)
     sub.add_parser("check-links")
+    p = sub.add_parser("updates", help="list newer versions of what setup installed")
+    p.add_argument("--install", action="store_true", help="download them too")
     sub.add_parser("env", help="print the variables the app sets for installed components")
     sub.add_parser("where", help="print the components folder")
     a = ap.parse_args(argv)
@@ -217,6 +221,15 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_bundle(m, a.out)
     if a.cmd == "check-links":
         return cmd_check_links(m)
+    if a.cmd == "updates":
+        found = check_updates(m)
+        for cid, v in found.items():
+            print(f"{cid}: {status(m.get(cid)).version} -> {v}")
+        if not found:
+            print("everything is up to date")
+        if found and a.install:
+            return cmd_install(m, [m.get(cid) for cid in found], False)
+        return 0
     if a.cmd == "env":
         activate(m)
         keys = sorted({k for c in m for k in c.env})

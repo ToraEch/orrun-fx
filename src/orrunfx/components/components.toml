@@ -25,6 +25,9 @@
 #   platforms                     ["windows", "linux", "macos"]; absent = all
 #   version                       pinned version, shown to the user
 #   source                        "url" (files list) or "github-release" (asset picked at install time)
+#   repo, tag, asset              github-release: the repository, the tag ("latest" = newest), the picker
+#   skip_tags, only_tags          github-release: drop releases whose tag starts with these / keep only these
+#   fallback_repo                 github-release: looked up when repo has no release for this machine
 #   dest                          where it goes: {components} = the components folder,
 #                                 {comfyui} = the ComfyUI folder chosen in the setup window
 #   env                           variables the app sets at start-up when the component is installed;
@@ -79,7 +82,11 @@ redistribute = true
 bundle = false
 platforms = ["windows", "linux"]
 source = "github-release"
-repo = "st-tech/ppf-contact-solver"
+# Orrun FX's own ZOZO build (upstream plus packaging/zozo/*.patch, which adds buckling), released in this
+# repository under "zozo-..." tags by .github/workflows/zozo-release.yml; upstream's release until then
+repo = "ToraEch/orrun-fx"
+only_tags = ["zozo-"]
+fallback_repo = "st-tech/ppf-contact-solver"
 tag = "latest"
 asset = "orrunfx.solvers.cloth_zozo:pick_asset"
 skip_tags = ["addon"]
@@ -92,7 +99,7 @@ dest = "{components}/zozo"
 drop = ["**/.ppf-selfcontained"]
 env = { ORRUNFX_ZOZO_ROOT = "{found:frontend/__init__.py}" }
 modules = ["orrunfx.solvers.cloth_zozo"]
-pins = { "orrunfx.solvers.cloth_zozo:RELEASES" = "https://api.github.com/repos/st-tech/ppf-contact-solver/releases" }
+pins = { "orrunfx.solvers.cloth_zozo:RELEASES" = "https://api.github.com/repos/ToraEch/orrun-fx/releases", "orrunfx.solvers.cloth_zozo:UPSTREAM_RELEASES" = "https://api.github.com/repos/st-tech/ppf-contact-solver/releases", "orrunfx.solvers.cloth_zozo:RELEASE_TAG_PREFIX" = "zozo-" }
 
 # ---------------------------------------------------------------------------------------------------
 [[component]]
