@@ -82,7 +82,7 @@ MCP group `foley`: `foley_spot`, `foley_render`, `foley_build_dataset`, `foley_t
 
 **Placement does not trust the model.** Each generated clip's onset is detected and put on `round(time x 48000)`, so a hit is on its frame whatever the generator does (tests check within 3 samples). Continuous cues are cut or looped with crossfades to their exact length.
 
-**Generators**: `sa3` is Stable Audio 3 Small SFX (Stability AI Community Licence: free for commercial use under US$1M annual revenue; its training data is licensed), optionally with a foley LoRA (`--lora`). `library` picks the best-matching recording from a folder of one-shots by caption words: no AI, for temp tracks and tests.
+**Generators**: `sa3` is Stable Audio 3 Small SFX (Stability AI Community Licence: free for commercial use under US$1M annual revenue; its training data is licensed), optionally with a foley LoRA (`--lora`). The model makes whole seconds and very short requests come out as noise, so each sound is asked for as at least 3 whole seconds and trimmed to its cue. Measured on the 4090: four sounds in about 20 s, 3 GB VRAM. Accepting the model's licence on Hugging Face (and `hf auth login`) is needed once before the first download. `library` picks the best-matching recording from a folder of one-shots by caption words: no AI, for temp tracks and tests.
 
 **Output** in the folder: `stem_<group>.wav` per sound group (metal+stone, glass+stone, fabric, water ...), `foley_mix.wav`, `cues.json` (cue sheet with timecode), `clips/`, and `foley.otio`, an OpenTimelineIO timeline for **DaVinci Resolve (free)**: File > Import > Timeline. Every cue is its own clip on its group's track (overlapping cues spill onto `... 2` tracks), every cue is a marker, and the stems come along on disabled tracks. Editors snap clips to frames, so each clip file starts on the frame at or before its hit with silence up to the hit: snapped, it is still sample exact. Any other editor or DAW (Ardour, Audacity) can simply take the stems, which all start at 0.
 
@@ -114,7 +114,7 @@ MCP group `voice`: `voice_fx`, `voice_profiles`, `voice_lines`, `voice_design_re
 
 **Voice conversion** runs MeanVC (Apache 2.0) from its own checkout as a subprocess, so its PyTorch stack stays separate: clone github.com/ASLP-lab/MeanVC, run its `download_ckpt.py`, put `wavlm_large_finetune.pth` where its README says, and set `ORRUNFX_MEANVC_ROOT` (and `ORRUNFX_MEANVC_PYTHON` if it has its own environment). Get each cast member's written consent before making a model of their voice.
 
-**Background TTS**: `pip install qwen-tts` (Apache 2.0, CUDA GPU; the 1.7B models fit the 4090).
+**Background TTS**: `pip install qwen-tts` (Apache 2.0, CUDA GPU; the 1.7B models fit the 4090). qwen-tts and Stable Audio 3 pin different versions of the same libraries, so install qwen-tts in its own environment and set `ORRUNFX_TTS_PYTHON` to that environment's python; the models then run there as a subprocess. Measured on the 4090: a 4 s designed line in about 27 s, 4.6 GB VRAM.
 
 **Lip-sync**: `src/orrunfx/audio/voice/blender/a2f_import.py` is a plain Blender module (bpy only). It reads Audio2Face's blendshape JSON (`facsNames`, `weightMat`, `exportFps`) or CSV (`timeCode`, `blendShapes.*`) and keys a mesh's shape keys by ARKit name (case-insensitive, any `blendShapes.` prefix), resampled to the scene's frame rate, with an optional `name_map` and `strength`. Channels the mesh lacks are reported, never guessed.
 

@@ -49,7 +49,8 @@ def convert(source: str | Path, reference: str | Path, out: str | Path, steps: i
         raise ConvertError("steps must be 1 to 8 (MeanVC is trained for 1 or 2)")
     r = meanvc_root(root)
     with tempfile.TemporaryDirectory() as tmp:
-        cmd = meanvc_command(src.resolve(), ref.resolve(), Path(tmp), r, steps)
+        # MeanVC writes mels to --output-dir and the audio (16 kHz) to a sibling folder "<output-dir>_wav"
+        cmd = meanvc_command(src.resolve(), ref.resolve(), Path(tmp) / "out", r, steps)
         env = {**os.environ, "PYTHONPATH": os.pathsep.join([str(r), os.environ.get("PYTHONPATH", "")])}
         res = subprocess.run(cmd, cwd=r, env=env, capture_output=True, text=True, timeout=timeout, check=False)
         made = sorted(Path(tmp).rglob("*.wav"))

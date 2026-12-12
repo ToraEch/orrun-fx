@@ -287,8 +287,12 @@ def test_stable_audio_generator_uses_the_real_api(monkeypatch):
     g = render.StableAudioGenerator(lora=["foley.safetensors"], steps=8)
     sr, x = g.generate("hard, metal impact on stone", 0.4, 2**40)
     assert sr == 44100 and x.shape == (2, 44100) and calls["name"] == "small-sfx"
-    assert calls["lora"] == ["foley.safetensors"] and calls["kw"]["duration"] == 1.0 and calls["kw"]["steps"] == 8
+    assert calls["lora"] == ["foley.safetensors"] and calls["kw"]["duration"] == 3.0 and calls["kw"]["steps"] == 8
     assert 0 <= calls["kw"]["seed"] < 2**31 and "foley" in g.name
+    g.generate("x", 1.75, 1)
+    assert calls["kw"]["duration"] == 3.0  # whole seconds, at least 3: shorter requests come out as noise
+    g.generate("x", 4.2, 1)
+    assert calls["kw"]["duration"] == 5.0
 
 
 def test_stable_audio_missing_says_how_to_install(monkeypatch):

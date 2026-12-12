@@ -24,7 +24,10 @@ def fake_meanvc(root, fail=False, write=True):
         if {fail!r}:
             print("CUDA out of memory", file=sys.stderr); sys.exit(3)
         if {write!r}:
-            shutil.copy(a.source_path, pathlib.Path(a.output_dir) / "converted_take.wav")
+            wav_dir = pathlib.Path(a.output_dir + "_wav")  # where MeanVC's infer_ref.py really writes audio
+            wav_dir.mkdir(parents=True, exist_ok=True)
+            pathlib.Path(a.output_dir).mkdir(parents=True, exist_ok=True)
+            shutil.copy(a.source_path, wav_dir / "take.wav")
     """))
     return root
 
@@ -105,3 +108,36 @@ def test_tts_with_a_stand_in_model(monkeypatch, tmp_path):
     (tmp_path / "r.wav").write_bytes(b"")
     x, sr = tts.clone("a", tmp_path / "r.wav", "b")
     assert x.shape == (12,)
+
+
+def test_tts_in_its_own_environment(tmp_path, monkeypatch):
+    """ORRUNFX_TTS_PYTHON runs Qwen3-TTS as a subprocess (it can't share an environment with Stable Audio 3)."""
+    fake = tmp_path / "fakepkgs" / "qwen_tts"
+    fake.mkdir(parents=True)
+    (fake / "__init__.py").write_text(textwrap.dedent("""
+        import numpy as np
+        class Qwen3TTSModel:
+            @classmethod
+            def from_pretrained(cls, name, **kw):
+                return cls()
+            def generate_voice_design(self, text, language, instruct):
+                return [np.full(2400, 0.25, np.float32)], 24000
+            def generate_voice_clone(self, text, language, ref_audio, ref_text):
+                assert ref_audio.endswith("r.wav")
+                return [np.full(1200, 0.5, np.float32)], 24000
+    """))
+    monkeypatch.setenv("ORRUNFX_TTS_PYTHON", sys.executable)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path / "fakepkgs"))
+    x, sr = tts.design("Hello.", "a calm voice")
+    assert sr == 24000 and x.shape == (2400,) and abs(float(x[0]) - 0.25) < 1e-3
+    wavfile.write(tmp_path / "r.wav", 24000, np.zeros(100, np.float32))
+    x, sr = tts.clone("Hello.", tmp_path / "r.wav", "hi")
+    assert x.shape == (1200,)
+
+
+def test_tts_subprocess_failure_is_reported(monkeypatch, tmp_path):
+    monkeypatch.setenv("ORRUNFX_TTS_PYTHON", sys.executable)
+    monkeypatch.setenv("PYTHONPATH", str(tmp_path))  # no qwen_tts there
+    monkeypatch.setitem(sys.modules, "qwen_tts", None)
+    with pytest.raises(tts.TTSError, match="failed in"):
+        tts.design("Hello.", "a calm voice")

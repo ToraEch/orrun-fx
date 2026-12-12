@@ -186,6 +186,9 @@ class LibraryGenerator:
         return sr, x
 
 
+MIN_SECONDS = 3
+
+
 class StableAudioGenerator:
     """Stable Audio 3 (default ``small-sfx``), optionally with LoRA adapters. Loaded on first use."""
 
@@ -210,7 +213,10 @@ class StableAudioGenerator:
 
     def generate(self, prompt: str, duration: float, seed: int) -> tuple[int, np.ndarray]:
         m = self._load()
-        kw = {"prompt": prompt, "duration": max(1.0, float(duration)), "seed": int(seed) % (2**31 - 1)}
+        # The model only makes whole seconds, and very short requests come out as noise (found on the 4090): ask
+        # for at least MIN_SECONDS whole seconds; placement trims the clip to the cue.
+        secs = float(max(MIN_SECONDS, math.ceil(float(duration) - 1e-9)))
+        kw = {"prompt": prompt, "duration": secs, "seed": int(seed) % (2**31 - 1)}
         if self.steps:
             kw["steps"] = self.steps
         if self.cfg:
