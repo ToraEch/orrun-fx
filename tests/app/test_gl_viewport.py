@@ -87,3 +87,68 @@ def test_renders_character_mesh_and_surfels_side_by_side(gl_app):
     assert abs(left.red() - left.blue()) < 40 and left.red() > 60
     assert right.red() > right.green() + 40
     vp.close()
+
+
+def _fluid_view(gl_app, shading):
+    from orrunfx.app.gl_viewport import GLViewport
+    from orrunfx.app.worker import Snapshot
+    from orrunfx.scene.presets import fluid_tank_gate
+
+    vp = GLViewport()
+    vp.resize(480, 320)
+    vp.show()
+    scene = fluid_tank_gate()
+    vp.set_scene(scene)
+    lo, hi = np.array(scene.tank.lo), np.array(scene.tank.hi)
+    g = np.stack(np.meshgrid(*[np.linspace(lo[i] + 0.05, (hi[i] - 0.05) if i < 2 else lo[2] + 0.2, 14)
+                               for i in range(3)], indexing="ij"), -1).reshape(-1, 3).astype(np.float32)
+    vp.set_snapshot(Snapshot(0, 0.0, points=g, speeds=np.zeros(len(g), np.float32)))
+    vp.set_shading(shading)
+    gl_app.processEvents()
+    img = vp.grabFramebuffer()
+    a = np.array([[img.pixelColor(x, y).getRgb()[:3] for x in range(0, img.width(), 4)]
+                  for y in range(0, img.height(), 4)], float)
+    return vp, a
+
+
+def test_lit_is_the_default_and_draws_a_film_frame(gl_app):
+    vp, lit = _fluid_view(gl_app, "lit")
+    assert vp.shading == "lit" and vp.film is not None, vp.film_error
+    # a real picture: a range of tones, nothing blown out or black across the frame, no NaN holes
+    lum = lit.mean(-1)
+    assert 25 < lum.mean() < 170
+    assert lum.std() > 8
+    assert (lum < 2).mean() < 0.02 and (lum > 253).mean() < 0.02
+    # the water reads as water: somewhere it is clearly bluer than it is red
+    assert ((lit[..., 2] - lit[..., 0]) > 25).mean() > 0.01
+    vp.close()
+
+
+def test_shading_modes_look_different(gl_app):
+    frames = {}
+    for mode in ("solid", "lit", "debug"):
+        vp, frames[mode] = _fluid_view(gl_app, mode)
+        assert vp.shading == mode
+        vp.close()
+    assert np.abs(frames["lit"] - frames["solid"]).mean() > 3
+    with pytest.raises(ValueError):
+        vp.set_shading("teapot")
+
+
+def test_lit_falls_back_to_solid_without_float_targets(gl_app):
+    vp, _ = _fluid_view(gl_app, "solid")
+    vp.film = None  # what initializeGL leaves when the GPU cannot render to float textures
+    vp.set_shading("lit")
+    assert vp.shading == "solid"
+    vp.close()
+
+
+def test_light_fits_the_tank():
+    from orrunfx.app.gl_film import light_radius, ortho
+
+    c, r = light_radius((0, 0, 0), (1.0, 0.4, 0.5), 3.0)
+    assert np.allclose(c, (0.5, 0.2, 0.25)) and r >= np.linalg.norm((1.0, 0.4, 0.5)) / 2
+    c, r = light_radius(None, None, 3.0)
+    assert r == 3.0
+    m = ortho(-1, 1, -1, 1, 0.1, 10)
+    assert np.allclose(m @ np.array([1, 1, -10, 1.0]), (1, 1, 1, 1))
