@@ -327,6 +327,59 @@ CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes", "mesh_collide
 
 
 @dataclass
+class GasDomain:
+    """A box of air the gas solver simulates smoke, heat and fire in (sparse: only busy parts cost memory).
+
+    ``voxel_size`` sets the detail. ``closed`` lists the sides that are solid walls ("-z" is the ground);
+    open sides let smoke leave. Temperatures are kelvin above ``ambient`` air: hot gas rises by the ideal
+    gas law (Boussinesq), times ``buoyancy``. ``vorticity`` adds back small swirls, ``dissipation`` [1/s]
+    thins smoke, ``cooling`` [1/s] brings heat back to ambient. ``wind`` blows through the domain [m/s].
+    """
+
+    name: str
+    lo: Vec3 = (-1.0, -1.0, 0.0)
+    hi: Vec3 = (1.0, 1.0, 3.0)
+    voxel_size: float = 0.05
+    closed: tuple[str, ...] = ("-z",)
+    ambient: float = 293.15  # K
+    buoyancy: float = 1.0
+    smoke_weight: float = 0.0  # how strongly soot sinks [m/s^2 per unit density]
+    vorticity: float = 0.3
+    dissipation: float = 0.0
+    cooling: float = 0.6
+    wind: Vec3 = (0.0, 0.0, 0.0)
+    cfl: float = 1.0  # most voxels gas may travel per step; the solver adds steps to keep it
+    max_steps: int = 8  # most gas steps per frame
+    solver: str = "gas"
+
+
+@dataclass
+class GasSource:
+    """Emits smoke, heat, fuel and push into a gas domain from a sphere or box.
+
+    ``size`` is the radius (sphere: first value) or half extents (box). ``mode`` "max" keeps the
+    source topped up to its values (a steady fire), "add" adds that much per second. ``noise`` (0..1)
+    breaks the emission up with moving Perlin noise so it does not look like a stamped shape.
+    ``start``/``end`` are frames (``end`` < 0: forever). ``velocity`` pushes the gas [m/s].
+    """
+
+    name: str
+    center: Vec3 = (0.0, 0.0, 0.3)
+    size: Vec3 = (0.2, 0.2, 0.2)
+    shape: str = "sphere"
+    density: float = 1.0
+    temperature: float = 300.0  # K above ambient
+    fuel: float = 0.0
+    velocity: Vec3 = (0.0, 0.0, 0.0)
+    mode: str = "max"
+    noise: float = 0.0
+    noise_size: float = 0.25  # metres per noise feature
+    start: int = 0
+    end: int = -1
+    solver: str = "gas"
+
+
+@dataclass
 class Scene:
     settings: Settings = field(default_factory=Settings)
     tank: Tank | None = None
@@ -338,6 +391,8 @@ class Scene:
     animated_boxes: list[AnimatedBox] = field(default_factory=list)
     mesh_colliders: list[MeshCollider] = field(default_factory=list)
     snaps: list[Snap] = field(default_factory=list)
+    gas_domains: list[GasDomain] = field(default_factory=list)
+    gas_sources: list[GasSource] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     # Coupling rules: {"source": solver, "target": solver, "mode": "one_way" | "lagged" | "strong"}
     coupling: list[dict[str, str]] = field(default_factory=list)
@@ -360,6 +415,8 @@ class Scene:
             AnimatedBox: self.animated_boxes,
             MeshCollider: self.mesh_colliders,
             Snap: self.snaps,
+            GasDomain: self.gas_domains,
+            GasSource: self.gas_sources,
         }
 
     def objects(self) -> list:
@@ -421,6 +478,8 @@ class Scene:
             animated_boxes=[animated_box_from_dict(x) for x in data.get("animated_boxes", [])],
             mesh_colliders=[mesh_collider_from_dict(x) for x in data.get("mesh_colliders", [])],
             snaps=[Snap(**x) for x in data.get("snaps", [])],
+            gas_domains=[GasDomain(**fix(x)) for x in data.get("gas_domains", [])],
+            gas_sources=[GasSource(**fix(x)) for x in data.get("gas_sources", [])],
             attachments=[Attachment(**{k: _tup(v) for k, v in x.items()}) for x in data.get("attachments", [])],
             coupling=list(data.get("coupling", [])),
             markers=[dict(m) for m in data.get("markers", [])],
