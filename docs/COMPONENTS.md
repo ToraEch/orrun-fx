@@ -25,8 +25,8 @@ else reads that list:
 | `ip-adapter-plus-sdxl` | IP-Adapter Plus SDXL (ViT-H) | InsideOut AI texture painting | Apache-2.0 | optional download into ComfyUI | 0.8 GB |
 | `clip-vision-vit-h` | CLIP ViT-H/14 image encoder | InsideOut AI texture painting | MIT | optional download into ComfyUI | 2.5 GB |
 
-Already inside the app or the add-on, so not in the list: Python, NVIDIA Warp, Newton, Qt, numpy and
-scipy (frozen into `orrunfx.exe`), and InsideOut's Anny body data (Apache-2.0 code, CC0 data; it is baked
+Already inside the app or the add-on, so not in the list: Python, NVIDIA Warp, Newton, Qt, numpy, scipy and
+fTetWild (`pytetwild`, MPL-2.0, fills modeled cloth hardware with tetrahedra; frozen into `orrunfx.exe`), and InsideOut's Anny body data (Apache-2.0 code, CC0 data; it is baked
 into the InsideOut extension zip).
 
 Not yet in the list, because no code uses them yet: ComfyUI itself, and the audio models from the film
