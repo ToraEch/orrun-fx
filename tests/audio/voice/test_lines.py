@@ -259,3 +259,26 @@ def test_creature_profile_needs_one_way_to_its_voice(tmp_path, d, msg):
     p.write_text(json.dumps(d))
     with pytest.raises(LineError, match=msg):
         VoiceProfile.load(p)
+
+
+def test_profile_converter_is_checked_and_passed_on(tmp_path, monkeypatch):
+    p = tmp_path / "b.json"
+    p.write_text(json.dumps({"name": "B", "kind": "creature", "reference": "r.wav", "converter": "rvc"}))
+    with pytest.raises(LineError, match="unknown voice converter"):
+        VoiceProfile.load(p)
+    v = VoiceProfile("B", "creature", reference="r.wav", converter="meanvc", folder=tmp_path)
+    v.check()
+    write_take(tmp_path / "r.wav")
+    write_take(tmp_path / "t.wav")
+    got = {}
+
+    def fake_convert(src, ref, out, engine_name=None, **kw):
+        got["engine"] = engine_name
+        import shutil as sh
+
+        sh.copy(src, out)
+        return out
+
+    monkeypatch.setattr("orrunfx.audio.voice.convert.convert", fake_convert)
+    L.process_line(L.Line("x1", "B", 0.0, str(tmp_path / "t.wav")), v, tmp_path)
+    assert got["engine"] == "meanvc"

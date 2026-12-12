@@ -424,9 +424,10 @@ def test_lines_and_events_inputs_are_rendered_and_cached(tmp_path):
     assert d.start == pytest.approx(1.0, abs=1 / 24)
 
 
-@pytest.mark.slow  # renders a 3 minute mix: up to a minute
+@pytest.mark.slow  # renders a 3 minute mix: about 20 s alone, much longer on a shared runner
 def test_many_elements_quickly(tmp_path):
-    """A busy scene: 400 foley hits and 60 lines in a 3 minute assembly."""
+    """A busy scene: 400 foley hits and 60 lines in a 3 minute assembly. The bound only catches a runaway (say
+    quadratic) render: shared CI runners running other jobs in parallel took 108 s, so it is 5 minutes."""
     import time
 
     burst(tmp_path / "h.wav", 0.3)
@@ -436,7 +437,7 @@ def test_many_elements_quickly(tmp_path):
     (tmp_path / "a.json").write_text(json.dumps({"length": 180, "inputs": ins}))
     t = time.time()
     res = mix.render(load(tmp_path / "a.json"))
-    assert time.time() - t < 60
+    assert time.time() - t < 300
     assert np.isfinite(res.mix).all() and mix.true_peak(res.mix, SR) <= -1.95
 
 
