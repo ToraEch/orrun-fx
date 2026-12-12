@@ -1,0 +1,229 @@
+# Phase-2 gate shot: the cryo pod crash (docs/ROADMAP.md, docs/GATES.md). Simulates the hull and cryo liquid
+# (rigid + SPH) and the strapped-in pilot's suit (ZOZO) on an RTX 4090, renders the shot in Blender Cycles and
+# uploads the frames, a movie and the gate report. Runs on the free local RTX 4090 when it is idle; when it is
+# busy a render expected to take over 30 minutes (input render_minutes) waits for it, a shorter one starts its
+# own RunPod 4090 pod at once. Runs on pushes that touch the gate's code, or by hand.
+name: pod-crash-gate
+
+on:
+  push:
+    paths: ["src/orrunfx/gates/**", ".github/workflows/pod-crash-gate.yml"]
+  workflow_dispatch:
+    inputs:
+      spacing:
+        description: Cryo liquid particle spacing in metres (smaller = more particles)
+        default: "0.02"
+      resolution:
+        description: Suit mesh size in metres
+        default: "0.03"
+      samples:
+        description: Cycles samples per pixel
+        default: "128"
+      frames:
+        description: Frames to render (all, 0-72, 0-72x2)
+        default: "all"
+      render_minutes:
+        description: Expected minutes for sim + render (over 30 waits for the local 4090 when it is busy)
+        default: "25"
+      force_cloud:
+        description: Skip the local RTX 4090 and use RunPod
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read  # to see which jobs are already queued for the local 4090
+
+concurrency:
+  group: pod-crash-gate-${{ github.event_name == 'push' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'push' }}
+
+env:
+  RUNNER_LABEL: runpod-${{ github.run_id }}-${{ github.run_attempt }}
+
+jobs:
+  start:
+    runs-on: ubuntu-latest
+    timeout-minutes: 25  # pod start + runner wait
+    outputs:
+      target: ${{ steps.pick.outputs.target }}
+      label: ${{ steps.pick.outputs.label }}
+      pod_id: ${{ steps.pod.outputs.pod_id }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - id: pick
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          FORCE_CLOUD: ${{ inputs.force_cloud || false }}
+          RENDER_MINUTES: ${{ inputs.render_minutes || '25' }}
+          GH_ACTIONS_TOKEN: ${{ github.token }}
+          PYTHONPATH: src
+        run: |
+          if [ -z "$GH_RUNNER_PAT" ]; then
+            echo "::notice::Gate shot skipped: add the GH_RUNNER_PAT repository secret (see docs/CLOUD_GPU.md)."
+            echo "target=none" >> "$GITHUB_OUTPUT"; exit 0
+          fi
+          if [ "$FORCE_CLOUD" = "true" ]; then
+            target=$([ -n "$RUNPOD_API_KEY" ] && echo cloud || echo none)
+          else
+            target=$(python -m orrunfx.cloud.runpod pick --repo "${{ github.repository }}" --local-label local-gpu --render-minutes "$RENDER_MINUTES")
+          fi
+          echo "target=$target" >> "$GITHUB_OUTPUT"
+          case "$target" in
+            local) echo "label=local-gpu" >> "$GITHUB_OUTPUT"; echo "::notice::Using the local RTX 4090 runner." ;;
+            cloud) echo "label=$RUNNER_LABEL" >> "$GITHUB_OUTPUT"; echo "::notice::Local GPU busy or offline: using RunPod." ;;
+            *) echo "::notice::Gate shot skipped: local GPU runner offline and no RUNPOD_API_KEY secret." ;;
+          esac
+      - id: pod
+        if: steps.pick.outputs.target == 'cloud'
+        env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          GPU: NVIDIA GeForce RTX 4090
+          MINUTES: "120"
+          PYTHONPATH: src
+        run: |
+          resp=$(curl -sS -w '\n%{http_code}' -X POST \
+            -H "Authorization: Bearer $GH_RUNNER_PAT" -H "Accept: application/vnd.github+json" \
+            "https://api.github.com/repos/${{ github.repository }}/actions/runners/registration-token")
+          code=$(echo "$resp" | tail -n1)
+          if [ "$code" != "201" ]; then
+            echo "::error::GitHub refused GH_RUNNER_PAT (HTTP $code). Give the token 'Administration: Read and write' on this repository."
+            exit 1
+          fi
+          GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          echo "::add-mask::$GH_RUNNER_TOKEN"
+          export GH_RUNNER_TOKEN
+          IMAGE=$(python -m orrunfx.cloud.runpod pick-image)
+          POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
+            --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --gpu "$GPU" --minutes "$MINUTES" --image "$IMAGE")
+          echo "pod_id=$POD_ID" >> "$GITHUB_OUTPUT"
+          echo "Started pod $POD_ID ($GPU, $IMAGE)"
+      - if: steps.pick.outputs.target == 'cloud'
+        env:
+          GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod wait-runner --repo "${{ github.repository }}" --label "$RUNNER_LABEL" --timeout 900
+
+  gate:
+    needs: start
+    if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
+    runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
+    timeout-minutes: 110
+    defaults:
+      run:
+        shell: bash
+    env:
+      SPACING: ${{ inputs.spacing || '0.02' }}
+      RESOLUTION: ${{ inputs.resolution || '0.03' }}
+      SAMPLES: ${{ inputs.samples || '128' }}
+      FRAMES: ${{ inputs.frames || 'all' }}
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - run: nvidia-smi
+      - uses: astral-sh/setup-uv@v6
+        if: runner.os == 'Windows'
+      - name: Install
+        run: |
+          if [ -x /opt/venv/bin/python ]; then
+            VPY=/opt/venv/bin/python
+            "$VPY" -m pip install -q -e ".[dev,zozo]"
+          else
+            if [ "$RUNNER_OS" = "Windows" ]; then
+              uv venv --seed --python 3.13 .venv
+            else
+              PY=$(command -v python || command -v python3)
+              "$PY" -m venv .venv
+            fi
+            if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
+            "$VPY" -m pip install -q -U pip
+            "$VPY" -m pip install -q -e ".[dev,zozo]"
+          fi
+          echo "VPY=$VPY" >> "$GITHUB_ENV"
+      - name: ZOZO contact solver (native release for this machine)
+        run: |
+          ZROOT=$("$VPY" -m orrunfx.solvers.cloth_zozo install --dest "$RUNNER_TEMP/zozo" | tail -n1)
+          echo "ORRUNFX_ZOZO_ROOT=$ZROOT" >> "$GITHUB_ENV"
+          ORRUNFX_ZOZO_ROOT="$ZROOT" "$VPY" -m orrunfx.solvers.cloth_zozo check
+      - name: Find Blender
+        run: |
+          BL=$(command -v blender || true)
+          if [ -z "$BL" ] && [ -d "/c/Program Files" ]; then
+            BL=$(ls -d "/c/Program Files/Blender Foundation"/Blender*/blender.exe \
+                 "/c/Program Files (x86)/Steam/steamapps/common/Blender/blender.exe" \
+                 "/c/Users/$USERNAME/AppData/Local/Programs"/Blender*/blender.exe 2>/dev/null | sort -V | tail -n1 || true)
+          fi
+          if [ -z "$BL" ] && command -v powershell >/dev/null; then
+            BL=$(powershell -NoProfile -Command "(Get-ChildItem -Path 'C:\Program Files','C:\Users\$env:USERNAME','D:\' -Filter blender.exe -Recurse -Depth 5 -ErrorAction SilentlyContinue | Select-Object -First 1).FullName" | tr -d '\r')
+          fi
+          if [ -z "$BL" ] && [ "$(uname -s)" = "Linux" ]; then
+            apt-get install -y -qq -o Acquire::Retries=3 xz-utils libegl1 libgl1 libxi6 libxrender1 libxkbcommon0 libxxf86vm1 libxfixes3 libsm6 libice6 libgomp1 >/dev/null
+            ver=$(curl -fsSL https://download.blender.org/release/Blender5.3/ | grep -o 'blender-5\.3\.[0-9]*-linux-x64\.tar\.xz' | sort -uV | tail -n1)
+            echo "Downloading $ver"
+            curl -fsSL "https://download.blender.org/release/Blender5.3/$ver" | tar -xJ -C /opt
+            BL=$(ls /opt/blender-5.3*/blender | tail -n1)
+          fi
+          echo "Blender: $BL"
+          test -n "$BL"
+          "$BL" --version | head -n1
+          echo "BL=$BL" >> "$GITHUB_ENV"
+      - name: Simulate the shot (CUDA)
+        id: sim
+        run: |
+          set +e
+          "$VPY" -m orrunfx.gates.pod_crash --out out/shot --device cuda:0 --spacing "$SPACING" --resolution "$RESOLUTION" 2>&1 \
+            | grep -v "^Module\|it/s\]$"
+          echo "gate=${PIPESTATUS[0]}" >> "$GITHUB_OUTPUT"
+          test -f out/shot/manifest.json
+      - name: Render (Cycles, OptiX)
+        run: |
+          "$BL" --background --factory-startup --python src/orrunfx/gates/pod_crash_render.py -- \
+            --shot out/shot --out out/shot/renders --samples "$SAMPLES" --res 1920x1080 --frames "$FRAMES" --movie 2>&1 \
+            | grep "orrun-fx\|Error\|error" | tail -n 120
+          ls out/shot/renders | head
+      - name: Previews into the log
+        run: '"$VPY" -m orrunfx.gates.contact_sheet out/shot/renders --print-base64'
+      - name: Copy to the PC's render folder
+        if: runner.os == 'Windows'
+        run: |
+          # full frames go to C:\orrun_data (no big data in OneDrive); only the movie and previews go to NewBeginnings
+          dest="/c/orrun_data/renders/pod_crash_gate/${{ github.run_id }}"
+          mkdir -p "$dest" && cp -r out/shot/renders out/shot/report.json "$dest/" && echo "Copied frames to $dest"
+          nb="$(cygpath "$USERPROFILE")/OneDrive/Desktop/NewBeginnings"
+          if [ -d "$nb" ]; then
+            small="$nb/orrun_renders/pod_crash_gate/${{ github.run_id }}"
+            mkdir -p "$small"
+            cp out/shot/renders/*.jpg out/shot/report.json "$small/" && cp out/shot/renders/shot.mp4 "$small/" 2>/dev/null || true
+            echo "Copied the movie and previews to $small"
+          fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pod-crash-gate-${{ github.run_id }}
+          path: |
+            out/shot/renders/
+            out/shot/report.json
+          retention-days: 14
+      - name: Gate result
+        run: |
+          cat out/shot/report.json
+          test "${{ steps.sim.outputs.gate }}" = "0"
+
+  cleanup:
+    needs: [start, gate]
+    if: always() && needs.start.outputs.pod_id != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 10  # one API call
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - env:
+          RUNPOD_API_KEY: ${{ secrets.RUNPOD_API_KEY }}
+          PYTHONPATH: src
+        run: python -m orrunfx.cloud.runpod terminate "${{ needs.start.outputs.pod_id }}"

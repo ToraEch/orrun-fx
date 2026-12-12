@@ -195,11 +195,12 @@ def _rigid_box(ctx, inputs, p):
 @node("fluid_block", "Fluid Block", "source", "geometry", outputs=[OBJ_OUT], makes="fluid_block",
       params=P.SPECS["fluid_block"],
       defaults={"lo": (0.0, 0.0, 0.0), "hi": (0.5, 0.5, 0.3), "spacing": 0.04, "density": 1000.0,
-                "viscosity": 0.01})  # fmt: skip
+                "viscosity": 0.01, "velocity": (0.0, 0.0, 0.0)})  # fmt: skip
 def _fluid_block(ctx, inputs, p):
     """A box of fluid particles, named after the node."""
     _check_box(ctx, p["lo"], p["hi"])
-    f = FluidBlock(ctx.node_id, p["lo"], p["hi"], p["spacing"], p["density"], p["viscosity"])
+    f = FluidBlock(ctx.node_id, p["lo"], p["hi"], p["spacing"], p["density"], p["viscosity"],
+                   p.get("velocity", (0.0, 0.0, 0.0)))
     return {"objects": Bundle(fluids=(f,), makers=((ctx.node_id, ctx.node_id),))}
 
 
@@ -684,7 +685,7 @@ def graph_from_scene(scene: Scene) -> dict:
                                          "sound_material": b.sound_material}, [0.0, 0.0])
     for f in scene.fluids:
         g.add_node("fluid_block", f.name, {"lo": f.lo, "hi": f.hi, "spacing": f.spacing, "density": f.density,
-                                           "viscosity": f.viscosity}, [0.0, 0.0])
+                                           "viscosity": f.viscosity, "velocity": f.velocity}, [0.0, 0.0])
     tank = g.add_node("tank", free("tank"), {"lo": scene.tank.lo, "hi": scene.tank.hi}, [0.0, 0.0]) if scene.tank else None
     kinds = [k for k, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids))
              if objs or any(k in (r["source"], r["target"]) for r in scene.coupling)]

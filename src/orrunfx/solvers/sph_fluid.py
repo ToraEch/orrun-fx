@@ -297,7 +297,10 @@ class SPHFluidSolver:
         # zero (without gravity the fluid still needs pressure to keep its volume)
         depth = max(max(b - a for a, b in zip(f.lo, f.hi, strict=True)), 4.0 * f.spacing)
         g = max(float(np.linalg.norm(scene.settings.gravity)), 9.81)
-        c = self.stiffness_c * math.sqrt(2.0 * g * depth)
+        # a block that starts moving (fluid carried in a falling vessel) hits at least that fast
+        v0 = np.asarray(getattr(f, "velocity", (0.0, 0.0, 0.0)), float)
+        self._init_v = v0.astype(np.float32)
+        c = self.stiffness_c * max(math.sqrt(2.0 * g * depth), float(np.linalg.norm(v0)))
         self.stiff = self.rho0 * c * c / 7.0
         self.c0 = c
         self.vmax = 0.5 * c
@@ -371,7 +374,10 @@ class SPHFluidSolver:
 
     def reset(self) -> None:
         self.x.assign(self._init_x)
-        self.v.zero_()
+        if np.any(self._init_v):
+            self.v.assign(np.tile(self._init_v, (self.n, 1)))
+        else:
+            self.v.zero_()
         for f, t, _ in self._reactions.values():
             f.zero_()
             t.zero_()

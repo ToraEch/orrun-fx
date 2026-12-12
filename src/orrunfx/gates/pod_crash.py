@@ -1,0 +1,543 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Phase-2 gate: a cryo pod crashes, its hull breaks apart, and a strapped-in pilot is thrown around inside.
+
+    python -m orrunfx.gates.pod_crash --out shot/ [--device cuda:0] [--spacing 0.02] [--resolution 0.03]
+
+An integration shot of every solver that exists now, run in two passes:
+
+1. **Hull and liquid** (Newton rigid bodies + SPH, coupled two-way through the coupler). The pod is a bed
+   with walls, end caps and a canopy resting on it: separate pieces that fly as one while the pod falls (in
+   free fall nothing pushes them apart) and break apart when it hits the ground and skids into a rock. The
+   pod is full of cryo liquid, which slops out when the hull opens. The hull does not crumple.
+2. **Pilot and suit** (ZOZO contact solver). The pilot is a real body mesh (the InsideOut base body), dressed
+   in a sewn suit (shirt with stand collar, trousers, belt with a brass buckle and a pouch), laid on the bed
+   under two leather restraint straps riveted to the bed, sealed in, and then carried through pass 1: the body
+   rides the bed, and every hull piece is a collider the cloth hits. Before the shot the pass runs a short
+   set-up that is not rendered: the suit is sewn on the standing body, the body is laid down and slid in under
+   the straps, the hull closes, and the pod speeds up to its flight speed.
+
+Debris drives the cloth one way (baked from pass 1): ZOZO takes keyframed colliders only, so the suit cannot
+push hull pieces back. The pilot is rigid (no ragdoll yet), and the liquid does not see the pilot. Fracture
+of solid parts and fire and smoke arrive with their own solvers.
+
+Writes ``out/manifest.json`` (objects, triangles, camera), one ``out/frames/fNNNN.npz`` per rendered frame
+(hull transforms, liquid points, cloth and body points) and ``out/report.json`` (the checks). Render the
+frames with ``orrunfx.gates.pod_crash_render`` inside Blender.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+import time
+from dataclasses import dataclass
+from pathlib import Path
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+BODY_FILE = HERE / "data" / "pilot_body.npz"  # InsideOut base body (Anny, Apache-2.0 / CC0 mesh), collision proxy
+
+FPS_A = 48.0  # pass 1 is recorded at 48 frames a second (keys for the debris colliders)
+FPS = 24.0  # the shot's frame rate
+
+# Pod, in its own frame: origin at the centre of the bed's top face, x along the flight, z up.
+BED_HE = (1.08, 0.68, 0.03)
+INNER = (1.0, 0.6, 0.62)  # interior half length, half width, height
+WALL = 0.025  # half thickness of the walls, caps and canopy
+GAP = 0.004  # between pieces at the start, so nothing overlaps
+ALUMINIUM = 2700.0
+GLASS = 2500.0
+
+
+@dataclass
+class Piece:
+    name: str
+    centre: tuple[float, float, float]  # in the pod frame
+    half: tuple[float, float, float]
+    density: float
+    parked: tuple[float, float, float] = (0.0, 0.0, 0.0)  # offset while the pod is open (set-up only)
+
+
+def pod_pieces() -> list[Piece]:
+    L, W, H = INNER
+    hz = (H - GAP) / 2
+    zc = GAP + hz
+    xh = (L + 2 * WALL - GAP) / 2  # each side wall and canopy half covers one half of the length
+    xc = GAP / 2 + xh
+    out = [Piece("bed", (0.0, 0.0, -BED_HE[2]), BED_HE, ALUMINIUM)]
+    for side, sy in (("left", 1.0), ("right", -1.0)):
+        for end, sx in (("front", 1.0), ("rear", -1.0)):
+            out.append(Piece(f"wall_{side}_{end}", (sx * xc, sy * (W + WALL), zc), (xh, WALL, hz), ALUMINIUM,
+                             (0.0, sy * 0.9, 0.0)))  # fmt: skip
+    out.append(Piece("cap_nose", (L + WALL, 0.0, zc), (WALL, W - GAP, hz), ALUMINIUM, (0.9, 0.0, 0.0)))
+    # the tail cap is parked to the side: the pilot is slid in through the tail
+    out.append(Piece("cap_tail", (-L - WALL, 0.0, zc), (WALL, W - GAP, hz), ALUMINIUM, (0.0, -1.6, 0.0)))
+    for end, sx in (("front", 1.0), ("rear", -1.0)):
+        out.append(Piece(f"canopy_{end}", (sx * xc, 0.0, H + GAP + WALL), (xh, W + 2 * WALL, WALL), GLASS, (0.0, 0.0, 0.9)))
+    return out
+
+
+@dataclass
+class Shot:
+    """Where the pod starts, how fast it flies, and what it hits."""
+
+    start: tuple[float, float, float] = (0.0, 0.0, 1.0)  # bed top centre at the start of pass 1
+    velocity: tuple[float, float, float] = (8.0, 0.0, -1.5)
+    rock_centre: tuple[float, float, float] = (4.6, 0.75, 0.3)
+    rock_half: tuple[float, float, float] = (0.45, 0.5, 0.3)
+    seconds: float = 3.0
+    liquid_depth: float = 0.12
+    spacing: float = 0.03  # liquid particle spacing
+    resolution: float = 0.04  # suit mesh size
+    rotate: float = 1.0  # set-up: lay the standing pilot down [s]
+    slide: float = 1.0  # set-up: slide them in under the straps [s]
+    close: float = 0.6  # set-up: close the hull [s]
+    launch: float = 0.6  # set-up: speed the pod up to its flight speed [s]
+    clearance: float = 0.02  # between the pilot's back and the bed
+
+
+# -- pass 1: hull and liquid -----------------------------------------------------------------------
+def hull_scene(shot: Shot, device: str | None = None):
+    from ..scene.scene import FluidBlock, RigidBox, Scene, Settings, Tank
+
+    s = Scene(settings=Settings(fps=FPS_A, device=device, repeatable=True))
+    s.tank = Tank((-3.5, -4.5, 0.0), (14.0, 4.5, 4.0))
+    o = np.array(shot.start)
+    for p in pod_pieces():
+        s.add(RigidBox(p.name, tuple(map(float, o + p.centre)), p.half, p.density, shot.velocity, sound_material="auto"))
+    s.add(RigidBox("rock", shot.rock_centre, shot.rock_half, 8000.0))
+    L, W, _ = INNER
+    m = 0.03
+    lo = o + (-L + m, -W + m, 0.01)
+    hi = o + (L - m, W - m, shot.liquid_depth)
+    s.add(FluidBlock("cryo_liquid", tuple(map(float, lo)), tuple(map(float, hi)), shot.spacing, 1050.0, 0.02, shot.velocity))
+    s.coupling = [{"source": "rigid", "target": "fluid", "mode": "lagged"}]
+    return s
+
+
+def run_hull(shot: Shot, device: str | None = None, log=print) -> dict:
+    from ..core.simulation import Simulation
+
+    scene = hull_scene(shot, device)
+    sim = Simulation(scene)
+    frames = int(round(shot.seconds * FPS_A))
+    q = [sim.solvers["rigid"].body_transforms().copy()]
+    x = [sim.solvers["fluid"].positions().copy()]
+    t0 = time.time()
+    for f in range(frames):
+        sim.step(1)
+        bad = sim.unstable_solvers()
+        if bad:
+            raise RuntimeError(f"pass 1 went unstable at frame {f + 1}: {bad}")
+        q.append(sim.solvers["rigid"].body_transforms().copy())
+        if (f + 1) % 2 == 0:  # liquid only at the shot's 24 fps
+            x.append(sim.solvers["fluid"].positions().copy())
+        if (f + 1) % 24 == 0:
+            log(f"  pass 1: {(f + 1) / FPS_A:.1f} s simulated in {time.time() - t0:.0f} s")
+    fl = sim.solvers["fluid"]
+    return {
+        "names": [b.name for b in scene.rigid_boxes], "half": np.array([b.half_extents for b in scene.rigid_boxes]),
+        "q": np.array(q), "liquid": np.array(x, np.float32), "spacing": fl.spacing, "tank": (scene.tank.lo, scene.tank.hi),
+        "device": sim.device, "particles": fl.n,
+    }  # fmt: skip
+
+
+def quat_matrix(q) -> np.ndarray:
+    x, y, z, w = q
+    return np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ])  # fmt: skip
+
+
+def _local(points: np.ndarray, q) -> np.ndarray:
+    return (points - q[:3]) @ quat_matrix(q[3:])
+
+
+def check_hull(shot: Shot, a: dict) -> list[tuple[str, bool, str]]:
+    names, q, half = a["names"], a["q"], a["half"]
+    ib = names.index("bed")
+    hull = [i for i, n in enumerate(names) if n not in ("bed", "rock")]
+    out = [("pass 1 stays finite", bool(np.isfinite(q).all() and np.isfinite(a["liquid"]).all()),
+            f"{len(names)} bodies, {a['particles']} liquid particles")]  # fmt: skip
+    rest = {i: _local(q[0, i, :3], q[0, ib]) for i in hull}
+    # in flight: until the bed's lowest corner is within 5 cm of the ground
+    corners = np.array([[sx, sy, sz] for sx in (-1, 1) for sy in (-1, 1) for sz in (-1, 1)]) * half[ib]
+    low = np.array([(corners @ quat_matrix(qf[ib, 3:]).T + qf[ib, :3])[:, 2].min() for qf in q])
+    flying = int(np.argmax(low < 0.05)) if (low < 0.05).any() else len(q)
+    drift = max(float(np.linalg.norm(_local(q[f, i, :3], q[f, ib]) - rest[i])) for f in range(flying) for i in hull)
+    out.append(("hull holds together in flight (pieces move < 1 cm)", flying > 2 and drift < 0.01,
+                f"{flying / FPS_A:.2f} s of flight, largest shift {drift * 1000:.1f} mm"))  # fmt: skip
+    moved = [names[i] for i in hull if np.linalg.norm(_local(q[-1, i, :3], q[-1, ib]) - rest[i]) > 0.3]
+    out.append(("hull breaks apart on impact (6 of 8 pieces off by > 30 cm)", len(moved) >= 6, f"off: {', '.join(moved) or 'none'}"))
+    x = a["liquid"][-1].astype(float)
+    lx = _local(x, q[-1, ib])
+    L, W, H = INNER
+    inside = (np.abs(lx[:, 0]) < L) & (np.abs(lx[:, 1]) < W) & (lx[:, 2] > -0.05) & (lx[:, 2] < H)
+    out.append(("cryo liquid spills out of the broken pod (> 40 %)", (~inside).mean() > 0.4,
+                f"{(~inside).mean() * 100:.0f} % outside the bed's walls"))  # fmt: skip
+    deep = 0
+    for i in range(len(names)):
+        lp = np.abs(_local(x, q[-1, i]))
+        deep += int(np.all(lp < half[i] - 0.25 * a["spacing"], axis=1).sum())
+    out.append(("no liquid inside any solid", deep == 0, f"{deep} particles"))
+    rock0, rock1 = q[0, names.index("rock"), :3], q[-1, names.index("rock"), :3]
+    out.append(("the pod reaches the rock and the rock stays put (< 20 cm)", float(np.linalg.norm(rock1 - rock0)) < 0.2
+                and any(np.linalg.norm(q[-1, i, :2] - rock0[:2]) < 2.0 for i in hull),
+                f"rock moved {np.linalg.norm(rock1 - rock0) * 100:.1f} cm"))  # fmt: skip
+    return out
+
+
+# -- pass 2: pilot, suit and straps ------------------------------------------------------------------
+def load_body() -> tuple[np.ndarray, np.ndarray]:
+    d = np.load(BODY_FILE)
+    return d["points"].astype(float), d["triangles"].astype(int)
+
+
+# The standing body (Z up, facing -y) laid on its back with the head to the nose (+x): up -> +x, front -> +z.
+LIE = np.array([[0.0, 0.0, 1.0], [-1.0, 0.0, 0.0], [0.0, -1.0, 0.0]])
+
+
+def _slerp_matrix(r: np.ndarray, s: float) -> np.ndarray:
+    """Rotation s (0..1) of the way from identity to r."""
+    ang = math.acos(max(-1.0, min(1.0, (np.trace(r) - 1) / 2)))
+    if ang < 1e-9:
+        return np.eye(3)
+    axis = np.array([r[2, 1] - r[1, 2], r[0, 2] - r[2, 0], r[1, 0] - r[0, 1]]) / (2 * math.sin(ang))
+    k = np.array([[0, -axis[2], axis[1]], [axis[2], 0, -axis[0]], [-axis[1], axis[0], 0]])
+    a = s * ang
+    return np.eye(3) + math.sin(a) * k + (1 - math.cos(a)) * k @ k
+
+
+def _smooth(s: float) -> float:
+    s = min(1.0, max(0.0, s))
+    return s * s * (3 - 2 * s)
+
+
+class Timeline:
+    """Pass-2 time (seconds after the suit is sewn on): the set-up, then pass 1 from ``shot0``."""
+
+    def __init__(self, shot: Shot, a: dict, points: np.ndarray):
+        self.shot, self.a = shot, a
+        self.ib = a["names"].index("bed")
+        self.lay = shot.rotate
+        self.slid = self.lay + shot.slide
+        self.closed = self.slid + shot.close
+        self.shot0 = self.closed + shot.launch
+        self.end = self.shot0 + shot.seconds
+        lo, hi = points.min(0), points.max(0)
+        self.c_body = (lo + hi) / 2
+        lying = (points - self.c_body) @ LIE.T
+        # the pilot in the bed's own frame: on their back, clear of the bed
+        self.body_in_bed = np.array([0.0, 0.0, BED_HE[2] + shot.clearance - lying[:, 2].min()])
+        self.lying = lying
+        self.v0 = np.array(shot.velocity, float)
+        self.back = np.array([-2.4, 0.0, 0.0])  # where the pilot stands while dressed, behind the open tail
+
+    def launch_offset(self, t: float) -> np.ndarray:
+        """Displacement of the pod from its pass-1 start pose at set-up time t (before shot0)."""
+        P = self.shot.launch
+        tau = max(-P, min(0.0, t - self.shot0))
+        return self.v0 * (tau + tau * tau / (2 * P))
+
+    def bed_pose(self, t: float) -> tuple[np.ndarray, np.ndarray]:
+        """(rotation, position of the bed's centre) at pass-2 time t."""
+        q = self.a["q"]
+        if t >= self.shot0:
+            f = (t - self.shot0) * FPS_A
+            i = min(int(f), len(q) - 2)
+            w = min(1.0, f - i)
+            qa, qb = q[i, self.ib], q[i + 1, self.ib]
+            pos = (1 - w) * qa[:3] + w * qb[:3]
+            rot = _nlerp(qa[3:], qb[3:], w)
+            return quat_matrix(rot), pos
+        return np.eye(3), q[0, self.ib, :3] + self.launch_offset(t)
+
+    def body_transform(self, t: float) -> tuple[np.ndarray, np.ndarray]:
+        """World = R @ (p - c_body) + c  for the standing body's points p."""
+        r_bed, x_bed = self.bed_pose(max(t, self.slid))
+        in_pod_c = x_bed + r_bed @ self.body_in_bed
+        if t >= self.slid:
+            return r_bed @ LIE, in_pod_c
+        r_bed0, x_bed0 = self.bed_pose(0.0)
+        final = x_bed0 + self.body_in_bed
+        start = final + self.back
+        if t <= self.lay:
+            return _slerp_matrix(LIE, _smooth(t / self.lay)), start
+        s = _smooth((t - self.lay) / self.shot.slide)
+        return LIE, start + s * (final - start)
+
+    def piece_keys(self, name: str, hold: float, parked: tuple[float, float, float]) -> list:
+        """Keyframes for a pass-1 body as a pass-2 collider: parked, closing, launched, then pass 1."""
+        from ..cloth.pattern import euler_from_matrix
+        from ..scene.scene import Keyframe
+
+        i = self.a["names"].index(name)
+        q = self.a["q"]
+        p0 = q[0, i, :3]
+        rnd = lambda v: tuple(round(float(c), 6) for c in v)  # noqa: E731
+        keys = []
+        park = np.array(parked, float)
+        p_open = p0 + self.launch_offset(0.0)
+        keys.append(Keyframe(0.0, rnd(p_open + park)))
+        if park.any():
+            keys.append(Keyframe(round(hold + self.slid, 6), rnd(p_open + park)))
+        n = max(2, int(round(self.shot.launch * FPS_A)))
+        for k in range(n):  # the launch: speeding up smoothly to the flight speed
+            t = self.closed + self.shot.launch * k / n
+            keys.append(Keyframe(round(hold + t, 6), rnd(p0 + self.launch_offset(t))))
+        for f in range(len(q)):
+            r = quat_matrix(q[f, i, 3:])
+            keys.append(Keyframe(round(hold + self.shot0 + f / FPS_A, 6), rnd(q[f, i, :3]),
+                                 tuple(round(v, 4) for v in euler_from_matrix(r))))  # fmt: skip
+        return keys
+
+
+def _nlerp(a, b, w):
+    a, b = np.asarray(a, float), np.asarray(b, float)
+    if np.dot(a, b) < 0:
+        b = -b
+    q = (1 - w) * a + w * b
+    return q / np.linalg.norm(q)
+
+
+def write_body_shot(path: Path, tl: Timeline, points: np.ndarray, triangles: np.ndarray, fps: float = FPS_A) -> None:
+    """The pilot as a USD shot: the standing mesh under a transform keyed through the whole pass."""
+    n = int(math.ceil(tl.end * fps)) + 1
+    lines = ["#usda 1.0", "(", '    defaultPrim = "Pilot"', "    metersPerUnit = 1", '    upAxis = "Z"',
+             "    startTimeCode = 0", f"    endTimeCode = {n - 1}", f"    timeCodesPerSecond = {fps:g}", ")", "",
+             'def Xform "Pilot"', "{", '    uniform token[] xformOpOrder = ["xformOp:transform"]',
+             "    matrix4d xformOp:transform.timeSamples = {"]  # fmt: skip
+    for k in range(n):
+        r, c = tl.body_transform(k / fps)
+        t = c - r @ tl.c_body  # world = r @ p + t; USD row vectors: p @ r.T + t
+        m = np.eye(4)
+        m[:3, :3] = r.T
+        m[3, :3] = t
+        rows = ", ".join("(" + ", ".join(f"{v:.7g}" for v in row) + ")" for row in m)
+        lines.append(f"        {k}: ({rows}),")
+    lines += ["    }", '    def Mesh "Body"', "    {", "        custom bool insideout:collider = true",
+              f"        int[] faceVertexCounts = [{', '.join(['3'] * len(triangles))}]",
+              f"        int[] faceVertexIndices = [{', '.join(str(int(v)) for v in triangles.ravel())}]",
+              "        point3f[] points = [" + ", ".join(f"({p[0]:.5f}, {p[1]:.5f}, {p[2]:.5f})" for p in points) + "]",
+              "    }", "}", ""]  # fmt: skip
+    path.write_text("\n".join(lines), encoding="utf-8")
+
+
+def strap_arch(tl: Timeline, x: float, half_width: float = 0.55, clearance: float = 0.05) -> list[tuple[float, float, float]]:
+    """A restraint strap's path across the lying pilot at ``x`` (bed frame), clear of the body and its suit."""
+    near = tl.lying[np.abs(tl.lying[:, 0] - x) < 0.04] + tl.body_in_bed
+    top = BED_HE[2]
+    ys = np.linspace(-half_width, half_width, 23)
+    z = np.full_like(ys, top + 0.004)
+    for k, y in enumerate(ys):
+        sel = np.abs(near[:, 1] - y) < 0.06
+        if sel.any():
+            z[k] = max(z[k], near[sel, 2].max() + clearance)
+    # monotone up to the middle from both ends, so the strap arches rather than dipping between the arms
+    mid = len(ys) // 2
+    z[: mid + 1] = np.maximum.accumulate(z[: mid + 1])
+    z[mid:] = np.maximum.accumulate(z[mid:][::-1])[::-1]
+    peak = z[mid - 3 : mid + 4].max()
+    z[mid - 3 : mid + 4] = peak
+    z[0] = z[-1] = top + 0.004
+    return [(x, float(y), float(zz)) for y, zz in zip(ys, z, strict=True)]
+
+
+def pilot_scene(shot: Shot, a: dict, workdir: Path, device: str | None = None):
+    """Pass-2 scene, its timeline and the dressing summary."""
+    from ..cloth.describe import parse_outfit
+    from ..cloth.outfit import dress
+    from ..scene.scene import AnimatedBox, Attachment, MeshCollider, Scene, Settings, Strap
+
+    points, tris = load_body()
+    tl = Timeline(shot, a, points)
+    workdir.mkdir(parents=True, exist_ok=True)
+    usd = workdir / "pilot_shot.usda"
+    write_body_shot(usd, tl, points, tris)
+    s = Scene(settings=Settings(fps=FPS, device=device, cloth_backend="zozo"))
+    s.add(MeshCollider("pilot", source=str(usd), friction=0.6))
+    o, _ = parse_outfit("a fitted long-sleeved shirt with a stand collar, high-rise trousers and a leather belt "
+                        "with a brass buckle and a pouch", "suit")  # fmt: skip
+    o.character = "pilot"
+    o.resolution = shot.resolution
+    summary = dress(s, o)
+    hold = s.mesh_colliders[0].hold
+    r_bed, x_bed = tl.bed_pose(0.0)
+    straps = []
+    for k, xs in enumerate((0.35, -0.3)):  # across the chest and across the thighs
+        path = [tuple(map(float, x_bed + np.array(p))) for p in strap_arch(tl, xs)]
+        name = f"restraint_{k}"
+        s.add(Strap(name, path[0], path[-1], width=0.045, material="leather", across=(1.0, 0.0, 0.0),
+                    resolution=min(0.015, shot.resolution), path=tuple(path[1:-1])))  # fmt: skip
+        s.attachments += [Attachment(name, "start", "bed", length=0.03), Attachment(name, "end", "bed", length=0.03)]
+        straps.append(name)
+    parked = {p.name: p.parked for p in pod_pieces()}
+    for name, half in zip(a["names"], a["half"], strict=True):
+        keys = tl.piece_keys(name, hold, parked.get(name, (0.0, 0.0, 0.0)))
+        if name == "rock":
+            keys = keys[:1]
+        s.add(AnimatedBox(name, tuple(map(float, half)), keys))
+    return s, tl, hold, {**summary, "restraints": straps}
+
+
+def run_pilot(shot: Shot, a: dict, workdir: Path, device: str | None = None, log=print, first: float = -0.25):
+    """Run pass 2. Returns (scene, timeline, hold, dressing summary, frames dict, checks data)."""
+    from ..core.simulation import Simulation
+
+    scene, tl, hold, summary = pilot_scene(shot, a, workdir, device)
+    sim = Simulation(scene)
+    cloth = sim.solvers["cloth"]
+    t_end = hold + tl.end
+    n = int(round(t_end * FPS))
+    shot_frame0 = int(round((hold + tl.shot0) * FPS))
+    names = [o for o, kind in ((k, v["kind"]) for k, v in cloth.objects.items()) if kind in ("garment", "strap", "hardware")]
+    frames: dict[int, dict] = {}
+    seam_at_shot = None
+    worst_stretch: dict[str, float] = {}
+    worst_pin = 0.0
+    t0 = time.time()
+    try:
+        for f in range(n):
+            sim.step(1)
+            if sim.unstable_solvers():
+                raise RuntimeError(f"pass 2 went unstable at {(f + 1) / FPS:.2f} s")
+            k = f + 1
+            if k == shot_frame0:
+                seam_at_shot = {g.name: cloth.seam_gap(g.name) for g in scene.garments}
+            if k >= shot_frame0 + first * FPS:
+                frames[k - shot_frame0] = {nm: cloth.positions(nm).astype(np.float32).copy() for nm in names}
+                if k >= shot_frame0:
+                    for st in scene.straps:
+                        worst_stretch[st.name] = max(worst_stretch.get(st.name, 0.0), cloth.max_stretch(st.name))
+                    worst_pin = max(worst_pin, cloth.attachment_error())
+            if k % 24 == 0:
+                log(f"  pass 2: {k / FPS:.1f} of {t_end:.1f} s simulated in {time.time() - t0:.0f} s")
+    finally:
+        sim.close()
+    tri = {nm: np.asarray(cloth.objects[nm].get("triangles", np.zeros((0, 3), int))) for nm in names}
+    kinds = {nm: cloth.objects[nm]["kind"] for nm in names}
+    data = {"seam_at_shot": seam_at_shot or {}, "stretch": worst_stretch, "pin": worst_pin}
+    return scene, tl, hold, summary, frames, tri, kinds, data
+
+
+def _inside_box(x: np.ndarray, q, half, margin: float) -> int:
+    lp = np.abs(_local(x, q))
+    return int(np.all(lp < np.asarray(half) - margin, axis=1).sum())
+
+
+def check_pilot(a: dict, tl: Timeline, frames: dict, kinds: dict, data: dict) -> list[tuple[str, bool, str]]:
+    names, half = a["names"], a["half"]
+    hull = [i for i, n in enumerate(names) if n not in ("bed", "rock")]
+    out = []
+    shot_frames = sorted(k for k in frames if k >= 0)
+    allx = np.concatenate([np.concatenate(list(frames[k].values())) for k in shot_frames])
+    out.append(("pass 2 stays finite", bool(np.isfinite(allx).all()), f"{len(shot_frames)} shot frames"))
+    gaps = data["seam_at_shot"]
+    worst = max(gaps.values()) if gaps else 1.0
+    out.append(("suit is sewn shut before the shot (seam gap < 1 cm)", worst < 0.01,
+                ", ".join(f"{k} {v * 1000:.1f} mm" for k, v in gaps.items())))  # fmt: skip
+    s = max(data["stretch"].values()) if data["stretch"] else 1.0
+    out.append(("restraint straps hold (leather stretch < 5 %)", s < 0.05, f"worst {s * 100:.2f} %"))
+    out.append(("rivets hold (pin error < 5 mm)", data["pin"] < 0.005, f"largest {data['pin'] * 1000:.2f} mm"))
+    deep, touch, near_min = 0, 0, 1.0
+    cloth_names = [n for n, k in kinds.items() if k in ("garment", "strap")]
+    for k in shot_frames:
+        f = min(int(round(k * FPS_A / FPS)), len(a["q"]) - 1)
+        x = np.concatenate([frames[k][n] for n in cloth_names]).astype(float)
+        for i in hull + [names.index("bed")]:
+            deep += _inside_box(x, a["q"][f, i], half[i], 0.005)
+        for i in hull:
+            lp = np.abs(_local(x, a["q"][f, i])) - half[i]
+            d = float(np.linalg.norm(np.maximum(lp, 0.0), axis=1).min())
+            near_min = min(near_min, d)
+            touch += d < 0.015
+    out.append(("no cloth inside the hull or the bed (5 mm)", deep == 0, f"{deep} points over all frames"))
+    out.append(("hull debris reaches the cloth (within 1.5 cm)", touch > 0,
+                f"{touch} piece-frames in contact; closest {near_min * 1000:.1f} mm"))  # fmt: skip
+    # the suit goes where the pilot goes
+    lag = 0.0
+    for k in shot_frames:
+        r, c = tl.body_transform(tl.shot0 + k / FPS)
+        for n in cloth_names:
+            if kinds[n] == "garment":
+                lag = max(lag, float(np.linalg.norm(frames[k][n].mean(0) - c)))
+    out.append(("suit stays on the pilot (centres within 80 cm of the body's)", lag < 0.8, f"largest {lag * 100:.0f} cm"))
+    return out
+
+
+# -- output ------------------------------------------------------------------------------------------
+def write_shot(out: Path, shot: Shot, a: dict, tl: Timeline | None, frames: dict | None, tri: dict | None,
+               kinds: dict | None, checks: list, info: dict) -> None:  # fmt: skip
+    out.mkdir(parents=True, exist_ok=True)
+    fd = out / "frames"
+    fd.mkdir(exist_ok=True)
+    points, triangles = load_body()
+    n_shot = int(round(shot.seconds * FPS)) + 1
+    manifest = {
+        "fps": FPS, "frames": n_shot, "pieces": a["names"], "half": a["half"].tolist(),
+        "spacing": a["spacing"], "body_triangles": "body_triangles.npy" if tl is not None else None,
+        "cloth": {n: {"kind": kinds[n], "triangles": f"tri_{n}.npy"} for n in (kinds or {})},
+        "rock": "rock", "bed": "bed", "liquid_density": 1050.0,
+    }  # fmt: skip
+    if tl is not None:
+        np.save(out / "body_triangles.npy", triangles.astype(np.int32))
+        for n, t in tri.items():
+            np.save(out / f"tri_{n}.npy", np.asarray(t, np.int32))
+    for k in range(n_shot):
+        fa = min(2 * k, len(a["q"]) - 1)
+        d = {"q": a["q"][fa].astype(np.float32), "liquid": a["liquid"][min(k, len(a["liquid"]) - 1)]}
+        if tl is not None and frames and k in frames:
+            r, c = tl.body_transform(tl.shot0 + k / FPS)
+            d["body"] = ((points - tl.c_body) @ r.T + c).astype(np.float32)
+            for n, x in frames[k].items():
+                d[f"cloth_{n}"] = x
+        np.savez_compressed(fd / f"f{k:04d}.npz", **d)
+    (out / "manifest.json").write_text(json.dumps(manifest, indent=1), encoding="utf-8")
+    report = {"checks": [{"name": n, "pass": bool(p), "detail": d} for n, p, d in checks], **info,
+              "passed": all(p for _, p, _ in checks)}  # fmt: skip
+    (out / "report.json").write_text(json.dumps(report, indent=1), encoding="utf-8")
+
+
+def run(out: Path, shot: Shot, device: str | None = None, cloth: bool = True, log=print) -> tuple[bool, list]:
+    t0 = time.time()
+    log(f"pass 1: hull and cryo liquid ({shot.seconds:g} s)")
+    a = run_hull(shot, device, log)
+    checks = check_hull(shot, a)
+    info = {"device": a["device"], "particles": a["particles"], "pass1_seconds": round(time.time() - t0, 1)}
+    tl = frames = tri = kinds = None
+    if cloth:
+        t1 = time.time()
+        log("pass 2: pilot, suit and straps (ZOZO)")
+        scene, tl, hold, summary, frames, tri, kinds, data = run_pilot(shot, a, out / "work", device, log)
+        checks += check_pilot(a, tl, frames, kinds, data)
+        info.update({"pass2_seconds": round(time.time() - t1, 1), "hold": hold, "setup": tl.shot0,
+                     "cloth_points": int(sum(v.shape[0] for v in frames[0].values())) if 0 in frames else 0,
+                     "garments": summary["garments"], "restraints": summary["restraints"]})  # fmt: skip
+    write_shot(out, shot, a, tl, frames, tri, kinds, checks, info)
+    return all(p for _, p, _ in checks), checks
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument("--out", default="pod_crash_shot")
+    ap.add_argument("--device", default=None)
+    ap.add_argument("--seconds", type=float, default=Shot.seconds)
+    ap.add_argument("--spacing", type=float, default=Shot.spacing, help="liquid particle spacing [m]")
+    ap.add_argument("--resolution", type=float, default=Shot.resolution, help="suit mesh size [m]")
+    ap.add_argument("--no-cloth", action="store_true", help="pass 1 only (no ZOZO)")
+    a = ap.parse_args(argv)
+    shot = Shot(seconds=a.seconds, spacing=a.spacing, resolution=a.resolution)
+    ok, checks = run(Path(a.out), shot, a.device, cloth=not a.no_cloth)
+    for name, passed, detail in checks:
+        print(f"  [{'PASS' if passed else 'FAIL'}] {name}: {detail}")
+    print("GATE PASSED" if ok else "GATE FAILED")
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

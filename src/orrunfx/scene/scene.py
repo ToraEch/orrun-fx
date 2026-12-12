@@ -76,6 +76,7 @@ class FluidBlock:
     spacing: float = 0.04
     density: float = 1000.0
     viscosity: float = 0.01
+    velocity: Vec3 = (0.0, 0.0, 0.0)  # initial velocity of every particle (fluid in a moving vessel)
     solver: str = "fluid"
 
 

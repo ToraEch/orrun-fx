@@ -511,7 +511,7 @@ class ZozoClothSolver:
                 o.pin()  # held where it is, like a buckle riveted to something solid
             self._zobj[h.name] = o
             self.objects[h.name] = {"kind": "hardware", "start": n_total, "count": len(v), "local": v,
-                                    "fixed": h.fixed and path is None}  # fmt: skip
+                                    "fixed": h.fixed and path is None, "triangles": np.asarray(f, int)}  # fmt: skip
             self.order.append((h.name, len(v)))
             n_total += len(v)
 
