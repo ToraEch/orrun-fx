@@ -6,7 +6,7 @@ name: pyro-look
 
 on:
   push:
-    paths: ["examples/pyro_look/**", "src/orrunfx/render/blender_pyro.py"]
+    paths: ["examples/pyro_look/**", "src/orrunfx/render/blender_pyro.py", ".github/workflows/pyro-look.yml"]
   workflow_dispatch:
     inputs:
       presets:
@@ -175,6 +175,33 @@ jobs:
           name: pyro-look-${{ github.run_id }}
           path: out/renders/*.png
           retention-days: 7
+
+  # Stills also go to the rolling "look-tests" pre-release, so reviewers (and agents whose network can't reach
+  # Actions artifact storage) can open them straight from a github.com link.
+  publish:
+    needs: look
+    if: needs.look.result == 'success'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10  # download and upload a few MB
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: pyro-look-${{ github.run_id }}
+          path: stills
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN: ${{ github.run_id }}
+        run: |
+          gh release view look-tests -R "$REPO" >/dev/null 2>&1 || \
+            gh release create look-tests -R "$REPO" --prerelease --title "Look tests" \
+              --notes "Stills from the look-test workflows (not a software release). Asset names start with the workflow and run id."
+          cd stills
+          for f in *.png; do mv "$f" "pyro-look-$RUN-$f"; done
+          gh release upload look-tests -R "$REPO" --clobber *.png
+          echo "::notice::Stills: https://github.com/$REPO/releases/tag/look-tests"
 
   cleanup:
     needs: [start, look]
