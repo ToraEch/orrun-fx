@@ -33,6 +33,7 @@ class PanelMesh:
     triangles: np.ndarray  # (M, 3) counter-clockwise in uv
     edges: list[list[int]]  # per outline edge: vertex ids from its start corner to its end corner
     folds: list[tuple[float, ...]] = field(default_factory=list)  # fold lines, ends moved onto outline points
+    darts: list[tuple[list[int], list[int]]] = field(default_factory=list)  # per dart: its two legs, edge to tip
 
     @property
     def boundary(self) -> list[int]:
@@ -193,7 +194,109 @@ def folded_rest(uv: np.ndarray, folds) -> np.ndarray:
     return x
 
 
-def mesh_panel(outline, h: float, edge_counts: list[int] | None = None, holes=(), curves=None, folds=None) -> PanelMesh:
+def dart_outline(outline, darts, curves=None):
+    """The outline with each dart's wedge cut into its edge.
+
+    ``darts``: (edge, at, width, depth) rows: a wedge ``width`` wide where it meets edge ``edge`` (its middle
+    at share ``at`` of the edge), its tip ``depth`` in from the edge, square to it. Returns the new
+    outline, for each new edge the original edge it lies on (or -1 for a dart's leg), and per dart the
+    indices of its two legs in the new outline (the first runs from the edge to the tip, the second back).
+    """
+    poly = np.asarray(outline, float)
+    n = len(poly)
+    if not darts:
+        return poly, list(range(n)), []
+    sign = 1.0 if polygon_area(poly) > 0 else -1.0
+    curved = {int(c[0]) for c in curves or ()}
+    by_edge: dict[int, list[tuple[float, float, float, int]]] = {}
+    for k, d in enumerate(darts):
+        if len(d) != 4:
+            raise ValueError("a dart is (edge, at, width, depth)")
+        e, at, width, depth = int(d[0]), float(d[1]), float(d[2]), float(d[3])
+        if not 0 <= e < n:
+            raise ValueError(f"a dart names edge {e}; the panel has {n} edges")
+        if e in curved:
+            raise ValueError(f"edge {e} is curved; darts go on straight edges")
+        if not 0 < at < 1 or width <= 0 or depth <= 0:
+            raise ValueError("a dart needs 0 < at < 1 and a positive width and depth")
+        by_edge.setdefault(e, []).append((at, width, depth, k))
+    out, owner, legs = [], [], [None] * len(darts)
+    for i in range(n):
+        a, b = poly[i], poly[(i + 1) % n]
+        L = float(np.linalg.norm(b - a))
+        t = (b - a) / L
+        inward = sign * np.array([-t[1], t[0]])
+        out.append(a)
+        owner.append(i)
+        last = 0.0
+        for at, width, depth, k in sorted(by_edge.get(i, [])):
+            s0, s1 = at * L - width / 2, at * L + width / 2
+            if s0 <= last + 1e-9 or s1 >= L - 1e-9:
+                raise ValueError(f"a dart {width * 1000:.0f} mm wide at {at:.2f} of edge {i} does not fit on the edge")
+            last = s1
+            tip = a + t * (at * L) + inward * depth
+            if not _inside(tip[None], poly)[0] or _dist_to_polygon(tip[None], poly)[0] < 0.25 * depth:
+                raise ValueError(f"a dart {depth * 1000:.0f} mm deep on edge {i} reaches out of the panel")
+            j = len(out)
+            out += [a + t * s0, tip, a + t * s1]
+            owner += [-1, -1, i]
+            legs[k] = (j, j + 1)  # edge j: from the edge to the tip; edge j + 1: from the tip back to the edge
+    return np.array(out), owner, legs
+
+
+def mesh_panel(outline, h: float, edge_counts: list[int] | None = None, holes=(), curves=None, folds=None,
+               darts=None) -> PanelMesh:  # fmt: skip
+    """Triangulate a simple polygon (any winding) with target edge length ``h``, darts cut in.
+
+    ``darts``: (edge, at, width, depth) wedges cut into straight outline edges (see ``dart_outline``); the
+    panel's edges keep their numbers and each darted edge lists its points as one edge across the dart
+    (the far leg's edge point left out: sewn, it meets the near one). ``PanelMesh.darts`` holds each
+    dart's two legs, to sew shut. The other arguments are as for ``_mesh_outline``.
+    """
+    if not darts:
+        return _mesh_outline(outline, h, edge_counts, holes, curves, folds)
+    poly = np.asarray(outline, float)
+    n = len(poly)
+    counts = list(edge_counts) if edge_counts is not None else default_edge_counts(poly, h, curves)
+    if len(counts) != n or min(counts) < 1:
+        raise ValueError("edge_counts needs one count >= 1 per outline edge")
+    big, owner, legs = dart_outline(poly, darts, curves)
+    lengths = [float(np.linalg.norm(big[(j + 1) % len(big)] - big[j])) for j in range(len(big))]
+    new_counts = [0] * len(big)
+    for i in range(n):
+        parts = [j for j, o in enumerate(owner) if o == i]
+        if len(parts) == 1:
+            new_counts[parts[0]] = counts[i]
+            continue
+        if counts[i] < len(parts):
+            raise ValueError(f"edge {i} needs at least {len(parts)} points for its darts; use a finer resolution")
+        share = np.array([lengths[j] for j in parts]) / sum(lengths[j] for j in parts)
+        c = np.maximum(1, np.floor(share * counts[i]).astype(int))
+        while c.sum() < counts[i]:
+            c[int(np.argmax(share * counts[i] - c))] += 1
+        while c.sum() > counts[i]:
+            c[int(np.argmax(np.where(c > 1, c - share * counts[i], -np.inf)))] -= 1
+        for j, cj in zip(parts, c, strict=True):
+            new_counts[j] = int(cj)
+    for j0, j1 in legs:
+        m = max(2, int(math.ceil(max(lengths[j0], lengths[j1]) / h)))
+        new_counts[j0] = new_counts[j1] = m
+    big_curves = None
+    if curves:
+        first = {o: j for j, o in reversed(list(enumerate(owner))) if o >= 0}
+        big_curves = [(first[int(c[0])], *c[1:]) for c in curves]
+    m = _mesh_outline(big, h, new_counts, holes, big_curves, folds)
+    edges = []
+    for i in range(n):
+        ids: list[int] = []
+        for j in (j for j, o in enumerate(owner) if o == i):
+            ids += m.edges[j] if not ids else m.edges[j][1:]
+        edges.append(ids)
+    pairs = [(m.edges[j0], m.edges[j1][::-1]) for j0, j1 in legs]
+    return PanelMesh(uv=m.uv, triangles=m.triangles, edges=edges, folds=m.folds, darts=pairs)
+
+
+def _mesh_outline(outline, h: float, edge_counts: list[int] | None = None, holes=(), curves=None, folds=None) -> PanelMesh:
     """Triangulate a simple polygon (any winding) with target edge length ``h``.
 
     ``edge_counts`` forces the number of segments on each outline edge; edge i
@@ -712,11 +815,11 @@ def build_garment(panels, seams, h: float, tacks=()) -> GarmentMesh:
         if not changed:
             break
 
-    rest, pos, tris, tri_panel, vpanel, offsets, pedges, pfolds = [], [], [], [], [], [], [], []
+    rest, pos, tris, tri_panel, vpanel, offsets, pedges, pfolds, pdarts = [], [], [], [], [], [], [], [], []
     off = 0
     for i, p in enumerate(panels):
         m = mesh_panel(p.outline, h, counts[i], getattr(p, "holes", None) or (), getattr(p, "curves", None),
-                       getattr(p, "folds", None))  # fmt: skip
+                       getattr(p, "folds", None), getattr(p, "darts", None))  # fmt: skip
         rest.append(m.uv)
         laid = any(getattr(p, k, None) for k in ("rings", "spine", "path")) or p.wrap_radius > 0
         pfolds.append(m.folds)
@@ -731,6 +834,7 @@ def build_garment(panels, seams, h: float, tacks=()) -> GarmentMesh:
         vpanel.append(np.full(len(m.uv), i, np.int32))
         offsets.append(off)
         pedges.append([[v + off for v in e] for e in m.edges])
+        pdarts.append([([v + off for v in a], [v + off for v in b]) for a, b in m.darts])
         off += len(m.uv)
 
     pairs = []
@@ -744,6 +848,11 @@ def build_garment(panels, seams, h: float, tacks=()) -> GarmentMesh:
         if a == b:
             raise ValueError(f"tack {t.a} - {t.b} joins a point to itself")
         pairs.append((a, b, len(seams) + ti))
+    k = len(seams) + len(tacks)  # darts are numbered after the tacks
+    for legs in pdarts:
+        for a_ids, b_ids in legs:
+            pairs += [(a, b, k) for a, b in zip(a_ids, b_ids, strict=True)]
+            k += 1
     # corners shared by two seams would be paired twice; keep each pair once
     seen, uniq, owner = set(), [], []
     for a, b, si in pairs:

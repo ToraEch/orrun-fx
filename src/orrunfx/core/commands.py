@@ -459,7 +459,7 @@ class Engine(SoundCommands, AudioCommands):
         fluid_block (lo, hi, spacing, density, viscosity);
         garment (panels: [{name, outline: [[u, v], ...], position, rotation, wrap_radius, material, curves:
         [[edge, c1u, c1v, c2u, c2v], ...] for Bézier edges, holes: [[u, v, size], ...], folds:
-        [[u0, v0, u1, v1, degrees], ...] fold lines}],
+        [[u0, v0, u1, v1, degrees], ...] fold lines, darts: [[edge, at, width, depth], ...] wedges sewn shut}],
         seams: [{a, a_edge, b, b_edge, reverse, stiffness}] (edges of different lengths gather),
         tacks: [{a: "panel:edge:k", b: "panel:edge:k"}], resolution, sew_time, pressure in Pa to inflate a
         closed garment (zozo));
