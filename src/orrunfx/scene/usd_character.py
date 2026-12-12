@@ -62,7 +62,8 @@ def triangulate(counts, indices) -> np.ndarray:
 
 
 def find_collider(stage, prim: str = ""):
-    """The mesh prim to collide with: ``prim`` if given, else the one marked ``insideout:collider``."""
+    """The mesh prim to collide with: ``prim`` if given, else the one marked ``orrunfx:collider``
+    (character caches from ``splatchar.mesh_cache``) or ``insideout:collider`` (InsideOut packages)."""
     Usd, UsdGeom, _ = _pxr()
     if prim:
         p = stage.GetPrimAtPath(prim)
@@ -71,11 +72,11 @@ def find_collider(stage, prim: str = ""):
         return p
     found = []
     for p in stage.Traverse(Usd.TraverseInstanceProxies(Usd.PrimAllPrimsPredicate)):
-        a = p.GetAttribute("insideout:collider")
-        if p.IsA(UsdGeom.Mesh) and a and a.Get():
+        marks = [p.GetAttribute(n) for n in ("orrunfx:collider", "insideout:collider")]
+        if p.IsA(UsdGeom.Mesh) and any(a and a.Get() for a in marks):
             found.append(p)
     if not found:
-        raise USDError("no mesh marked insideout:collider; name the mesh with prim")
+        raise USDError("no mesh marked orrunfx:collider or insideout:collider; name the mesh with prim")
     if len(found) > 1:
         names = ", ".join(str(p.GetPath()) for p in found)
         raise USDError(f"several collider meshes ({names}); name one with prim")

@@ -46,11 +46,11 @@ def world_from_spec(ch, pose_spec: dict | None, amount: float = 1.0) -> np.ndarr
     return world_transforms(sk, local)
 
 
-def _solver(ch, settings, device) -> FleshSolver:
+def _solver(ch, settings, device, implants=None) -> FleshSolver:
     if isinstance(settings, dict):
         settings = FleshSettings(**settings)
     sol = FleshSolver(settings or FleshSettings())
-    sol.build(ch, device, sheet=getattr(ch, "sheet", None))
+    sol.build(ch, device, sheet=getattr(ch, "sheet", None), implants=implants)
     return sol
 
 
@@ -67,12 +67,14 @@ def pose_skin(
     ramp_s: float = 0.5,
     max_hold_s: float = 3.0,
     settle_speed: float = 1e-3,
+    implants: list | None = None,
 ) -> PosedSkin:
     """Settled skin at one pose. ``pose`` is ``{joint: [x, y, z] degrees}``, world matrices
     (J, 4, 4), or None/empty for the rest pose. With world matrices there is no ease-in
     (the solver's first frame starts on the target), so prefer the dict form for big poses.
-    Settled means the fastest particle moves slower than ``settle_speed`` m/s."""
-    sol = _solver(ch, settings, device)
+    Settled means the fastest particle moves slower than ``settle_speed`` m/s. ``implants``:
+    rigid :class:`.implants.Implant` parts the skin is pinned around and cannot pass through."""
+    sol = _solver(ch, settings, device, implants)
     fps = sol.settings.fps
     if pose is None or (isinstance(pose, dict) and not pose):
         sol.set_pose(world_from_spec(ch, None), activation)
@@ -103,10 +105,12 @@ def simulate_skin(
     activations: Iterable[dict[str, float] | None] | None = None,
     settings: FleshSettings | dict | None = None,
     device: str | None = None,
+    implants: list | None = None,
 ) -> Iterator[PosedSkin]:
     """One :class:`PosedSkin` per frame of an animation (at ``settings.fps``), jiggle and
-    slide included. The first frame starts at rest on its target."""
-    sol = _solver(ch, settings, device)
+    slide included. The first frame starts at rest on its target. ``implants`` as in
+    :func:`pose_skin`."""
+    sol = _solver(ch, settings, device, implants)
     acts = iter(activations) if activations is not None else None
     for f, pose in enumerate(poses):
         world = world_from_spec(ch, pose) if isinstance(pose, dict) else np.asarray(pose, np.float64)

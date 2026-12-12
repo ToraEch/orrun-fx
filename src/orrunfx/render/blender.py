@@ -3,6 +3,7 @@
 
     orrunfx-blender shot.usda --out renders/shot_#### --frames 1-48 --samples 256
     orrunfx-blender shot.usda --blend shot.blend --no-render     # build the scene to light by hand
+    orrunfx-blender hero.usdc --camera face --frames 1-48         # a character cache (splatchar.mesh_cache)
 
 Finds Blender (``--blender``, env ``ORRUNFX_BLENDER``, PATH, then the usual install folders), and runs
 ``blender_scene.py`` inside it in the background. Cycles uses the GPU when Blender finds one.
@@ -76,7 +77,8 @@ def find_blender(explicit: str | None = None, env: dict | None = None, platform:
 
 
 def command(blender: str, cache: str, *, out: str, frames: str = "all", samples: int = 256,
-            res: str = "1920x1080", device: str = "AUTO", blend: str = "", no_render: bool = False) -> list[str]:  # fmt: skip
+            res: str = "1920x1080", device: str = "AUTO", blend: str = "", no_render: bool = False,
+            camera: str = "", motion_blur: bool = False) -> list[str]:  # fmt: skip
     cmd = [blender, "--background", "--factory-startup", "--python", str(SCENE_SCRIPT), "--",
            "--cache", str(Path(cache).resolve()), "--out", out, "--frames", frames, "--samples", str(samples),
            "--res", res, "--device", device]  # fmt: skip
@@ -84,6 +86,10 @@ def command(blender: str, cache: str, *, out: str, frames: str = "all", samples:
         cmd += ["--blend", str(Path(blend).resolve())]
     if no_render:
         cmd.append("--no-render")
+    if camera:
+        cmd += ["--camera", camera]
+    if motion_blur:
+        cmd.append("--motion-blur")
     return cmd
 
 
@@ -97,6 +103,8 @@ def main(argv: list[str] | None = None, run=subprocess.run) -> int:
     p.add_argument("--device", default="AUTO", choices=["AUTO", "GPU", "CPU"])
     p.add_argument("--blend", default="", help="also save the built scene as a .blend")
     p.add_argument("--no-render", action="store_true")
+    p.add_argument("--camera", default="", help="character caches: render through this cache camera")
+    p.add_argument("--motion-blur", action="store_true", help="character caches: motion blur on")
     p.add_argument("--blender", default=None, help="path to blender(.exe)")
     a = p.parse_args(argv)
     if not Path(a.cache).is_file():
@@ -111,7 +119,8 @@ def main(argv: list[str] | None = None, run=subprocess.run) -> int:
         print(f"orrunfx-blender: {exc}", file=sys.stderr)
         return 2
     cmd = command(blender, a.cache, out=str(Path(out).resolve()), frames=a.frames, samples=a.samples, res=a.res,
-                  device=a.device, blend=a.blend, no_render=a.no_render)  # fmt: skip
+                  device=a.device, blend=a.blend, no_render=a.no_render, camera=a.camera,
+                  motion_blur=a.motion_blur)  # fmt: skip
     return run(cmd).returncode
 
 

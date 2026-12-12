@@ -13,13 +13,21 @@ What it builds:
 - the tank (a guide cube in the cache) as a glass tank on a dark frame;
 - boxes with bevelled edges and a material each;
 - a studio: glossy floor, soft lit backdrop, key light, a camera framing the tank.
+
+A character cache (``splatchar.mesh_cache``: a ``Skin`` mesh carried by the skin sheet, rigid
+``Implants``, optional cameras, and ``<cache>.look.json`` beside it) gets a portrait studio instead:
+a skin material with random-walk subsurface scattering and UDIM textures, steel implants, a
+three-point softbox setup on a seamless backdrop, and the cache's camera (``--camera``) or one
+framing the whole body.
 Pass ``--blend out.blend`` to also save the scene for lighting by hand.
 """
 
 from __future__ import annotations
 
 import argparse
+import json
 import math
+import os
 import sys
 
 import bpy
@@ -58,6 +66,8 @@ def args(argv: list[str]) -> argparse.Namespace:
     p.add_argument("--device", default="AUTO", choices=["AUTO", "GPU", "CPU"])
     p.add_argument("--blend", default="", help="also save the built scene here")
     p.add_argument("--no-render", action="store_true", help="build (and save) only")
+    p.add_argument("--camera", default="", help="character caches: the cache camera to render through")
+    p.add_argument("--motion-blur", action="store_true", help="character caches: render with motion blur")
     return p.parse_args(argv)
 
 
@@ -282,6 +292,178 @@ def aim(obj, target) -> None:
     obj.rotation_quaternion = (Vector(target) - obj.location).to_track_quat("-Z", "Y")
 
 
+# -- characters -------------------------------------------------------------------------------
+
+
+def look_for(cache: str) -> dict | None:
+    """The ``<cache>.look.json`` written beside a character cache, or None."""
+    stem, _ = os.path.splitext(cache)
+    path = stem + ".look.json"
+    if not os.path.isfile(path):
+        return None
+    with open(path, encoding="utf-8") as f:
+        look = json.load(f)
+    look["_dir"] = os.path.dirname(os.path.abspath(path))
+    return look
+
+
+def base(o) -> str:
+    return o.name.split(".")[0]
+
+
+def character_parts(look: dict | None = None) -> tuple[list, list]:
+    """(skin meshes, implant meshes) the importer made from a character cache. Implants are the
+    meshes named after a part in the look file (the importer may fold the part's Xform into them)."""
+    skins = [o for o in bpy.data.objects if o.type == "MESH" and base(o) == "Skin"]
+    parts = set((look or {}).get("implants", {}))
+    implants = [o for o in bpy.data.objects if o.type == "MESH" and base(o) in parts]
+    return skins, implants
+
+
+def texture(nt, look: dict, key: str, colour: bool):
+    """An Image Texture node for look[key] (a path with <UDIM>, relative to the look file), or None."""
+    rel = look.get("skin", {}).get(key)
+    if not isinstance(rel, str) or not rel:
+        return None
+    path = rel if os.path.isabs(rel) else os.path.join(look["_dir"], rel)
+    first = path.replace("<UDIM>", "1001")
+    if not os.path.isfile(first):
+        print(f"orrun-fx: skin texture {first} is missing", file=sys.stderr)
+        return None
+    img = bpy.data.images.load(first, check_existing=True)
+    if "<UDIM>" in path:
+        img.source = "TILED"
+        img.filepath = path
+    img.colorspace_settings.name = "sRGB" if colour else "Non-Color"
+    node = nt.nodes.new("ShaderNodeTexImage")
+    node.image = img
+    node.interpolation = "Cubic"
+    uv = nt.nodes.new("ShaderNodeUVMap")
+    uv.uv_map = "st"
+    nt.links.new(uv.outputs["UV"], node.inputs["Vector"])
+    return node
+
+
+def skin_material(look: dict) -> bpy.types.Material:
+    """Principled BSDF with random-walk skin subsurface; textures from the look file."""
+    sk = look.get("skin", {})
+    m = bpy.data.materials.new("OrrunSkin")
+    m.use_nodes = True
+    nt = m.node_tree
+    b = nt.nodes["Principled BSDF"]
+    methods = [e.identifier for e in b.bl_rna.properties["subsurface_method"].enum_items]
+    b.subsurface_method = "RANDOM_WALK_SKIN" if "RANDOM_WALK_SKIN" in methods else "RANDOM_WALK"
+    b.inputs["Subsurface Weight"].default_value = float(sk.get("subsurface_weight", 1.0))
+    r = sk.get("sss_radius_mm", [3.67, 1.37, 0.68])
+    b.inputs["Subsurface Radius"].default_value = tuple(float(v) for v in r)
+    b.inputs["Subsurface Scale"].default_value = 0.001  # mm -> m
+    b.inputs["IOR"].default_value = float(sk.get("ior", 1.4))
+    if "Subsurface IOR" in b.inputs:
+        b.inputs["Subsurface IOR"].default_value = float(sk.get("ior", 1.4))
+    b.inputs["Base Color"].default_value = (*[float(v) for v in sk.get("base_color", [0.45, 0.3, 0.24])], 1.0)
+    b.inputs["Roughness"].default_value = float(sk.get("roughness", 0.5)) if not isinstance(sk.get("roughness"), str) else 0.5
+    spec = sk.get("specular", 0.5)
+    b.inputs["Specular IOR Level"].default_value = float(spec) if not isinstance(spec, str) else 0.5
+    alb = texture(nt, look, "albedo", True)
+    if alb is not None:
+        nt.links.new(alb.outputs["Color"], b.inputs["Base Color"])
+    rough = texture(nt, look, "roughness", False)
+    if rough is not None:
+        nt.links.new(rough.outputs["Color"], b.inputs["Roughness"])
+    spec_t = texture(nt, look, "specular", False)
+    if spec_t is not None:
+        nt.links.new(spec_t.outputs["Color"], b.inputs["Specular IOR Level"])
+    return m
+
+
+def dress_character(look: dict) -> dict:
+    skins, implants = character_parts(look)
+    skin = skin_material(look)
+    for o in skins:
+        o.data.materials.clear()
+        o.data.materials.append(skin)
+        o.data.shade_smooth()
+    metals = look.get("implants", {})
+    for o in implants:
+        spec = metals.get(base(o), {})
+        m = principled(f"Implant_{base(o)}", **{
+            "Base Color": (*[float(v) for v in spec.get("base_color", [0.56, 0.57, 0.58])], 1.0),
+            "Metallic": float(spec.get("metallic", 1.0)), "Roughness": float(spec.get("roughness", 0.22))})  # fmt: skip
+        o.data.materials.clear()
+        o.data.materials.append(m)
+        o.data.shade_smooth()
+    return {"skins": len(skins), "implants": len(implants)}
+
+
+def character_bounds(skins) -> tuple:
+    dg = bpy.context.evaluated_depsgraph_get()
+    lo, hi = Vector((1e9, 1e9, 1e9)), Vector((-1e9, -1e9, -1e9))
+    for o in skins:
+        e = o.evaluated_get(dg)
+        for c in e.bound_box:
+            w = o.matrix_world @ Vector(c)
+            lo = Vector([min(a, b) for a, b in zip(lo, w)])
+            hi = Vector([max(a, b) for a, b in zip(hi, w)])
+    return tuple(lo), tuple(hi)
+
+
+def area_light(name: str, energy: float, size: float, loc, target, colour=(1, 1, 1)):
+    li = bpy.data.lights.new(name, "AREA")
+    li.energy = energy
+    li.size = size
+    li.color = colour
+    ob = bpy.data.objects.new(name, li)
+    ob.location = loc
+    bpy.context.scene.collection.objects.link(ob)
+    aim(ob, target)
+    return ob
+
+
+def portrait_studio(lo, hi, camera: str = "") -> bpy.types.Object:
+    """A seamless grey backdrop, a large key softbox, a fill, a rim, and the camera."""
+    c = (Vector(lo) + Vector(hi)) / 2
+    h = max(hi[2] - lo[2], 0.3)
+    floor_z = lo[2]
+    # backdrop: a floor and a wall behind (+Y is the character's back)
+    bpy.ops.mesh.primitive_plane_add(size=1)
+    bd = bpy.context.active_object
+    bd.name = "Backdrop"
+    bd.scale = (8 * h, 8 * h, 1)
+    bd.location = (c.x, c.y + 2.5 * h, floor_z)
+    bd.data.materials.append(principled("Backdrop", **{"Base Color": (0.18, 0.18, 0.18, 1), "Roughness": 0.85}))
+    bpy.ops.mesh.primitive_plane_add(size=1)
+    wall = bpy.context.active_object
+    wall.name = "BackdropWall"
+    wall.scale = (8 * h, 4 * h, 1)
+    wall.rotation_euler = (math.radians(90), 0, 0)
+    wall.location = (c.x, c.y + 1.6 * h, floor_z + 2 * h)
+    wall.data.materials.append(bpy.data.materials["Backdrop"])
+    head = Vector((c.x, c.y, hi[2] - 0.12 * h))
+    area_light("Key", 650.0 * h * h / 3.2, 1.4 * h, (c.x - 1.1 * h, c.y - 1.3 * h, hi[2] + 0.35 * h), head, (1.0, 0.96, 0.92))
+    area_light("Fill", 180.0 * h * h / 3.2, 2.0 * h, (c.x + 1.6 * h, c.y - 0.9 * h, c.z), c, (0.92, 0.96, 1.0))
+    area_light("Rim", 500.0 * h * h / 3.2, 0.8 * h, (c.x + 0.6 * h, c.y + 1.2 * h, hi[2] + 0.2 * h), head)
+    world = bpy.data.worlds.new("World")
+    world.use_nodes = True
+    world.node_tree.nodes["Background"].inputs["Color"].default_value = (0.03, 0.032, 0.035, 1)
+    bpy.context.scene.world = world
+    cams = [o for o in bpy.data.objects if o.type == "CAMERA"]
+    chosen = next((o for o in cams if camera and base(o) == camera), None)
+    if camera and chosen is None:
+        raise RuntimeError(f"no camera {camera!r} in the cache (it has {[base(o) for o in cams]})")
+    if chosen is None:
+        cam = bpy.data.cameras.new("Camera")
+        cam.lens = 50
+        chosen = bpy.data.objects.new("Camera", cam)
+        bpy.context.scene.collection.objects.link(chosen)
+        fov = 2 * math.atan(cam.sensor_width / 2 / cam.lens)
+        dist = 0.62 * h / math.tan(fov / 2) * 1.05
+        chosen.location = c + Vector((-0.42, -1.0, 0.05)).normalized() * dist
+        aim(chosen, c)
+    chosen.data.clip_start = 0.01
+    bpy.context.scene.camera = chosen
+    return chosen
+
+
 # -- render -----------------------------------------------------------------------------------
 
 
@@ -323,14 +505,23 @@ def build(a: argparse.Namespace) -> dict:
     scn = bpy.context.scene
     start, end = scn.frame_start, scn.frame_end
     scn.frame_set(start)
+    look = look_for(a.cache)
+    skins, _ = character_parts()
+    extra: dict = {}
     clouds = [o for o in bpy.data.objects if o.type == "POINTCLOUD"]
-    tank = find_tank() or fluid_bounds(clouds)  # before meshing: afterwards the clouds evaluate to meshes
-    mesh_fluids(water_material())
-    if tank is None:
-        raise RuntimeError("the cache has no tank and no fluid to frame")
-    build_tank(*tank)
-    boxes = dress_boxes()
-    studio(*tank)
+    boxes = 0
+    if look is not None or skins:
+        extra = dress_character(look or {"_dir": os.path.dirname(a.cache)})
+        portrait_studio(*character_bounds(skins), camera=getattr(a, "camera", ""))
+        scn.render.use_motion_blur = bool(getattr(a, "motion_blur", False))
+    else:
+        tank = find_tank() or fluid_bounds(clouds)  # before meshing: afterwards the clouds evaluate to meshes
+        mesh_fluids(water_material())
+        if tank is None:
+            raise RuntimeError("the cache has no tank and no fluid to frame")
+        build_tank(*tank)
+        boxes = dress_boxes()
+        studio(*tank)
     w, h = (int(v) for v in a.res.lower().split("x"))
     scn.render.engine = "CYCLES"
     scn.render.resolution_x, scn.render.resolution_y = w, h
@@ -346,7 +537,8 @@ def build(a: argparse.Namespace) -> dict:
     frames = parse_frames(a.frames, start, end)
     if a.blend:
         bpy.ops.wm.save_as_mainfile(filepath=a.blend)
-    return {"start": start, "end": end, "frames": frames, "fluids": len(clouds), "boxes": boxes, "device": device}
+    return {"start": start, "end": end, "frames": frames, "fluids": len(clouds), "boxes": boxes, "device": device,
+            **extra}  # fmt: skip
 
 
 def render(a: argparse.Namespace, frames: list[int]) -> list[str]:
