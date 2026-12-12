@@ -53,3 +53,37 @@ def test_renders_scene(gl_app):
     c = img.pixelColor(img.width() // 2, img.height() // 2)
     assert c.blue() > 120 and c.blue() > c.red()
     vp.close()
+
+
+def test_renders_character_mesh_and_surfels_side_by_side(gl_app):
+    from types import SimpleNamespace
+
+    from orrunfx.app.gl_viewport import GLViewport
+    from orrunfx.app.worker import Snapshot
+
+    # a closed box "body" and a ball of skin-coloured surfels at the same place
+    c = np.array([[x, y, z] for x in (-0.2, 0.2) for y in (-0.2, 0.2) for z in (0.8, 1.2)], np.float32)
+    quads = [(0, 1, 3, 2), (4, 6, 7, 5), (0, 4, 5, 1), (2, 3, 7, 6), (0, 2, 6, 4), (1, 5, 7, 3)]
+    tris = np.array([t for a, b, cc, d in quads for t in ((a, b, cc), (a, cc, d))], np.int32)
+    rng = np.random.default_rng(0)
+    n = rng.normal(size=(3000, 3)).astype(np.float32)
+    n /= np.linalg.norm(n, axis=1, keepdims=True)
+    sf = {"centres": n * 0.2 + np.float32([0, 0, 1.0]), "normals": n, "radii": np.full(3000, 0.03, np.float32),
+          "albedo": np.tile(np.float32([0.9, 0.3, 0.2]), (3000, 1))}
+    vp = GLViewport()
+    vp.resize(600, 300)
+    vp.show()
+    vp.set_scene(SimpleNamespace(tank=None, rigid_boxes=[], fluids=[]))
+    vp.character_show = "compare"
+    vp.set_snapshot(Snapshot(0, 0.0, characters={"K": {"mesh": {"points": c, "triangles": tris},
+                                                        "surfels": sf, "source": "core"}}))
+    vp.frame_all()
+    gl_app.processEvents()
+    img = vp.grabFramebuffer()
+    assert vp.ready and vp.error is None
+    ratio = img.width() / 600
+    left = img.pixelColor(int(150 * ratio), int(150 * ratio))  # clay: grey, red ~ green ~ blue
+    right = img.pixelColor(int(450 * ratio), int(150 * ratio))  # the surfels' albedo: red dominant
+    assert abs(left.red() - left.blue()) < 40 and left.red() > 60
+    assert right.red() > right.green() + 40
+    vp.close()

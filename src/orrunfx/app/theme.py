@@ -53,6 +53,7 @@ TOKENS = {
     "pipe.splat": "#f59ac8",
     "pipe.poly.soft": "rgba(95, 212, 180, 0.10)",
     "pipe.splat.soft": "rgba(245, 154, 200, 0.10)",
+    "char.clay": "#c9bcb1",  # orrun-fx: a character's posed mesh in the viewport (neutral sculpting clay)
     # viewport (space_view3d)
     "vp.top": "#3d3d3d",  # .back
     "vp.bottom": "#303030",  # .back_grad
