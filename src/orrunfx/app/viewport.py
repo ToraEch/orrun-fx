@@ -168,7 +168,7 @@ class ViewportControls:
             else:
                 n = sum(len(c["surfels"]["centres"]) for c in chars.values() if c.get("surfels"))
                 texts.append(("pipe.splat", "SPLAT  ·  posed surfels",
-                              f"{n:,} surfels" if n else "no surfels yet: they come from the character core"))
+                              f"{n:,} surfels" if n else "no surfels yet: a dim mesh stands in until the character core makes them"))
         for lab, (x0, vw, _), (token, title, sub) in zip(self._compare_labels, views, texts, strict=True):
             lab.setText(f"<span style='color:{TOKENS[token]}; font-weight:600'>{title}</span>"
                         f"<br><span style='color:{TOKENS['text.dim']}'>{sub}</span>")
@@ -392,7 +392,8 @@ class Viewport(ViewportControls, QWidget):
         eye = self.camera.eye()
         fwd = self.camera.basis()[0]
         for name, c in self.characters().items():  # characters: triangles (kind 2) or surfels (kind 3)
-            if "mesh" in what and c.get("mesh"):
+            ghost = "surfels" in what and not c.get("surfels")  # no surfels yet: a dim mesh stands in
+            if ("mesh" in what or ghost) and c.get("mesh"):
                 pts3 = c["mesh"]["points"]
                 tris = c["mesh"]["triangles"]
                 xy, z = self.camera.project(pts3, w, h)
@@ -402,7 +403,7 @@ class Viewport(ViewportControls, QWidget):
                 facing = np.einsum("ij,ij->i", n, eye - centre) > 0
                 front = facing & (z[tris] > 0.01).all(1)
                 nn = n[front] / np.maximum(np.linalg.norm(n[front], axis=1, keepdims=True), 1e-12)
-                shade = 0.35 + 0.65 * np.clip(nn @ _LIGHT, 0, 1)
+                shade = (0.35 + 0.65 * np.clip(nn @ _LIGHT, 0, 1)) * (0.5 if ghost else 1.0)
                 depth = (centre[front] - eye) @ fwd
                 for t, s_, d in zip(tris[front], shade, depth, strict=True):
                     items.append((d, 2, (xy[t], s_, name == self.selected)))

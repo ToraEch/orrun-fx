@@ -89,6 +89,10 @@ DISPLAY = (("grid", "grid", "Grid"), ("tank", "shading_bbox", "Tank"), ("particl
 TOOLS = (("select", "select_set", "Select  (W): click an object"),
          ("move", "empty_arrows", "Move  (G): drag an object's start position; Shift moves up and down"),
          ("add", "add", "Add box  (Shift+A): click the floor to drop a box"))
+# Labels for parameters that have no ParamSpec yet (an imported character's body)
+FALLBACK_LABELS = {"position": "Position", "friction": "Friction", "hold": "Hold first pose"}
+FALLBACK_HELP = {"hold": "Seconds the body keeps its first pose before the shot plays (dressing sews in that time)",
+                 "friction": "How much cloth grips the body (0 slides, 1 sticks)"}
 SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim"}
 # Object properties grouped into panels, as Blender groups Transform, Physics...
 PANELS = {
@@ -1747,7 +1751,9 @@ class MainWindow(QMainWindow):
         grid.setColumnStretch(1, 1)
         row = 0
         for key in keys:
-            spec = self._spec(kind, owner, key) or P.ParamSpec(key, vector=isinstance(values[key], list))
+            spec = self._spec(kind, owner, key) or P.ParamSpec(
+                FALLBACK_LABELS.get(key, key.replace("_", " ").capitalize()), vector=isinstance(values[key], list),
+                help=FALLBACK_HELP.get(key, ""))
             if spec.choices:
                 lab = QLabel(spec.label)
                 lab.setObjectName("fieldLabel")

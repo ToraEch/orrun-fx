@@ -193,3 +193,23 @@ def test_imported_character_draws_in_the_window(app):
         assert hi[2] == pytest.approx(1.5, abs=1e-4)
     finally:
         w.close()
+
+
+def test_a_character_without_surfels_stands_in_as_a_dim_mesh(app):
+    pts, tris = tetra()
+    chars = {"K": {"mesh": {"points": pts, "triangles": tris}, "surfels": None, "source": "package"}}
+
+    def shot(show, characters):
+        v = make_viewport(app, show)
+        v.set_snapshot(Snapshot(0, 0.0, characters=characters))
+        app.processEvents()
+        img = v.grab().toImage()
+        v.close()
+        return img
+
+    full, ghost, empty = shot("mesh", chars), shot("surfels", chars), shot("surfels", {})
+    # the brightest pixel the mesh covers, and the same pixel in the other two shots
+    x, y = max(((x, y) for x in range(0, 800, 4) for y in range(0, 500, 4)),
+               key=lambda p: full.pixelColor(*p).lightness() - empty.pixelColor(*p).lightness())
+    lf, lg, le = (img.pixelColor(x, y).lightness() for img in (full, ghost, empty))
+    assert lf > le + 60 and lg != le and lg < lf * 0.8  # drawn, but dim

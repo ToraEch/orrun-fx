@@ -420,7 +420,9 @@ class GLViewport(ViewportControls, QOpenGLWidget):
 
     def _draw_characters(self, vp, eye, light, what):
         chars = self.characters()
-        if "mesh" in what:
+        # a character with no surfels yet stands in as a dim mesh in a surfel view, so it never just vanishes
+        ghosts = {n for n, c in chars.items() if "surfels" in what and not c.get("surfels") and c.get("mesh")}
+        if "mesh" in what or ghosts:
             GL.glUseProgram(self.p_mesh)
             self._mat(self.p_mesh, "viewProj", vp)
             self._mat(self.p_mesh, "model", np.eye(4))
@@ -429,7 +431,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             GL.glBindVertexArray(self.vao_char)
             for name, c in chars.items():
                 m = c.get("mesh")
-                if not m or not len(m["triangles"]):
+                if not m or not len(m["triangles"]) or ("mesh" not in what and name not in ghosts):
                     continue
                 pts = np.ascontiguousarray(m["points"], np.float32)
                 key = id(m["points"])
@@ -444,7 +446,9 @@ class GLViewport(ViewportControls, QOpenGLWidget):
                 GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, self.buf_char_idx)
                 GL.glBufferData(GL.GL_ELEMENT_ARRAY_BUFFER, tris.nbytes, tris, GL.GL_STREAM_DRAW)
                 base = _rgb("char.clay")
-                if name == self.selected:  # the active object's orange, mixed in
+                if name in ghosts:
+                    base = tuple(0.5 * b for b in base)
+                elif name == self.selected:  # the active object's orange, mixed in
                     base = tuple(0.75 * b + 0.25 * a for b, a in zip(base, _rgb("active"), strict=True))
                 GL.glUniform3f(self._u(self.p_mesh, "base"), *base)
                 GL.glDrawElements(GL.GL_TRIANGLES, tris.size, GL.GL_UNSIGNED_INT, None)
