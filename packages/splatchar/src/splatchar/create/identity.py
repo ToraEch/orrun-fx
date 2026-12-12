@@ -17,7 +17,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-# MHR's identity layout: blocks of the 45 coefficients
+# MHR's identity layout: blocks of the 45 coefficients (a "proportions" block follows them: see proportion_modes)
 MHR_BLOCKS = {"body": (0, 20), "head": (20, 40), "hands": (40, 45)}
 
 
@@ -89,11 +89,13 @@ def mhr_basis(model) -> IdentityBasis:
     from ..family.species import human_species
 
     sp = human_species(model)
+    props = proportion_modes(sp)
+    n = len(sp.modes)
     return IdentityBasis(
         sp.base,
-        sp.modes,
+        np.concatenate([sp.modes, np.stack(props)]),
         sp.faces,
-        dict(MHR_BLOCKS),
+        {**MHR_BLOCKS, "proportions": (n, n + len(props))},
         sp,
         source=sp.source,
         key=f"mhr:lod{model.lod}",
@@ -109,33 +111,27 @@ def _stretch(points: np.ndarray, w: np.ndarray, axis: int, amount: float) -> np.
     return w[:, None] * d
 
 
-def bundled_basis() -> IdentityBasis:
-    """The bundled neutral body with synthetic modes in MHR's three blocks (works with no download).
+def proportion_modes(species) -> list[np.ndarray]:
+    """Height, arm length and leg length as modes (one population sigma each).
 
-    Body: whole-body height, then a length and a girth stretch for the torso, arms, legs and neck,
-    and a stockier build; head: a resize of every face region on its three axes (mirrored); hands:
-    hand length and width. Each mode is sized to about one population sigma."""
-    from ..family.demo import region_edit
-    from ..family.species import human_species
-
-    sp = human_species(None)
-    p = sp.base
-    g = {n: sp.groups[i] for i, n in enumerate(sp.group_names)}
-    body: list[np.ndarray] = []
-    z = np.zeros_like(p)
-    neck_z = float(p[g["head"] > 0.5, 2].min())
-    z[:, 2] = np.minimum(p[:, 2], neck_z) * 0.045  # height: 4.5 % of the body below the head (about 7 cm)
-    body.append(z)
+    MHR keeps these in its skeleton's scale parameters, not in its identity shapes (one sigma of its
+    identity shapes moves height by about 6 mm), so both bases get them as an extra
+    ``proportions`` block after the identity shapes."""
+    p = species.base
+    g = {n: species.groups[i] for i, n in enumerate(species.group_names)}
+    out: list[np.ndarray] = []
+    c = np.array([p[:, 0].mean(), p[:, 1].mean(), p[:, 2].min()])
+    h = (p - c) * np.array([0.015, 0.015, 0.042])  # height: 4.2 % (about 7 cm), a little broader too
+    out.append(h)
     # limb lengths: stretch along the limb from its root, carrying the hand or foot along
     for limb, end in (("arm", "hand"), ("leg", "foot")):
         d = np.zeros_like(p)
         for side in ("l", "r"):
             w = g[f"{side}_{limb}"]
-            sel = w > 0.5
-            q = p[sel]
+            q = p[w > 0.5]
             u = np.linalg.svd(q - q.mean(0), full_matrices=False)[2][0]
             t = (q - q.mean(0)) @ u
-            root = q[np.argmin(t)] if abs(u[2]) < 0.5 or limb == "arm" else q[np.argmax(q[:, 2])]
+            root = q[np.argmin(t)] if limb == "arm" else q[np.argmax(q[:, 2])]
             if (q.mean(0) - root) @ u < 0:
                 u = -u
             along = np.clip((p - root) @ u, 0.0, None)
@@ -143,7 +139,23 @@ def bundled_basis() -> IdentityBasis:
             far = np.where(g[f"{side}_{end}"] > 0, reach.max(), along)
             amount = np.minimum(along, far) * 0.06
             d += ((w + g[f"{side}_{end}"]) * amount)[:, None] * u
-        body.append(d)
+        out.append(d)
+    return out
+
+
+def bundled_basis() -> IdentityBasis:
+    """The bundled neutral body with synthetic modes in MHR's three blocks (works with no download).
+
+    Body: girths of the torso, arms, legs and neck, neck length, shoulders, chest, waist, belly and
+    hips; head: a resize of every face region on its three axes (mirrored); hands:
+    hand length and width; proportions: height, arm and leg length. Each mode is sized to about one population sigma."""
+    from ..family.demo import region_edit
+    from ..family.species import human_species
+
+    sp = human_species(None)
+    p = sp.base
+    g = {n: sp.groups[i] for i, n in enumerate(sp.group_names)}
+    body: list[np.ndarray] = []
     for parts, axis_len, s in (
         (("torso",), 2, 0.05),
         (("l_arm", "r_arm"), 0, 0.06),
@@ -179,13 +191,15 @@ def bundled_basis() -> IdentityBasis:
             head.append(region_edit(sp, p, region, (1.0, 1.0, 1.0), o) - p)
     hand = g["l_hand"] + g["r_hand"]
     hands = [_stretch(p, hand, 2, 0.08) + _stretch(p, hand, 0, 0.03), _stretch(p, hand, 1, 0.08)]
-    modes = np.stack(body + head + hands)
-    nb, nh = len(body), len(head)
+    props = proportion_modes(sp)
+    modes = np.stack(body + head + hands + props)
+    nb, nh, nn = len(body), len(head), len(hands)
     return IdentityBasis(
         p,
         modes,
         sp.faces,
-        {"body": (0, nb), "head": (nb, nb + nh), "hands": (nb + nh, nb + nh + len(hands))},
+        {"body": (0, nb), "head": (nb, nb + nh), "hands": (nb + nh, nb + nh + nn),
+         "proportions": (nb + nh + nn, nb + nh + nn + len(props))},
         sp,
         source="MHR neutral body, LOD 4 (bundled), synthetic identity modes",
         key="bundled",

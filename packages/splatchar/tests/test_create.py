@@ -67,7 +67,7 @@ def test_one_slider_moves_alone(sliders, sid):
     assert moved.max() < 0.2, sliders.ids[int(moved.argmax())]
 
 
-@pytest.mark.parametrize("sid", ["height", "hand_size"])
+@pytest.mark.parametrize("sid", ["height", "hand_size", "leg_length"])
 def test_sliders_that_free_their_followers(sliders, sid):
     """Height may move leg and arm length (taller people have longer legs); everything else holds."""
     spec = sliders.specs[sliders.ids.index(sid)]
@@ -85,7 +85,7 @@ def test_face_sliders_never_touch_the_body(sliders):
     b = sliders.basis
     r = sliders.solve(None, {"nose_length": 2.0, "jaw_width": -1.5})
     c = np.asarray(r["identity"])
-    assert np.all(c[b.indices(["body", "hands"])] == 0)
+    assert np.all(c[b.indices(["body", "hands", "proportions"])] == 0)
     assert np.abs(c[b.indices("head")]).max() > 0.01
 
 
@@ -234,7 +234,7 @@ def test_real_mhr_sliders():
     from splatchar.mhr import MHRModel
 
     b = mhr_basis(MHRModel.load(None, 1))
-    assert b.size == 45 and b.blocks["head"] == (20, 40)
+    assert b.size == 48 and b.blocks["head"] == (20, 40) and b.blocks["proportions"] == (45, 48)
     s = slider_set(b)
     sd_cm = {d["id"]: d["cm_per_unit"] for d in s.describe(None)}
     for sid in ("height", "chest", "nose_length", "jaw_width"):
