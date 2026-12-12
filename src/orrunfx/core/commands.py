@@ -1081,7 +1081,7 @@ def _check_materials(obj) -> None:
 # Commands exposed to front ends and agents, in display order.
 # the sound commands keep the same contract as every other command: refusals are CommandErrors and
 # anything unexpected becomes an InternalError that names the command
-for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS):
+for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS):
     setattr(Engine, _name, _guarded(mutates=False)(getattr(Engine, _name)))
 
 COMMANDS = [
