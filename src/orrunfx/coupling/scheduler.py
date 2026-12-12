@@ -47,9 +47,9 @@ class Scheduler:
         self.fps = fps
         stepped = [s for s in solvers.values() if s.substeps > 0]
         self.timed = [s for s in solvers.values() if s.substeps == 0]
-        if not stepped:
+        if not stepped and not self.timed:
             raise ValueError("no solver to step")
-        self.sync_steps = sync_steps or min(s.substeps for s in stepped)
+        self.sync_steps = sync_steps or (min(s.substeps for s in stepped) if stepped else 1)
         self.stepped = stepped
         for s in stepped:
             if s.substeps % self.sync_steps:
@@ -138,6 +138,11 @@ class Scheduler:
                     s.step(dt)
             self.coupler.pull_forces()
             self.time += sync_dt
+        # time-driven solvers end the frame at its end time too, so their results (a character's skin)
+        # belong to the same frame as everyone else's when it is read or cached
+        for s in self.timed:
+            if getattr(s, "frame_end", False):
+                s.advance_to(self.time)
         self.frame += 1
 
     def reset(self) -> None:
