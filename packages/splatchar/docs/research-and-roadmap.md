@@ -243,6 +243,24 @@ What it shows: splats are cheap. A hero's 1.5M surfels pose in 0.4 ms and render
 
 Early read: hero photoreal stays open, and the deciding tests are skin realism (phase 4 renders) and relighting. For non-hero characters, file size and render speed decide, and splats have not yet shown they can beat a polygon body plus textures. Between the two splat versions, field-riding matches mesh-bound on every measured test and adds sliding skin, so it is the one to carry forward. Mesh-bound remains as a fallback and as the export path.
 
+### Go/no-go: end-to-end hero test (12 December 2026)
+
+One character went all the way through the pipeline on an RTX 4090 (gpu-hero run 48930432615; renders and `report.json` in `docs/images/hero/`, script `scripts/hero_e2e.py`). The full Z-Anatomy body on the MHR skeleton, a 52,653-particle field-riding skin sheet and 600k surfels. Colour came from six AI-painted views (Stable Diffusion 1.5 with depth ControlNet, open licences, about 1.5 s per view) and was fitted onto the splats with lighting treated as unknown (131 s). The body was posed by the skin sim and relit under studio, sunset and overcast light. A metal data plug was fixed to the neck spine as a rigid implant. The polygon twin uses the same MHR body (LOD 1 mesh, linear blend skinning), the same colour and the same shading. InsideOut has no polygon character that can be rendered from its repo alone (its skin lookdev needs proprietary CC4 imports), so the twin stands in for it.
+
+GPU check: the 4090 was idle before the run (0% use, 1 MiB used, 210 MHz, no other processes), so it was not shared. A warm-up render ran before each timed render. One number in `report.json` is skewed: `splat_render_ms` (about 2.7 s) includes host-side preparation and upload, not GPU drawing; the benchmark above measured the draw at 2.9 ms.
+
+| Test | Splats (field-riding) | Polygons (same body) | Leader |
+| --- | --- | --- | --- |
+| Rigid implant, head tilted back | Skin stops 0.35 mm short of clipping the metal, 0% of 157 nearby skin points inside it | Skin goes up to 3.38 mm into the metal, 11% of nearby vertices inside it | **Splats** |
+| Look up close (face, back) | Speckle, a see-through glassy look, specular too wet; facial features blur | Smooth and readable, with faceted colour patches | **Polygons** |
+| Colour from AI views | Blotchy, because the six views disagree with each other | The same blotches | Neither: the AI view step is the problem, not the surface |
+| Relighting | Changes lights without baked shadows, but the specular is too strong | The same shading model, cleaner | Polygons, narrowly |
+| Frame time, hero / background | 93 / 55 ms (almost all skin sim, which a polygon body would also need for sliding skin) | CPU twin only; a GPU mesh would be a few ms | Polygons for render; the sim cost is shared |
+
+**Verdict: GO for the inside-out body (anatomy field, skin and fat sim, rigid implants), NOT YET for splats as the final look.** The body and sim are the parts that beat polygons today, and they don't depend on splats: the same skin sheet can drive a mesh, and the field gives an SDF collider for cloth. Splat rendering is cheap and holds up under stretch, but it does not yet look better than a polygon skin with the same colour. It needs denser and more opaque surfels where coverage is thin, a roughness and SSS pass, and consistent multi-view colour (one image plus projection, or a multi-view model) before it can win the hero row. For background characters, splats have shown no advantage over a textured mesh yet.
+
+What blocks a merge into Orrun FX: (1) final frames render in Blender Cycles, which can't draw splats, so the character needs a mesh export from the skin sheet (exists as the fallback path) or a splat render pass; (2) Orrun FX is Windows-first and gsplat's CUDA build on Windows is untested here; (3) Orrun FX colliders are boxes only, so a character needs an SDF collider (our field provides one); (4) our renderer has no shadows or SSS. What already fits: the flesh solver follows Orrun FX's solver shape (build, step, reset, stats), and both use Warp, USD, Python 3.11+ and GPL.
+
 ## Sources
 
 - [Houdini 22 makes Gaussian splats a first-class citizen](https://radiancefields.com/houdini-22-makes-gaussian-splats-a-first-class-citizen-—-rigging-relighting-and-reconstruction) (Radiance Fields)
