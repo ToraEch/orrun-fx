@@ -125,11 +125,12 @@ function RunnerZip {
 }
 function UseRunnerVersion($dir) {
     # Swap in the pinned binaries; keeps the registration (.runner, .credentials) and _work.
+    $z = RunnerZip  # download and check first, so a failed download never leaves the old runner broken
     New-Item -ItemType Directory -Force $dir | Out-Null
     foreach ($sub in "bin", "externals") {
         if (Test-Path (Join-Path $dir $sub)) { Remove-Item -Recurse -Force (Join-Path $dir $sub) }
     }
-    Expand-Archive (RunnerZip) -DestinationPath $dir -Force
+    Expand-Archive $z -DestinationPath $dir -Force
 }
 function RestartOldRunner {
     # Whatever failed, put the GPU runner back the way it was (logon task) so CI isn't stuck.
