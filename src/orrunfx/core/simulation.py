@@ -97,6 +97,13 @@ class Simulation:
                 solvers["cloth"] = ZozoClothSolver(substeps=cloth_substeps)
             else:
                 solvers["cloth"] = ClothSolver(substeps=cloth_substeps, backend=cloth_backend)
+        if scene.gas_domains:
+            from ..solvers.gas import GasDomainSolver
+
+            gas = GasDomainSolver()
+            # called once per coupling handover; it takes only the steps its speed needs (see solvers/gas.py)
+            gas.substeps = min((s.substeps for s in solvers.values() if s.substeps > 0), default=1)
+            solvers["gas"] = gas
         determinism.use(scene.settings.repeatable)  # after the solver modules are imported, before they build
         for s in solvers.values():
             s.build(scene, self.device)

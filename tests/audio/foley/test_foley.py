@@ -543,6 +543,13 @@ def test_cache_key_changes_with_the_cache_version(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
+@pytest.mark.parametrize("path", [".", ":", "a\0b"])
+def test_a_path_that_is_not_a_readable_file_is_a_command_error(path):
+    # the fuzz test found these on Windows: a folder, a name the system refuses, a NUL in the name
+    with pytest.raises(CommandError):
+        Engine().foley_spot(path)
+
+
 def test_unreadable_events_path_is_a_clear_error(tmp_path):
     # the command fuzzer found ":" (refused by Windows) and "." (a folder) crashing foley_spot
     from orrunfx.audio.foley.spotting import SpottingError, load_events

@@ -115,3 +115,88 @@ def test_vbd_sews_darts_too():
         sim.step(2)
     finally:
         sim.close()
+
+
+# -- inner (diamond) darts ----------------------------------------------------------------------
+def _area(m):
+    a, b, c = (m.uv[m.triangles[:, i]] for i in range(3))
+    return float(np.sum(0.5 * np.abs((b - a)[:, 0] * (c - a)[:, 1] - (b - a)[:, 1] * (c - a)[:, 0])))
+
+
+@pytest.mark.parametrize("h", [0.01, 0.02, 0.04])
+def test_an_inner_dart_cuts_a_diamond_out_and_pairs_its_sides(h):
+    m = mesh_panel(SQ, h, inner_darts=[(0.2, 0.2, 0.05, 0.2)])
+    assert _area(m) == pytest.approx(0.16 - 0.5 * 0.05 * 0.2, rel=1e-9)
+    (left, right), = m.darts
+    assert left[0] == right[0] and left[-1] == right[-1]  # the tips are shared
+    assert np.allclose(m.uv[left, 1], m.uv[right, 1])  # each pair at one height,
+    assert np.allclose(m.uv[left, 0] + m.uv[right, 0], 0.4)  # mirrored across the dart's centre line
+    assert np.isclose(m.uv[left, 0].min(), 0.175) and np.isclose(m.uv[right, 0].max(), 0.225)
+    plain = mesh_panel(SQ, h)
+    assert [len(e) for e in m.edges] == [len(e) for e in plain.edges]  # the outline is untouched
+
+
+def test_inner_and_edge_darts_mix_and_number_after_the_tacks():
+    p = Panel("front", SQ, darts=[(0, 0.5, 0.04, 0.1)], inner_darts=[(0.1, 0.25, 0.03, 0.12), (0.3, 0.25, 0.03, 0.12)])
+    gm = build_garment([p], [], 0.03)
+    assert sorted(set(gm.seam_of_pair.tolist())) == [0, 1, 2]
+
+
+@pytest.mark.parametrize(
+    "rows, words",
+    [
+        ([(0.2, 0.2, 0.05)], "u, v, width, length"),
+        ([(0.2, 0.2, 0.2, 0.1)], "width < length"),
+        ([(0.2, 0.2, 0.0, 0.1)], "width < length"),
+        ([(0.38, 0.2, 0.05, 0.2)], "does not fit"),
+        ([(0.2, 0.32, 0.05, 0.2)], "does not fit"),
+        ([(0.2, 0.2, 0.05, 0.2), (0.21, 0.25, 0.05, 0.2)], "overlaps"),
+    ],
+)
+def test_bad_inner_darts_are_refused(rows, words):
+    with pytest.raises(ValueError, match=words):
+        mesh_panel(SQ, 0.02, inner_darts=rows)
+
+
+def test_an_inner_dart_must_keep_clear_of_a_hole():
+    with pytest.raises(ValueError, match="hole"):
+        mesh_panel(SQ, 0.02, holes=[(0.2, 0.2, 0.01)], inner_darts=[(0.2, 0.2, 0.05, 0.2)])
+
+
+def test_inner_darts_survive_a_save():
+    p = Panel("front", SQ, inner_darts=[(0.2, 0.2, 0.05, 0.2)])
+    assert panel_from_dict({**p.__dict__, "inner_darts": [[0.2, 0.2, 0.05, 0.2]]}) == p
+
+
+@needs_zozo
+@pytest.mark.zozo
+@pytest.mark.slow
+def test_sewing_an_inner_dart_shut_shapes_the_panel():
+    """A flat square with a deep diamond dart closes it while sewing and bows out of flat."""
+    s = Scene()
+    s.settings.cloth_backend = "zozo"
+    p = Panel("front", SQ, position=(0, 0, 1.0), inner_darts=[(0.2, 0.2, 0.1, 0.3)])
+    s.garments.append(Garment("bodice", [p], [], resolution=0.03, sew_time=1.0))
+    sim = Simulation(s)
+    try:
+        c = sim.solvers["cloth"]
+        sim.step(24)  # 1 s: sewn, gravity not yet on
+        o = c.objects["bodice"]
+        x = c._x[o["start"] : o["start"] + o["count"]]
+        pairs = o["seam_pairs"] - o["start"]
+        assert np.linalg.norm(x[pairs[:, 0]] - x[pairs[:, 1]], axis=1).max() < 0.01  # the dart is shut
+        assert np.ptp(x[:, 2]) > 0.02  # taking in the middle bows the panel out of flat
+    finally:
+        sim.close()
+
+
+def test_vbd_sews_inner_darts_too():
+    s = Scene()
+    s.settings.cloth_backend = "vbd"
+    p = Panel("front", SQ, position=(0, 0, 1.0), inner_darts=[(0.2, 0.2, 0.1, 0.3)])
+    s.garments.append(Garment("bodice", [p], [], resolution=0.05, sew_time=0.5))
+    sim = Simulation(s)
+    try:
+        sim.step(2)
+    finally:
+        sim.close()

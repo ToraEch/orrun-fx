@@ -1,0 +1,74 @@
+# Smoke and fire (gas solver)
+
+Orrun FX simulates smoke, fire and other gases on a **sparse GPU grid** written in Warp. It is built as a
+general gas engine, not a smoke-only tool: clouds, storms, lightning-lit air, nebulae and spells reuse the
+same grid and building blocks.
+
+Code: `src/orrunfx/gas/` (engine) and `src/orrunfx/solvers/gas.py` (the adapter on the shared clock).
+
+## How it works
+
+| Part | What it does | File |
+| --- | --- | --- |
+| Sparse tile grid | Space is cut into 8 x 8 x 8 voxel tiles; only tiles with smoke, heat, fuel or a source hold memory. A tile is exactly an OpenVDB leaf node, so export is a copy. Tiles wake ahead of the gas and sleep behind it every step. | `gas/grid.py` |
+| Advection | Second-order Runge-Kutta back-trace plus a MacCormack correction with a limiter: sharp detail without overshoots. | `gas/ops.py` |
+| Forces | Ideal-gas buoyancy (hot gas rises by 1/T_ambient times its heat, in real kelvin), smoke weight, vorticity confinement masked to where smoke or heat is. | `gas/ops.py` |
+| Pressure | Conjugate gradients with a multigrid V-cycle preconditioner (MGPCG) on the sparse tiles: about 7 to 10 iterations whatever the grid size. Coarse levels are sparse tile grids too. | `gas/pressure.py` |
+| Boundaries | Closed sides are walls, open sides let gas leave; the outer layer of the active region is open air (pressure 0), so the solve and the velocity update always see the same faces. | `gas/ops.py` |
+| Sources | Spheres and boxes (posable, so they can ride on rigid bodies), "max" or "add" emission, moving Perlin noise, start and end frames. | `gas/sources.py` |
+| VDB export | Pure numpy OpenVDB writer (format 224): density, temperature and velocity in one file per frame; checked voxel by voxel against the OpenVDB library inside Blender. A matching reader loads our caches back. | `gas/vdb.py` |
+
+Everything runs on the RTX GPU or the CPU from the same kernels. Kernels only gather (no float atomics), so
+a re-run gives the same voxels bit for bit, in fast mode too.
+
+### On the shared clock
+
+The gas takes as many steps per frame as its fastest gas needs (CFL, up to `max_steps`), not one per
+coupling handover. With a rigid solver handing over 24 times a frame, the gas still steps 1 to 8 times,
+on evenly spread handovers, and when it needs more than the handovers it asks the scheduler to split them.
+
+### Reusing it (storms, clouds, spells)
+
+`GasSolver` takes a list of named channels (`Channel`), and lists of reactions, extra forces and collider
+rasterizers. A storm solver is a `GasSolver` with humidity and cloud-water channels, a condensation
+reaction and a large-scale wind force; nothing in the grid, advection or pressure code changes.
+
+## Scene objects
+
+- `GasDomain`: the box of air, voxel size, closed sides (`-z` is the ground), ambient temperature, buoyancy,
+  smoke weight, vorticity, dissipation, cooling, wind, CFL and the most steps per frame.
+- `GasSource`: shape, centre, size, density, temperature (kelvin above ambient), fuel, velocity, mode,
+  noise, start and end frames.
+
+## Survey: published methods and their licences (December 2026)
+
+Methods with code we may use or port need a licence that allows it; papers without a code licence are
+implemented from the paper only.
+
+| Method | What it gives | Code and licence | How we use it |
+| --- | --- | --- | --- |
+| Leapfrog Flow Maps (Sun et al., SIGGRAPH 2025) | Long-lived vortices in real time; matrix-free AMGPCG projection | [github.com/yuchen-sun-cg/lfm](https://github.com/yuchen-sun-cg/lfm), MIT (C++/CUDA) | Flow-map advection phase: port the leapfrog impulse scheme to Warp, credit kept |
+| Particle Flow Maps / Vortex Particle Flow Maps (Georgia Tech, 2024-2025) | Vortex detail that survives hundreds of frames | Papers ([PFM site](https://pfm-gatech.github.io/pfm-website)); code licences not stated | From the papers only |
+| Cirrus: adaptive hybrid particle-grid flow maps (2025) | 8^3-tile adaptive grids on one RTX 4090, 512 x 512 x 2048 effective | [github.com/wang-mengdi/Cirrus](https://github.com/wang-mengdi/Cirrus), no licence file | Ideas only (our tiles match its 8^3 layout) |
+| Fluid Simulation on Neural Flow Maps (2023) | Compressed long-range flow maps | [neural_flow_maps_code](https://github.com/yitongdeng-projects/neural_flow_maps_code), no licence file | Ideas only |
+| MGPCG (McAdams, Sifakis and Teran 2010) | Multigrid-preconditioned CG for large Poisson solves | Paper | Built (`gas/pressure.py`) |
+| fVDB (NVIDIA, 2024) | Sparse convolutions on VDB grids for learned upres | Apache-2.0 ([developer.nvidia.com/fvdb](https://developer.nvidia.com/fvdb)) | Candidate for learned upres, trained on our own sims |
+| neural-vfx (2026) | Low-res GPU sim plus learned detail, 2D demo | MIT, no weights; author calls it a tech demo | Reference only |
+| tinyvdb (2026) | Header-only VDB read/write with Python wheels | Apache-2.0 | Not needed: our own writer covers export |
+
+## Aiming past Houdini Pyro
+
+Already: GPU sparse solve from the start, multigrid projection, physically scaled buoyancy, bit-repeatable
+runs, one engine shared with storms and spells. Planned in later phases: flow-map advection (vortices that
+last), combustion with real heat release and expansion, two-way coupling with debris and cloth, learned
+upres trained on our own sims, NanoVDB quantized caches, and art direction with Warp's autodiff.
+
+## Phases
+
+1. **Gas core (this PR):** sparse grid, advection, buoyancy, vorticity, MGPCG pressure, sources, VDB export.
+2. **Combustion:** fuel, burn, flame, heat release, expansion, soot.
+3. **Coupling:** rigid bodies and colliders push the gas; gas pushes light debris; sources ride on bodies;
+   debris and cloth sample the gas velocity.
+4. **Preset nodes:** campfire, torch, explosion, smoke trail, thruster, spell bursts, as node-graph presets
+   with MCP commands.
+5. **Look:** Blender/Cycles pyro shading (blackbody flame, soot scattering), look test on the RTX 4090.

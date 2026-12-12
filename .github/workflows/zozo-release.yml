@@ -27,7 +27,8 @@ permissions:
 
 concurrency:
   group: zozo-release-${{ github.ref }}
-  cancel-in-progress: true
+  # a release build on main (up to hours on the PC the first time) finishes; the next one waits its turn
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 env:
   # keep in step with tests.yml's ZOZO job
@@ -128,7 +129,8 @@ jobs:
       PPF_WIN_BACKENDS: cuda cpu
     defaults:
       run:
-        shell: pwsh
+        # Windows PowerShell 5.1: the PC has no PowerShell 7 (pwsh)
+        shell: powershell
     steps:
       - uses: actions/checkout@v4
         with:
