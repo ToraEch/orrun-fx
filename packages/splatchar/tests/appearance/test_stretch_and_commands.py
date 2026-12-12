@@ -107,7 +107,9 @@ def test_appearance_commands_end_to_end(tmp_path):
     assert img["coverage"] > 0.02
     gate = run("relight_check", path=dense["path"], out_dir=str(tmp_path / "gate"), size=96)
     assert gate["shading_leak"] < 0.3 and (tmp_path / "gate" / "relight_check.png").exists()
-    assert len(gate["renders"]) == 3 * 2 * 3
+    # 3 poses + 2 close-ups of the bent elbow, x 2 views x 3 lightings
+    assert len(gate["renders"]) == 5 * 2 * 3
+    assert gate["splat_growth"]["elbow_flexed_120_closeup"] < 1.5  # densified for stretch above
     kit = run("make_concept_kit", path=pk["path"], out_dir=str(tmp_path / "kit"), views=2, size=64)
     doc = json.loads((tmp_path / "kit" / "captures.json").read_text())
     assert kit["views"] == 2 and doc["captures"][0]["lighting"] is None

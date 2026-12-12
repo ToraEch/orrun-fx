@@ -113,7 +113,13 @@ def test_posed_sheet_skin_renders_fits_and_gates(sheet_arm, tmp_path):
     assert np.abs(fitted.albedo - gt.albedo).mean() < 0.05
 
     gate = run("relight_check", path=str(pub.path), out_dir=str(tmp_path / "gate"), size=64)
-    assert gate["layout"]["rows"] == ["rest", "elbow_flexed_120", "arm_raised_elbow_60"]
+    assert gate["layout"]["rows"] == [
+        "rest",
+        "elbow_flexed_120",
+        "elbow_flexed_120_closeup",
+        "arm_raised_elbow_60",
+        "arm_raised_elbow_60_closeup",
+    ]
     assert "flesh solver" in gate["note"] and gate["worst_holes"] < 0.2
 
 
@@ -135,3 +141,56 @@ def test_full_body_gate_poses_bend_the_right_way():
     assert moved("arm_raised_elbow_60", "l_lowarm")[2] > 0.15  # the elbow goes up
     foot = moved("hip_90_knee_110", "l_foot")
     assert foot[2] > 0.2 and foot[1] < -0.1  # the foot comes up and forward (-Y is front)
+
+
+def test_sheet_skin_densified_for_stretch(sheet_arm, tmp_path):
+    """Splitting along the stretch keeps posed sheet surfels about their rest size."""
+    pytest.importorskip("warp")
+    from splatchar.appearance.bindings import posed_nodes
+    from splatchar.appearance.stretch import densify_sheet, plan_sheet_density
+    from splatchar.sheet import pose_sheet_splats
+
+    ch, sheet, s, gt = sheet_arm
+    gt.normal = None
+    bent = posed_nodes(ch, {"lowerarm01.L": [0, -120, 0]}, "cpu")
+    n1, n2, d1, s1 = plan_sheet_density(sheet, gt, [bent])
+    assert n1.max() >= 2 and (n1 * n2).max() <= 9
+    ds, parent = densify_sheet(gt, n1, n2, d1, slack=s1)
+    assert len(ds) == int((n1 * n2).sum()) and np.array_equal(ds.albedo, gt.albedo[parent])
+    # at rest the children tile the parent's footprint (within about its sigma)
+    v0, v1 = sheet_view(sheet, gt, None, None), sheet_view(sheet, ds, None, None)
+    assert np.linalg.norm(v1.means - v0.means[parent], axis=1).max() < 1.5 * gt.local_scale[:, 0].max()
+    size = lambda sc: np.percentile(sc[:, :2].max(1), 99)  # noqa: E731
+    before = size(pose_sheet_splats(sheet, *bent, gt)[2])
+    after = size(pose_sheet_splats(sheet, *bent, ds)[2])
+    rest = size(gt.local_scale)
+    assert before > 1.4 * rest and after < 1.2 * rest
+    assert len(ds) < 1.6 * len(gt)  # split along the stretch, not evenly
+
+    # slack skin: folded at rest, smoothed out when stretched; fitting sees no folds
+    slack = ds.extra["slack"] > 1.05
+    assert slack.any()
+    flat_rest = sheet_view(sheet, ds, None, None, folds=False).normals
+    folded_rest = sheet_view(sheet, ds, None, None).normals
+    tilt_rest = np.degrees(np.arccos(np.clip(np.einsum("ni,ni->n", flat_rest, folded_rest), -1, 1)))
+    flat_bent = sheet_view(sheet, ds, *bent, folds=False).normals
+    tilt_bent = np.degrees(
+        np.arccos(np.clip(np.einsum("ni,ni->n", flat_bent, sheet_view(sheet, ds, *bent).normals), -1, 1))
+    )
+    assert tilt_rest[slack].mean() > 8 and tilt_rest[~slack].max() < 1e-3
+    assert tilt_bent[slack].mean() < 0.5 * tilt_rest[slack].mean()
+    assert np.allclose(make_view_fn(None, sheet, fitting=True)(None, None, ds).normals, flat_rest)
+    # more slack with age: deeper folds, but never past the cap (no loose flaps)
+    from splatchar.appearance.stretch import MAX_FOLD_TILT, slack_scale_for
+
+    old = sheet_view(
+        sheet, ds, None, None, slack_scale=slack_scale_for(type("C", (), {"measurements": {"age_years": 80}}))
+    )
+    tilt_old = np.degrees(np.arccos(np.clip(np.einsum("ni,ni->n", flat_rest, old.normals), -1, 1)))
+    assert tilt_old[slack].mean() > tilt_rest[slack].mean() and tilt_old.max() <= np.degrees(MAX_FOLD_TILT) + 1e-6
+
+    pub = publish(ch, tmp_path / "pk")
+    out = run("densify_for_stretch", path=str(pub.path))
+    assert out["splats_after"] > out["splats_before"]
+    gate = run("relight_check", path=out["path"], out_dir=str(tmp_path / "gate"), size=64)
+    assert max(gate["splat_growth"].values()) < 1.5

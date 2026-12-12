@@ -160,8 +160,10 @@ jobs:
               print("::warning::no report.json"); raise SystemExit
           r = json.loads(p.read_text())
           if "gate" in r:
-              g = r["gate"]
-              print(f"::notice::full body: {r['splats']} splats on {r['sheet_particles']} particles; gate ok={g['ok']} holes={g['worst_holes']} by pose {g['worst_holes_by_pose']} leak={g['shading_leak']}; pose s {g['pose_seconds']}; gate {r['gate_s']} s")
+              for tag in ("gate", "gate_densified"):
+                  g = r[tag]
+                  print(f"::notice::{tag}: ok={g['ok']} holes={g['worst_holes']} leak={g['shading_leak']} growth={g['splat_growth']}; pose s {g['pose_seconds']}; {g['seconds']} s")
+              print(f"::notice::densify: {r['splats']} -> " + json.dumps(r["densify"]))
               print(f"::notice::posed fit ({r['fit_backend']}, {r['captures']} captures, {r['fit_s']} s): " + json.dumps(r["fit"]))
               raise SystemExit
           print(f"::notice::{r['gpu']}: {r['splats']} splats, {r['captures_known']} captures; parity {[round(x, 4) for x in r['parity_mean_abs']]}; 1080p {r['render_ms_1080p_incl_transfer']} ms; peak {r['peak_gpu_mb']} MB")

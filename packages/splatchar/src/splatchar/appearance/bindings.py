@@ -21,7 +21,7 @@ import numpy as np
 from ..sheet import SheetSplats, SkinSheet, pose_sheet_splats
 from ..splats import SplatSet, quat_to_matrix
 from .render import SplatView, splat_view
-from .stretch import stretch_opacity
+from .stretch import slack_folds, stretch_opacity
 
 # view_fn(posed_points, posed_normals, splats) -> SplatView; None, None means the rest pose
 ViewFn = Callable[[np.ndarray | None, np.ndarray | None, object], SplatView]
@@ -33,9 +33,13 @@ def sheet_view(
     posed: np.ndarray | None = None,
     posed_normals: np.ndarray | None = None,
     fade_compression: bool = True,
+    folds: bool = True,
+    slack_scale: float = 1.0,
 ) -> SplatView:
     """World-space render data of sheet-bound surfels. posed / posed_normals are the sheet
-    particles' posed positions and field normals (from the flesh solver); None is the rest pose."""
+    particles' posed positions and field normals (from the flesh solver); None is the rest pose.
+    ``folds`` folds the shading normals of slack skin (see stretch.slack_folds); fitting
+    turns it off, since folds are a render-time effect, not part of the material."""
     at_rest = posed is None
     x = sheet.rest if at_rest else np.asarray(posed, np.float64)
     n = sheet.rest_normals if posed_normals is None else np.asarray(posed_normals, np.float64)
@@ -44,13 +48,22 @@ def sheet_view(
     local_n = np.tile([0.0, 0.0, 1.0], (len(s), 1)) if s.normal is None else np.asarray(s.normal, np.float64)
     normals = np.einsum("nij,nj->ni", rot, local_n)
     normals /= np.maximum(np.linalg.norm(normals, axis=1, keepdims=True), 1e-12)
+    if folds and "slack" in s.extra:
+        rest_pos = np.einsum("nk,nki->ni", s.weights, sheet.rest[s.particles]) + s.rest_delta
+        stretch_x = scl[:, 0] / np.maximum(s.local_scale[:, 0], 1e-12)
+        normals = slack_folds(s, rest_pos, stretch_x, normals, rot[:, :, 0], scale=slack_scale)
     opacity = np.asarray(s.opacity, np.float64)
     if fade_compression and not at_rest:
         opacity = stretch_opacity(opacity, stretch)
     return SplatView(pos, rot, scl, opacity, normals, rot, stretch)
 
 
-def make_view_fn(rest_points: np.ndarray | None = None, sheet: SkinSheet | None = None, fitting: bool = True) -> ViewFn:
+def make_view_fn(
+    rest_points: np.ndarray | None = None,
+    sheet: SkinSheet | None = None,
+    fitting: bool = True,
+    slack_scale: float = 1.0,
+) -> ViewFn:
     """A view function for whichever binding the splats use. ``fitting`` turns off
     wrinkles (they are a render-time effect, not part of the fitted material)."""
 
@@ -58,7 +71,7 @@ def make_view_fn(rest_points: np.ndarray | None = None, sheet: SkinSheet | None 
         if isinstance(s, SheetSplats):
             if sheet is None:
                 raise ValueError("sheet-bound splats need the character's skin sheet")
-            return sheet_view(sheet, s, posed_points, posed_normals)
+            return sheet_view(sheet, s, posed_points, posed_normals, folds=not fitting, slack_scale=slack_scale)
         if rest_points is None:
             raise ValueError("triangle-bound splats need the rest body points")
         return splat_view(rest_points, posed_points, s, wrinkles=not fitting, fade_compression=posed_points is not None)
@@ -81,6 +94,13 @@ def rest_points_of(ch) -> np.ndarray:
     if isinstance(ch.splats, SheetSplats):
         return ch.sheet.rest
     return ch.body.points
+
+
+def render_view_fn(ch) -> ViewFn:
+    """The view function for rendering a character (wrinkles and slack folds on)."""
+    from .stretch import slack_scale_for
+
+    return make_view_fn(rest_points_of(ch), ch.sheet, fitting=False, slack_scale=slack_scale_for(ch))
 
 
 def is_sheet_bound(ch) -> bool:

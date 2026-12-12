@@ -17,7 +17,7 @@ Fitting and rendering only need each splat's posed placement, shape and local fr
 - **Triangle binding** (`SplatSet`): splats ride body-mesh triangles; neighbours share body points; shading normals live in the triangle frame.
 - **Sheet binding** (`SheetSplats`, field-riding skin, the main path): splats ride skin-sheet particles; neighbours share particles; shading normals live in the surfel's own frame (`splatchar:normal` is written for both).
 
-Fitting, rendering, captures and the gate work on sheet-bound skin at rest and posed. A pose on sheet skin goes through the flesh solver (`bindings.posed_nodes`, which calls `splatchar.flesh.pose.pose_skin`): the skin eases into the pose and settles, so slide and fat sag are in the render but jiggle is not. That needs Warp (CPU works, CUDA is fast). `load_captures` solves each distinct pose once and fills `Capture.posed_points` and `posed_normals`; `render_captures` takes a `pose` and records it per capture. Triangle-bound splats still follow linear blend skinning. `densify_for_stretch` and compression wrinkles are triangle-binding only for now.
+Fitting, rendering, captures and the gate work on sheet-bound skin at rest and posed. A pose on sheet skin goes through the flesh solver (`bindings.posed_nodes`, which calls `splatchar.flesh.pose.pose_skin`): the skin eases into the pose and settles, so slide and fat sag are in the render but jiggle is not. That needs Warp (CPU works, CUDA is fast). `load_captures` solves each distinct pose once and fills `Capture.posed_points` and `posed_normals`; `render_captures` takes a `pose` and records it per capture. Triangle-bound splats still follow linear blend skinning. `densify_for_stretch` works on both bindings; compression wrinkles are triangle-binding only for now.
 
 ## Getting texture onto the splats
 
@@ -58,6 +58,8 @@ Polygon characters with a UV texture (for example InsideOut's) skip all of this:
 ## Density tied to skin stretch
 
 - **Build time:** `densify_for_stretch` finds each triangle's largest principal stretch over a set of extreme poses and splits its splats so that at full stretch they are no bigger than at rest (count times stretch squared, scales divided by its square root). Material is inherited.
+- **Field-riding (sheet) skin:** the skin is posed by the flesh solver in each extreme pose and each surfel's deformation gradient (from its sheet particles) gives its principal stretches s1 >= s2 and the rest direction that stretches most. The surfel is split into a ceil(s1) x ceil(s2) grid laid along that direction (at most 9), children hang from the parent's particles with offset rest deltas, and each child's scale is the parent's divided by the count on that axis. Splitting along the stretch costs about s1 times the splats instead of s1 squared: on the stub arm's 120-degree elbow, 25% more splats bring the 99th-percentile posed splat size from 1.6x to 1.04x its rest size.
+- **Slack skin:** the extra splats are real spare skin, like the loose skin on the back of the elbow or over the knuckles. Split surfels carry a `slack` value (the stretch they were planned for); at render time their shading normals fold across the stretch direction, deepest at rest and flat once the skin is stretched that far. Folds are fixed on the rest skin, shading only, and off while fitting. `measurements["age_years"]` adds slack with age (1x up to 25, 1.5x by 75: deeper folds that need more stretch to flatten), and fold depth is capped (`MAX_FOLD_TILT`), so slack never reads as loose flaps.
 - **Compression:** opacity becomes `1 - (1 - a)^(stretch^2)` where skin is squashed, so crowded surfels keep the same coverage per area.
 - **Wrinkles:** shading normals fold across the direction of greatest compression, with depth growing with compression; folds are fixed on the rest skin so they do not swim. No extra splats.
 
@@ -65,7 +67,7 @@ Polygon characters with a UV texture (for example InsideOut's) skip all of this:
 
 `relight_check` renders the character under three lightings (studio, sunset, overcast by default; pass `.hdr` files for real HDRIs) in extreme poses from two views, writes a contact sheet, and reports holes inside the posed body's silhouette (alpha under 0.9, open borders excluded), lighting baked into the albedo (`shading_leak`, correlation of albedo with the light direction) and the stretch range. It passes with holes at most 0.5% and leak at most 0.3.
 
-Default poses: the stub arm's elbow and shoulder; on a human with MHR joints, elbow flexion 120 degrees, shoulder abduction 60 with elbow 60, and hip flexion 90 with knee 110, built from the joint specs' anatomical DOF axes (`gate.dof_euler`). Sheet skin is posed by the flesh solver and the coverage mask follows the posed sheet. `renderer="gsplat"` renders the gate on the GPU. `scripts/appearance_full_body.py` runs the gate and a posed-capture fit on the full body (`gpu-appearance` workflow, task `full-body`).
+The gate also reports `splat_growth`, each pose's 99th-percentile in-plane splat size over the rest pose's, and fails above 1.5x; and it adds close-up rows of the bent elbow and knee (skin within 12 cm of the joint), which count toward holes and growth. Default poses: the stub arm's elbow and shoulder; on a human with MHR joints, elbow flexion 120 degrees, shoulder abduction 60 with elbow 60, and hip flexion 90 with knee 110, built from the joint specs' anatomical DOF axes (`gate.dof_euler`). Sheet skin is posed by the flesh solver and the coverage mask follows the posed sheet. `renderer="gsplat"` renders the gate on the GPU. `scripts/appearance_full_body.py` runs the gate and a posed-capture fit on the full body (`gpu-appearance` workflow, task `full-body`).
 
 ## Commands (CLI and MCP)
 
@@ -115,7 +117,23 @@ The GPU fit is 20 times faster and a little less accurate, because it fits every
 | `pose_skin` per pose (ease-in plus settle) | elbow 120: 8.4 s (includes Warp kernel load), shoulder: 2.1 s, hip and knee: 3.0 s |
 | Posed fit (gsplat, 48 flat-light captures: rest, elbow 120, hip and knee) | albedo error 0.0084 mean, 0.0043 median, 0.032 p95, in 200 s |
 
-The stretch range reaches 3.2 at the elbow and knee creases and down to near 0 where the sheet folds; posed sheet skin needs stretch-aware density (`densify_for_stretch` is triangle-only so far) before close-ups of bent joints.
+The stretch range reaches 3.2 at the elbow and knee creases and down to near 0 where the sheet folds; `densify_for_stretch` on sheet skin (below) handles the stretched side.
+
+## Stretch density on the full body (L40S, 12 December 2026)
+
+`gpu-appearance` task `full-body` (run 48935408746). 150,000 surfels on 28,827 sheet particles, gate at 384 px with close-ups of the bent elbow and knee, posed by the flesh solver. `splat_growth` is the 99th-percentile posed splat size over rest.
+
+| | Before densifying | After `densify_for_stretch` |
+|---|---|---|
+| Splats | 150,000 | 192,604 (26% of surfels split, at most 9 children, 12 s) |
+| Splat growth, elbow 120 close-up | 1.68x | 1.05x |
+| Splat growth, shoulder raised close-up | 1.21x | 1.08x |
+| Splat growth, hip 90 / knee 110 close-up | 2.17x | 1.02x |
+| Holes, full-body views | 0% | 0% |
+| Holes, close-ups (worst) | 1.4 to 2.3% | 1.3 to 2.3% |
+| Shading leak | 0.020 | 0.016 |
+
+Posed fit on the densified skin (gsplat, 48 captures): albedo error 0.009 mean, 0.004 median. The gate still fails on close-up holes, and densifying does not change them. They are thin coverage (alpha 0.3 to 0.9) at the knee and elbow creases where the flesh solver's sheet bunches, plus internal contours. A local check put most of them below the knee and along the inner elbow. The next step is on the sheet side: particle spacing that stays even in deep flexion, or surfels seeded from the posed sheet's coverage.
 
 ## Limits and next steps
 
