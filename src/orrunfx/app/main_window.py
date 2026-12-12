@@ -93,6 +93,10 @@ DISPLAY = (("grid", "grid", "Grid"), ("tank", "shading_bbox", "Tank"), ("particl
 TOOLS = (("select", "select_set", "Select  (W): click an object"),
          ("move", "empty_arrows", "Move  (G): drag an object's start position; Shift moves up and down"),
          ("add", "add", "Add box  (Shift+A): click the floor to drop a box"))
+# Labels for parameters that have no ParamSpec yet (an imported character's body)
+FALLBACK_LABELS = {"position": "Position", "friction": "Friction", "hold": "Hold first pose"}
+FALLBACK_HELP = {"hold": "Seconds the body keeps its first pose before the shot plays (dressing sews in that time)",
+                 "friction": "How much cloth grips the body (0 slides, 1 sticks)"}
 SOLVER_ICON = {"rigid": "mesh_cube", "fluid": "mod_fluidsim", "cloth": "mod_cloth", "anim": "mesh_cube"}
 # Object properties grouped into panels, as Blender groups Transform, Physics...
 PANELS = {
@@ -481,6 +485,7 @@ class MainWindow(QMainWindow):
         self.character_panel = CharacterPanel()
         self.character_panel.importRequested.connect(self.import_character)
         self.character_panel.characterPicked.connect(self._on_character_picked)
+        self.character_panel.finalOutputChanged.connect(self.set_final_output)
         self.character_dock = self._dock("Character", "outliner_ob_armature", self.character_panel,
                                          Qt.RightDockWidgetArea)
         self.splitDockWidget(self.outliner_dock, self.character_dock, Qt.Vertical)
@@ -1261,9 +1266,9 @@ class MainWindow(QMainWindow):
             return
         self.character_show = mode
         self.show_buttons[mode].setChecked(True)
-        if hasattr(self.viewport, "character_show"):
-            self.viewport.character_show = mode
-            self.viewport.update()
+        self.viewport.character_show = mode
+        self.viewport.update_compare_labels()
+        self.viewport.update()
         self._mark_outliner_outputs()
 
     # -- characters --------------------------------------------------------------------------------
@@ -1271,13 +1276,28 @@ class MainWindow(QMainWindow):
         """Characters in the scene, as the Character area and the outliner list them. Today a character
         is a body imported from a character package; the shared character core adds its own object."""
         out = []
+        for c in getattr(self.engine.scene, "characters", []) or []:  # the shared character core
+            out.append({"name": c.name, "source": getattr(c, "package", ""), "core": True,
+                        "output": getattr(c, "output", "mesh"), "tier": getattr(c, "tier", "")})  # fmt: skip
         for m in self.engine.scene.mesh_colliders:
             if not m.source:
                 continue
             info = self.character_info.get(m.name, {})
             out.append({"name": m.name, "source": m.source, **{k: info[k] for k in
                         ("triangles", "frames", "version", "skinned", "surfels") if k in info}})  # fmt: skip
+        snap = getattr(self.viewport, "snapshot", None)
+        drawn = getattr(snap, "characters", None) or {}
+        for c in out:  # what the latest frame actually carries wins
+            g = drawn.get(c["name"]) or {}
+            if g.get("mesh"):
+                c["triangles"] = len(g["mesh"]["triangles"])
+            if g.get("surfels"):
+                c["surfels"] = len(g["surfels"]["centres"])
         return out
+
+    def set_final_output(self, name: str, output: str) -> None:
+        """Which output a character renders for finals: "mesh" or "surfels" (a core character's setting)."""
+        self.send("set_param", name=name, param="output", value=output)
 
     def import_character(self, path: str | None = None) -> None:
         """Import a character package (asks for it when path is None)."""
@@ -1602,6 +1622,7 @@ class MainWindow(QMainWindow):
         if name == "import_character":
             self.character_info[result["name"]] = result
             self._refresh_scene()
+            self._scene_changed(self.slider.value())  # rebuild, so frames carry the posed character
             self._update_undo_buttons()
             frames = result["frames"]
             self.notice(f"Imported {result['name']}: {result['triangles']:,} triangles, "
@@ -1659,6 +1680,11 @@ class MainWindow(QMainWindow):
         self.status_right.setText(f"cached 0–{self.last_cooked}   ")
         if self.selected and getattr(self, "live_label", None) is not None:
             self._fill_live(self.selected, snap)
+        counts = tuple(sorted((n, bool(g.get("mesh")), bool(g.get("surfels")))
+                              for n, g in (snap.characters or {}).items()))  # fmt: skip
+        if counts != getattr(self, "_drawn_characters", ()):  # an output appeared or went: show it
+            self._drawn_characters = counts
+            self._refresh_scene()
 
     # -- outliner ----------------------------------------------------------------------------
     def _refresh_scene(self) -> None:
@@ -1857,7 +1883,9 @@ class MainWindow(QMainWindow):
         grid.setColumnStretch(1, 1)
         row = 0
         for key in keys:
-            spec = self._spec(kind, owner, key) or P.ParamSpec(key, vector=isinstance(values[key], list))
+            spec = self._spec(kind, owner, key) or P.ParamSpec(
+                FALLBACK_LABELS.get(key, key.replace("_", " ").capitalize()), vector=isinstance(values[key], list),
+                help=FALLBACK_HELP.get(key, ""))
             if spec.choices:
                 lab = QLabel(spec.label)
                 lab.setObjectName("fieldLabel")
