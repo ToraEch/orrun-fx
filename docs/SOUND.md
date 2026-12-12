@@ -131,10 +131,21 @@ Limits and guesses, to settle in the tuning phase:
   strikes. Wiring panels and crumple into scenes comes with the sound nodes and the Blender bridge.
 - A panel in a wall is treated as radiating into open air, about 3 dB quieter than a true baffle.
 
+## Sound materials and real set acoustics
+
+Every rigid box has a `sound_material` (a drop-down in its properties, `auto` = the material nearest
+its density). The **Sound Material** node sets it for everything on its wire, so a whole array of
+crates can be wood in one step. `render_sound`'s `materials` argument still wins when given.
+
+Wherever a room is asked for (`render_sound`, `strike_panel`, `crumple_sound`, the gates), the path
+of an impulse-response WAV baked with `acoustics_bake` (Steam Audio, from the Blender set) can be
+given instead of a preset name. The mix is then placed in the real set, in stereo, binaural or
+ambisonics if the impulse response is. It must be baked at 48 kHz.
+
 ## Next phases
 
-4 (rest). Sound nodes, OTIO handoff to DaVinci Resolve free, Steam Audio reverb. 5. Tuning by ear.
-6. Blender bridge add-on.
+The OTIO handoff to DaVinci Resolve belongs to the film sound assembly (it reads each `report.json`).
+Still to come: 6. the Blender bridge add-on, then 5. tuning by ear, last.
 
 ## Tuning against real recordings
 

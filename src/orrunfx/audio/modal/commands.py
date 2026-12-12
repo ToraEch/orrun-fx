@@ -58,7 +58,8 @@ class SoundCommands:
         ``materials`` maps box names to acoustic materials (see list_sound_materials); others use their
         ``sound_material`` (set it with set_param or a Sound Material node) or are guessed from density. Hits ring the objects, add a contact click and thud the floor (its own
         stem; ``floor_material`` such as concrete or wood, ``floor=False`` for none); slides and drags
-        scrape. Fluids make bubble sound (pours, splashes, bodies plunging in) as their own stem. ``room`` (booth, room, workshop, hangar) also writes mix_room.wav with a preview reverb.
+        scrape. Fluids make bubble sound (pours, splashes, bodies plunging in) as their own stem. ``room`` (booth, room, workshop, hangar) also writes mix_room.wav with a preview reverb; give the path of an
+        impulse-response WAV baked with acoustics_bake instead to place the sound in the real set (Steam Audio).
         The scene and any running simulation are not changed."""
         from ...core.commands import CommandError
         from .materials import acoustic
@@ -76,10 +77,12 @@ class SoundCommands:
         if unknown:
             raise CommandError(f"materials name objects that are not rigid boxes: {unknown}")
         out = Path(out_dir) if out_dir else Path(tempfile.mkdtemp(prefix="orrunfx-sound-"))
-        from .room import ROOMS
+        from .room import check as check_room
 
-        if room and room not in ROOMS:
-            raise CommandError(f"unknown room {room!r}; choose from {sorted(ROOMS)}")
+        try:
+            check_room(room)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
         try:
             acoustic(floor_material)
         except KeyError as e:
@@ -133,15 +136,17 @@ class SoundCommands:
         "mass": kg, "material": "steel", "radius": m (bluntness)}``; every key is optional (default: one
         0.5 kg steel striker at 3 m/s in the middle). Heavy strikers thump, light ones ping. Writes
         panel.wav (48 kHz float, pascals at 1 m), panel_room.wav when ``room`` is set (booth, room,
-        workshop, hangar) and panel_report.json into ``out_dir`` (a new temp folder if empty).
+        workshop, hangar, or a baked impulse-response .wav from acoustics_bake) and panel_report.json into ``out_dir`` (a new temp folder if empty).
         ``seconds`` 0 lets the last strike ring out."""
         from ...core.commands import CommandError
         from .metal import Strike, strike_panel
-        from .room import ROOMS
+        from .room import check as check_room
 
         panel = self._panel(width, height, thickness, material, radius, edges, max_modes)
-        if room and room not in ROOMS:
-            raise CommandError(f"unknown room {room!r}; choose from {sorted(ROOMS)}")
+        try:
+            check_room(room)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
         if not (0 <= seconds <= 600):
             raise CommandError("seconds must be in [0, 600]")
         if strikes is not None and len(strikes) > 1000:
@@ -168,10 +173,12 @@ class SoundCommands:
         from ...core.commands import CommandError
         from . import crumple, shell
         from .metal import crumple_sheet, load_frames
-        from .room import ROOMS
+        from .room import check as check_room
 
-        if room and room not in ROOMS:
-            raise CommandError(f"unknown room {room!r}; choose from {sorted(ROOMS)}")
+        try:
+            check_room(room)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
         if not (0 <= tail <= 60) or not (0 < loudness <= 100) or not (0 < thickness <= 0.05):
             raise CommandError("tail must be in [0, 60] s, loudness in (0, 100] and thickness in (0, 0.05] m")
         try:
