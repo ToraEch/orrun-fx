@@ -315,6 +315,8 @@ def movie(out: Path, frames: list[int], fps: float) -> Path:
     scn.frame_start, scn.frame_end = 1, len(frames)
     r = scn.render
     r.resolution_x, r.resolution_y = bpy.context.scene.render.resolution_x, bpy.context.scene.render.resolution_y
+    if hasattr(r.image_settings, "media_type"):  # Blender 5 picks image or video first
+        r.image_settings.media_type = "VIDEO"
     r.image_settings.file_format = "FFMPEG"
     r.ffmpeg.format = "MPEG4"
     r.ffmpeg.codec = "H264"

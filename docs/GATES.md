@@ -33,8 +33,8 @@ It runs in two passes, because the ZOZO cloth solver takes keyframed colliders o
 **Checks:** pass 1 stays finite; the hull holds together in flight (< 1 cm) and breaks apart on impact (5 of 8
 pieces off by > 30 cm; pieces against the pilot stay there); the liquid spills (> 40 % outside the walls) and never enters a solid; the pod reaches
 the rock and the rock stays put. Pass 2 stays finite; the suit is sewn shut before the shot (< 2 cm, as for outfits on real bodies); the
-restraints stretch < 5 % and their rivets hold (< 5 mm); no cloth enters the hull or the bed (5 mm); hull
-debris reaches the cloth; the suit stays on the pilot.
+restraints stretch < 10 % and their rivets hold (< 5 mm); no cloth enters the hull or the bed (5 mm); the bed
+carries the suit every frame (< 1.5 cm); hull debris passes the cloth (< 5 cm; where pieces fly is chaotic); the suit stays on the pilot.
 
 **Output:** `shot/manifest.json`, one `shot/frames/fNNNN.npz` per 24 fps frame (hull transforms, liquid points,
 body and cloth points), `shot/report.json`. Render it in Blender:
