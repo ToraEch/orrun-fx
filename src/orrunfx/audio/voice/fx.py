@@ -155,7 +155,12 @@ def _praat(x: np.ndarray, sr: int, pitch: float, formant: float, breath: float, 
 
             y = pb.PitchShift(semitones=float(pitch))(y[None, :].astype(np.float32), sr)[0].astype(np.float64)
             s = pm.Sound(y, sr)
-        out = call(s, "Change gender", floor, ceiling, float(formant), float(new_med), 1.0, 1.0).values[0]
+        # Praat's PSOLA places unvoiced periods at random: seed it so a take renders the same every time
+        pm.praat.run("random_initializeWithSeedUnsafelyButPredictably(5)")
+        try:
+            out = call(s, "Change gender", floor, ceiling, float(formant), float(new_med), 1.0, 1.0).values[0]
+        finally:
+            pm.praat.run("random_initializeSafelyAndUnpredictably()")
         y = np.pad(out, (0, max(0, n - len(out))))[:n]
     return _roughen(y, sr, breath, growl)
 

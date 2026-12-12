@@ -241,6 +241,6 @@ def test_rasp_range_checked():
         fx.load_chain({"rasp": 1.5})
 
 
-def test_stone_creature_is_deterministic():
+def test_stone_creature_is_deterministic(engine):
     x = vowel(0.5)
     assert np.array_equal(fx.apply(x, SR, "stone_creature"), fx.apply(x, SR, "stone_creature"))

@@ -233,7 +233,11 @@ class _SA3Worker:
         self.log = open(Path(self.tmp.name) / "stderr.txt", "w+", encoding="utf-8", errors="replace")
         self.p = subprocess.Popen([python, "-c", _SA3_WORKER, json.dumps(cfg)], stdin=subprocess.PIPE,
                                   stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1)
-        hello = self._reply()
+        try:
+            hello = self._reply()
+        except BaseException:
+            self.close()
+            raise
         self.sample_rate = int(hello["sample_rate"])
 
     def _reply(self) -> dict:
