@@ -101,9 +101,12 @@ class Panel:
     ``darts`` (each: edge, at, width, depth) cut a wedge into a straight edge, ``width`` across where it
     meets the edge (its middle at share ``at`` along it) and ``depth`` in to its tip; sewing closes it, so the
     flat panel takes a curve (a waist or bust dart). The edge keeps its number, as one edge across the dart.
+    ``inner_darts`` (each: u, v, width, length) cut a diamond out of the panel's inside, centred at (u, v),
+    ``width`` across and ``length`` along v, and sew its sides shut: a fitted waist with no seam there.
     ``folds`` (each: u0, v0, u1, v1, angle) are straight internal lines the mesh follows, with the panel
     resting folded along them by ``angle`` degrees (the part left of the line, looking from (u0, v0) to
     (u1, v1), turns towards the panel's local +z): a turned-back cuff, a lapel, a pressed crease (ZOZO).
+    ``layer`` overrides its garment's layer for this panel alone, as for a patch pocket over a front.
     """
 
     name: str
@@ -120,6 +123,8 @@ class Panel:
     curves: list[tuple[float, float, float, float, float]] | None = None  # (edge, c1u, c1v, c2u, c2v): Bézier edges
     folds: list[tuple[float, float, float, float, float]] | None = None  # (u0, v0, u1, v1, degrees): fold lines
     darts: list[tuple[float, float, float, float]] | None = None  # (edge, at, width, depth): sewn-shut wedges
+    layer: int | None = None  # None: the garment's layer
+    inner_darts: list[tuple[float, float, float, float]] | None = None  # (u, v, width, length): sewn-shut diamonds
     # 2D pattern window only (the cloth never sees these): where the panel's (0, 0) sits in the window
     # (None: in a row with the others, see cloth.edit.layouts), notches (edge, share) to line seams up by,
     # and the panel this one mirrors (kept in step by pattern edits)
@@ -174,6 +179,13 @@ class Garment:
     # inflation pressure [Pa] pushing every face outward (away from the garment's middle): a closed
     # garment puffs up like a pillow or a puffer jacket's baffles (ZOZO only)
     pressure: float = 0.0
+    # layer order (Marvelous Designer's layers): 0 next to the body, higher numbers outside. A garment
+    # starts clear of every lower layer under it (pushed out where its placement cut into one), and the
+    # solver keeps the layers in order from there
+    layer: int = 0
+    # cloth thickness the contact keeps around this garment [m] (ZOZO's contact offset): stacked layers
+    # sit this far apart, as thick wool over a shirt does. 0: the solver's thin default
+    contact_offset: float = 0.0
 
 
 @dataclass
@@ -333,6 +345,59 @@ CLOTH_KINDS = ("garments", "straps", "hardware", "animated_boxes", "mesh_collide
 
 
 @dataclass
+class GasDomain:
+    """A box of air the gas solver simulates smoke, heat and fire in (sparse: only busy parts cost memory).
+
+    ``voxel_size`` sets the detail. ``closed`` lists the sides that are solid walls ("-z" is the ground);
+    open sides let smoke leave. Temperatures are kelvin above ``ambient`` air: hot gas rises by the ideal
+    gas law (Boussinesq), times ``buoyancy``. ``vorticity`` adds back small swirls, ``dissipation`` [1/s]
+    thins smoke, ``cooling`` [1/s] brings heat back to ambient. ``wind`` blows through the domain [m/s].
+    """
+
+    name: str
+    lo: Vec3 = (-1.0, -1.0, 0.0)
+    hi: Vec3 = (1.0, 1.0, 3.0)
+    voxel_size: float = 0.05
+    closed: tuple[str, ...] = ("-z",)
+    ambient: float = 293.15  # K
+    buoyancy: float = 1.0
+    smoke_weight: float = 0.0  # how strongly soot sinks [m/s^2 per unit density]
+    vorticity: float = 0.3
+    dissipation: float = 0.0
+    cooling: float = 0.6
+    wind: Vec3 = (0.0, 0.0, 0.0)
+    cfl: float = 1.0  # most voxels gas may travel per step; the solver adds steps to keep it
+    max_steps: int = 8  # most gas steps per frame
+    solver: str = "gas"
+
+
+@dataclass
+class GasSource:
+    """Emits smoke, heat, fuel and push into a gas domain from a sphere or box.
+
+    ``size`` is the radius (sphere: first value) or half extents (box). ``mode`` "max" keeps the
+    source topped up to its values (a steady fire), "add" adds that much per second. ``noise`` (0..1)
+    breaks the emission up with moving Perlin noise so it does not look like a stamped shape.
+    ``start``/``end`` are frames (``end`` < 0: forever). ``velocity`` pushes the gas [m/s].
+    """
+
+    name: str
+    center: Vec3 = (0.0, 0.0, 0.3)
+    size: Vec3 = (0.2, 0.2, 0.2)
+    shape: str = "sphere"
+    density: float = 1.0
+    temperature: float = 300.0  # K above ambient
+    fuel: float = 0.0
+    velocity: Vec3 = (0.0, 0.0, 0.0)
+    mode: str = "max"
+    noise: float = 0.0
+    noise_size: float = 0.25  # metres per noise feature
+    start: int = 0
+    end: int = -1
+    solver: str = "gas"
+
+
+@dataclass
 class Scene:
     settings: Settings = field(default_factory=Settings)
     tank: Tank | None = None
@@ -344,6 +409,8 @@ class Scene:
     animated_boxes: list[AnimatedBox] = field(default_factory=list)
     mesh_colliders: list[MeshCollider] = field(default_factory=list)
     snaps: list[Snap] = field(default_factory=list)
+    gas_domains: list[GasDomain] = field(default_factory=list)
+    gas_sources: list[GasSource] = field(default_factory=list)
     attachments: list[Attachment] = field(default_factory=list)
     # Coupling rules: {"source": solver, "target": solver, "mode": "one_way" | "lagged" | "strong"}
     coupling: list[dict[str, str]] = field(default_factory=list)
@@ -366,6 +433,8 @@ class Scene:
             AnimatedBox: self.animated_boxes,
             MeshCollider: self.mesh_colliders,
             Snap: self.snaps,
+            GasDomain: self.gas_domains,
+            GasSource: self.gas_sources,
         }
 
     def objects(self) -> list:
@@ -427,6 +496,8 @@ class Scene:
             animated_boxes=[animated_box_from_dict(x) for x in data.get("animated_boxes", [])],
             mesh_colliders=[mesh_collider_from_dict(x) for x in data.get("mesh_colliders", [])],
             snaps=[Snap(**x) for x in data.get("snaps", [])],
+            gas_domains=[GasDomain(**fix(x)) for x in data.get("gas_domains", [])],
+            gas_sources=[GasSource(**fix(x)) for x in data.get("gas_sources", [])],
             attachments=[Attachment(**{k: _tup(v) for k, v in x.items()}) for x in data.get("attachments", [])],
             coupling=list(data.get("coupling", [])),
             markers=[dict(m) for m in data.get("markers", [])],
@@ -509,7 +580,7 @@ def _tup(v):
 def panel_from_dict(d: dict) -> Panel:
     d = dict(d)
     d["outline"] = [tuple(p) for p in d["outline"]]
-    lists = ("outline", "rings", "spine", "path", "holes", "curves", "folds", "darts", "notches")
+    lists = ("outline", "rings", "spine", "path", "holes", "curves", "folds", "darts", "inner_darts", "notches")
     for k in lists[1:]:
         if d.get(k) is not None:
             d[k] = [tuple(r) for r in d[k]]

@@ -176,7 +176,7 @@ def test_cloth_gate_passes_on_zozo():
 
     from orrunfx.cloth.gate import check, run_gate
 
-    engine, stats, track, _ = asyncio.run(run_gate(3.5, resolution=0.04, backend="zozo"))
+    engine, stats, track, _ = asyncio.run(run_gate(5.0, resolution=0.04, backend="zozo"))
     assert stats["cloth"]["backend"] == "zozo"
     failed = [(n, d) for n, ok, d in check(engine, stats, track) if not ok]
     engine._invalidate()
