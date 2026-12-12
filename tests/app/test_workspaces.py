@@ -116,7 +116,7 @@ def test_shortcuts_switch_workspaces(window, app):
     assert window.workspace == WS.neighbour("Splat", 1)
     actions["Previous Workspace"].trigger()
     assert window.workspace == "Splat"
-    assert actions["Poly Workspace"].shortcut().toString() == "Ctrl+2"
+    assert actions["Poly Workspace"].shortcut().toString() == "Ctrl+3"
 
 
 def test_palette_lists_workspaces_and_show_modes(window):

@@ -20,7 +20,11 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 ADDON = ROOT / "blender" / "splat_painter"
 ENGINE = ROOT / "src" / "splatchar" / "paint"
-SKIP = {"commands.py", "model_io.py"}  # need USD / scipy: reached through the CLI sidecar
+SKIP = {
+    "commands.py",
+    "model_io.py",
+    "view.py",
+}  # need USD / scipy / the mesh rasterizer: reached through the CLI sidecar
 APPEARANCE = ROOT / "src" / "splatchar" / "appearance"
 SHARED = ("lighting.py", "shading.py", "color.py")  # numpy-only: the lit preview uses the shared model
 

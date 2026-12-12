@@ -292,7 +292,7 @@ strap until it is let go).
 
 ## The 2D pattern window
 
-The **Cloth** workspace (Ctrl+6) puts a garment's flat pattern beside the 3D view, the way a pattern maker works.
+The **Cloth** workspace (Ctrl+7) puts a garment's flat pattern beside the 3D view, the way a pattern maker works.
 The window draws the garment straight from the scene and sends pattern commands (`cloth/commands.py`, MCP group
 `pattern`), so anything you do there an agent can do too, and every edit is one undo step. Each edit is checked by
 meshing the garment before it is accepted. Before simulating, the 3D view shows where every panel starts, panel by
