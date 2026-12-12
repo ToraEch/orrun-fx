@@ -220,6 +220,27 @@ def test_find_root_locates_the_frontend(tmp_path):
         Z.find_root(str(tmp_path / "empty"))
 
 
+def test_the_release_write_guard_is_removed_before_zozo_loads(tmp_path, monkeypatch):
+    # a packaged release confines every write of the process to its own folder unless the marker goes
+    root = tmp_path / "zozo"
+    (root / "frontend").mkdir(parents=True)
+    (root / "frontend" / "__init__.py").write_text("")
+    (root / Z.GUARD_MARKER).write_text("")
+    assert Z.drop_write_guard(str(root)) is True
+    assert not (root / Z.GUARD_MARKER).exists()
+    assert Z.drop_write_guard(str(root)) is False  # nothing left to remove
+    (root / Z.GUARD_MARKER).write_text("")
+    monkeypatch.setattr(Z, "zozo_root", lambda: str(root))
+    monkeypatch.setitem(__import__("sys").modules, "frontend", object())  # already loaded: leave the tree alone
+    Z._frontend()
+    assert (root / Z.GUARD_MARKER).exists()
+    monkeypatch.delitem(__import__("sys").modules, "frontend")
+    monkeypatch.syspath_prepend(str(root))
+    Z._frontend()
+    assert not (root / Z.GUARD_MARKER).exists()
+    __import__("sys").modules.pop("frontend", None)
+
+
 def test_stitches_get_stronger_with_stiffer_cloth():
     k = {name: Z.stitch_stiffness(mats.sheet(name)) for name in ("cotton", "silk", "denim", "canvas", "leather")}
     assert k["cotton"] == k["silk"] == 1.0  # soft fabrics keep ZOZO's default

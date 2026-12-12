@@ -90,10 +90,31 @@ def available() -> tuple[bool, str]:
     return True, f"ZOZO contact solver at {root}"
 
 
+GUARD_MARKER = ".ppf-selfcontained"
+
+
+def drop_write_guard(root: str) -> bool:
+    """Delete the marker that makes a packaged ZOZO release refuse writes outside its own folder.
+
+    A release carries ``.ppf-selfcontained`` at its root. With it, ``import frontend`` adds an audit
+    hook to the whole Python process that refuses every write outside the ZOZO folder (caches, renders,
+    project files), and the solver confines its own output the same way. Orrun FX runs ZOZO inside its
+    own process and writes its caches elsewhere, so it removes the marker when it installs or loads ZOZO
+    (Tora's decision, 2026-12-12). Returns whether a marker was removed.
+    """
+    marker = os.path.join(root, GUARD_MARKER)
+    if os.path.isfile(marker):
+        os.remove(marker)
+        return True
+    return False
+
+
 def _frontend():
     root = zozo_root()
     if root is None:
         raise ImportError("ORRUNFX_ZOZO_ROOT is not set")
+    if "frontend" not in sys.modules:
+        drop_write_guard(root)  # before the import: the hook it adds cannot be removed
     if root not in sys.path:
         sys.path.insert(0, root)
     import frontend
@@ -942,7 +963,9 @@ def install(dest: str, tag: str = "latest", token: str | None = None) -> str:
     os.makedirs(dest, exist_ok=True)
     marker = os.path.join(dest, ".orrunfx-zozo")
     if os.path.exists(marker) and open(marker).read().strip() == name:
-        return find_root(dest)
+        root = find_root(dest)
+        drop_write_guard(root)
+        return root
     archive = os.path.join(dest, name)
     req = urllib.request.Request(assets[name], headers={"User-Agent": "orrunfx"})
     with urllib.request.urlopen(req) as r, open(archive, "wb") as f:
@@ -956,7 +979,9 @@ def install(dest: str, tag: str = "latest", token: str | None = None) -> str:
     os.remove(archive)
     with open(marker, "w") as f:
         f.write(name)
-    return find_root(dest)
+    root = find_root(dest)
+    drop_write_guard(root)
+    return root
 
 
 def main(argv=None) -> int:
@@ -977,7 +1002,7 @@ def main(argv=None) -> int:
     return 0 if ok else 1
 
 
-__all__ = ["BEND_SCALE", "ZozoClothSolver", "available", "box_mesh", "find_root", "install", "pick_asset"]
+__all__ = ["BEND_SCALE", "ZozoClothSolver", "available", "box_mesh", "drop_write_guard", "find_root", "install", "pick_asset"]
 
 if __name__ == "__main__":
     sys.exit(main())

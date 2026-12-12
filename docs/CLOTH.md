@@ -21,7 +21,9 @@ admin rights needed). From source (Linux, or any OS for the CPU backend): clone 
 `cargo build --release --features cpu` (or `cuda`) with `CARGO_TARGET_DIR=target/<backend>`. Then
 `pip install -e ".[zozo]"` for the Python packages its frontend imports, and set `ORRUNFX_ZOZO_ROOT` to the ZOZO
 folder (and `CARGO_TARGET_DIR` to the build, for a source build). CI builds the CPU backend from a pinned commit and
-runs the ZOZO tests (`-m zozo`).
+runs the ZOZO tests (`-m zozo`). A packaged release carries a `.ppf-selfcontained` marker that makes ZOZO refuse
+every write outside its own folder, for the whole Python process; Orrun FX deletes it when it installs or loads ZOZO,
+so caches and renders can go anywhere.
 
 **How the adapter maps things** (`solvers/cloth_zozo.py`): each garment is one shell object, its seams are ZOZO
 stitches, and its bending rest shape is the flat pattern. Sewing runs without gravity, friction or momentum
