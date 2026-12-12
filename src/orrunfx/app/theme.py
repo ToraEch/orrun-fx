@@ -66,6 +66,13 @@ TOKENS = {
     "geo.wire": "#1f2a36",  # its edges
     "geo.points": "#7fd3ff",  # its loose points and object boxes
     "geo.template": "#c9a7ff",  # template nodes: a faint wireframe
+    # viewport handles (gizmos): Blender's axis colours, a warm box, white when hot
+    "axis.x": "#ff3352",
+    "axis.y": "#8bdc00",
+    "axis.z": "#2890ff",
+    "handle.box": "#ffbe33",
+    "handle.center": "#e6e6e6",
+    "handle.hot": "#ffffff",
     # timeline (space_action)
     "tl.playhead": "#4772b3",  # .playhead
     "tl.marker": "#ffffff",  # .time_marker_selected

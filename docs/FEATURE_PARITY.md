@@ -34,7 +34,7 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Parameter expressions and channel references | A parameter computed from another, or from time | **Covered**: safe expression subset with `ch()` references ([ANIMATION.md](ANIMATION.md)) | 2 |
 | Keyframes and animation curves on any parameter | Animate stiffness, wind, emission rate | **Covered**: keyframes on every number parameter, Curves editor. Solvers reading them per step come with force and emitter nodes | 2 |
 | Takes | Variations of parameter values in one scene | **Covered** by wedging and scene version control | 2 |
-| Viewport handles and tool states | Drag gizmos in the viewport to edit parameters | **Add**: handles for transforms, emitters, pins, fracture centres | 2 |
+| Viewport handles and tool states | Drag gizmos in the viewport to edit parameters | **Covered**: move, box, radius, scale, rotate and vector handles, 4K-thick, live preview, keys animated channels ([HANDLES.md](HANDLES.md)); emitters, pins and fracture centres get handles as those nodes arrive | 2 |
 | Spreadsheet (geometry inspector) | Table of every attribute value | **Covered**: Spreadsheet panel, `get_geometry` for agents | 2 |
 | Display, bypass and template flags; node error and time badges | See any node, A/B a node, show a reference wireframe; spot the broken node | **Covered**: flag strips and Q/W/R hotkeys in the node editor, red error and clock badges, `set_node_flag` and `get_node_status` for agents ([NODE_GRAPH.md](NODE_GRAPH.md#flags-and-badges)) | 2 |
 | Modeling SOPs (PolyExtrude, Boolean, Quad Remesh, Subdivide) | General modeling | **Blender** for modeling. **Add** only the few that sims need: boolean, remesh, tetrahedralize, VDB from mesh, scatter, smooth | 2 |
