@@ -37,6 +37,31 @@ Without `GH_RUNNER_PAT` the workflow skips GPU jobs with a notice instead of fai
 - A cleanup job terminates the pod whatever happened.
 - The runner registration token travels only as a masked environment variable and is unset before the runner starts.
 
-## Not yet
+## Prebuilt pod image (fast boot)
 
-A prebuilt pod image (Orrun FX has one that cuts pod start-up from about 14 minutes to 1 or 2). Until then pods start from the plain CUDA image and install dependencies at boot.
+A plain CUDA pod spends many paid minutes installing system packages, the GitHub runner, PyTorch,
+gsplat and the rest before a job starts. The prebuilt image
+`ghcr.io/toraech/splatchar-gpu-runner:latest` (`docker/gpu-runner/Dockerfile`, same pattern as
+Orrun FX) already has:
+
+- the GitHub Actions runner;
+- PyTorch for CUDA 12.8, gsplat with its CUDA kernels compiled for 8.0 to 12.0 cards (nvcc and ninja
+  stay in the image in case a JIT build is needed), Warp, OpenUSD and every extra in `pyproject.toml`,
+  all in `/opt/venv`;
+- Meta's MHR package and its LOD 1 assets in `/opt/mhr-assets/assets` (`MHR_ASSETS=/opt/mhr-assets`).
+
+A job then only checks out the code and installs splatchar itself, which takes seconds.
+
+- **Shutdown:** unchanged. The pod runs one ephemeral runner job, terminates itself when the
+  runner exits, has a hard `stopAt` deadline, and the workflow's `cleanup` job terminates it again
+  in any case.
+- **Builds:** the `gpu-image` workflow builds it on pull requests that touch it (build only), and
+  builds and pushes it on main whenever `pyproject.toml` or `docker/gpu-runner/` changes, plus
+  weekly (GitHub rejects runners that fall too far behind).
+- **Use:** pods use it automatically when it can be pulled without a login
+  (`python -m splatchar.cloud.runpod pick-image`); otherwise they fall back to the plain CUDA image
+  and install at boot, so nothing breaks. Workflows detect it by `/opt/venv/bin/python`.
+- **One-time step:** the package starts private (the repo is private) and RunPod can't pull it.
+  Make it public once: GitHub, your profile, Packages, `splatchar-gpu-runner`, Package settings,
+  Change visibility, Public. It only holds open-source third-party software and MHR's Apache-2.0
+  assets, no splatchar code.

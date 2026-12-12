@@ -62,7 +62,7 @@ RENDER_WAIT_ABOVE_MINUTES = 30.0  # only renders longer than this wait for the l
 HEAVY_GPU = "NVIDIA L40S"  # 48 GB for big splat fits; H100 or bigger only by hand (gpu input)
 TIERS = ("light", "heavy")
 DEFAULT_IMAGE = "nvidia/cuda:12.8.1-runtime-ubuntu24.04"
-# Not built yet (Orrun FX builds its own with a gpu-image workflow); until it exists pods use DEFAULT_IMAGE.
+# Built by .github/workflows/gpu-image.yml; used whenever it can be pulled without a login.
 PREBUILT_IMAGE = "ghcr.io/toraech/splatchar-gpu-runner:latest"
 
 # Runs inside the pod. Secrets arrive as env vars, never on the command line.

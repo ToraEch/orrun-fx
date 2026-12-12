@@ -136,11 +136,18 @@ jobs:
       - run: nvidia-smi
       - name: Install
         run: |
-          PY=$(command -v python || command -v python3)
-          "$PY" -m venv .venv
-          if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
-          "$VPY" -m pip install -q -U pip
-          "$VPY" -m pip install -q -e ".[dev,gpu]"
+          if [ -x /opt/venv/bin/python ]; then
+            # prebuilt pod image (docker/gpu-runner): dependencies are already in /opt/venv;
+            # install anything pyproject gained since the image was built, then splatchar itself
+            VPY=/opt/venv/bin/python
+            "$VPY" -m pip install -q -e ".[dev,gpu]"
+          else
+            PY=$(command -v python || command -v python3)
+            "$PY" -m venv .venv
+            if [ -x .venv/Scripts/python.exe ]; then VPY=$PWD/.venv/Scripts/python.exe; else VPY=$PWD/.venv/bin/python; fi
+            "$VPY" -m pip install -q -U pip
+            "$VPY" -m pip install -q -e ".[dev,gpu]"
+          fi
           echo "VPY=$VPY" >> "$GITHUB_ENV"
       - name: Warp sees the GPU
         run: |
@@ -148,6 +155,16 @@ jobs:
       - name: Test suite
         run: |
           "$VPY" -m pytest -q
+      - name: Fat and skin tuning (phase 3)
+        if: always()
+        run: |
+          "$VPY" scripts/tune_flesh.py --device cuda:0 --out flesh_tuning.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: flesh-tuning
+          path: flesh_tuning.json
+          if-no-files-found: ignore
 
   cleanup:
     needs: [start, test]

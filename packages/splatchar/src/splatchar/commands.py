@@ -549,6 +549,53 @@ def run_stretch_spike(out_dir: str, splats: int = 200000, lod: int = 1, assets: 
 
 
 @command
+def flesh_settings() -> dict:
+    """Default settings of the fat and skin simulation (springs in hertz, lengths in metres)."""
+    from .flesh.solver import FleshSettings
+
+    return {"settings": FleshSettings().to_dict()}
+
+
+@command
+def run_flesh_gate(
+    settings: dict | None = None,
+    flex_deg: float = 110.0,
+    swing_deg: float = 35.0,
+    move_s: float = 0.35,
+    hold_s: float = 2.0,
+    device: str = "",
+    cache_path: str = "",
+) -> dict:
+    """Run the phase 3 gate on the stub arm (skin slides over a flexing biceps, jiggle settles).
+
+    ``settings`` overrides FleshSettings fields, for tuning. ``cache_path`` also writes the
+    run as a USD point cache. Needs the gpu extra (warp-lang; runs on CPU too)."""
+    import json
+
+    from .flesh.gate import run_gate, write_cache
+    from .flesh.solver import FleshSettings
+
+    if isinstance(settings, str):  # from the command line
+        settings = json.loads(settings) if settings else None
+    r = run_gate(
+        FleshSettings(**(settings or {})),
+        device or None,
+        flex_deg=flex_deg,
+        swing_deg=swing_deg,
+        move_s=move_s,
+        hold_s=hold_s,
+        record=bool(cache_path),
+    )
+    if cache_path:
+        r["cache_path"] = write_cache(r, cache_path)
+    r.pop("frames", None)
+    r.pop("kinetic_energy", None)
+    r["jiggle_by_frame_mm"] = [round(float(j), 4) for j in r["jiggle_by_frame_mm"]]
+    r["ok"] = r["passed"]
+    return r
+
+
+@command
 def list_commands() -> dict:
     """List every command with its parameters."""
     return {"commands": describe()}
