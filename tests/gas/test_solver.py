@@ -42,9 +42,9 @@ def test_projection_makes_velocity_divergence_free(multigrid):
     before = np.abs(s.divergence()).max()
     from orrunfx.gas import ops
 
-    wp.launch(ops.k_divergence, g.threads, [g.view, g["kind"], g["u"], g["v"], g["w"], g["expansion"], 0, g["rhs"]])
+    wp.launch(ops.k_divergence, g.threads, [g.view, g["kind"], g["u"], g["v"], g["w"], g["expansion"], 0, g["rhs"]], device=g.device)
     info = s.pressure.solve(g["kind"], g["rhs"], g["pressure"])
-    wp.launch(ops.k_subtract_gradient, g.threads, [g.view, g["kind"], g["pressure"], g["u"], g["v"], g["w"]])
+    wp.launch(ops.k_subtract_gradient, g.threads, [g.view, g["kind"], g["pressure"], g["u"], g["v"], g["w"]], device=g.device)
     after = np.abs(s.divergence()).max()
     assert after < 1e-4 * before
     if multigrid:
