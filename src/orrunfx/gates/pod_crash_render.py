@@ -86,6 +86,8 @@ def materials() -> dict:
         "bed": principled("Bed", **{"Base Color": (0.08, 0.09, 0.10, 1), "Metallic": 1.0, "Roughness": 0.45}),
         "canopy": principled("Canopy", **{"Base Color": (0.85, 0.95, 1.0, 1), "Roughness": 0.03, "IOR": 1.5,
                                           "Transmission Weight": 1.0}),  # fmt: skip
+        "canopy_broken": principled("CanopyBroken", **{"Base Color": (0.85, 0.95, 1.0, 1), "Roughness": 0.25,
+                                                       "IOR": 1.5, "Transmission Weight": 1.0}),  # fmt: skip
         "skin": principled("Skin", **{"Base Color": (0.62, 0.45, 0.36, 1), "Roughness": 0.5,
                                       "Subsurface Weight": 0.25, "Subsurface Radius": (0.9, 0.4, 0.2)}),  # fmt: skip
         "suit": principled("Suit", **{"Base Color": (0.03, 0.10, 0.13, 1), "Roughness": 0.7, "Sheen Weight": 0.15}),
@@ -244,9 +246,18 @@ def build(shot: Path, m: dict, mats: dict) -> dict:
     ground.name = "Ground"
     ground.data.materials.append(mats["ground"])
     objs = {"pieces": [], "cloth": {}}
+    meshes = m.get("meshes", {})
     for name, half in zip(m["pieces"], m["half"], strict=True):
         mat = mats["rock"] if name == "rock" else mats["bed"] if name == "bed" else mats["canopy"] if name.startswith("canopy") else mats["hull"]
-        ob = cube(name, half, mat, 0.04 if name == "rock" else 0.008)
+        if name in meshes:  # a glass shard: its own broken shape, the broken faces a little frosted
+            d = np.load(shot / meshes[name])
+            ob = mesh_object(name.replace("/", "_"), len(d["vertices"]), d["faces"], mat, smooth=False)
+            set_points(ob, d["vertices"])
+            ob.data.materials.append(mats["canopy_broken"])
+            ob.data.polygons.foreach_set("material_index", d["interior"].astype(np.int32))
+            ob.data.update()
+        else:
+            ob = cube(name, half, mat, 0.04 if name == "rock" else 0.008)
         ob.rotation_mode = "QUATERNION"
         ob.hide_render = name == "pilot_proxy"  # pass 1's stand-in for the pilot; the body mesh is drawn instead
         objs["pieces"].append(ob)

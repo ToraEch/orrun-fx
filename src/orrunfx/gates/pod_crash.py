@@ -8,7 +8,8 @@ An integration shot of every solver that exists now, run in two passes:
 1. **Hull and liquid** (Newton rigid bodies + SPH, coupled two-way through the coupler). The pod is a bed
    with walls, end caps and a canopy resting on it: separate pieces that fly as one while the pod falls (in
    free fall nothing pushes them apart) and break apart when it hits the ground and skids into a rock. The
-   pod is full of cryo liquid, which slops out when the hull opens. The hull does not crumple.
+   pod is full of cryo liquid, which slops out when the hull opens. The glass canopy is pre-fractured into
+   glued shards (destruction) that shatter in the crash. The hull does not crumple.
 2. **Pilot and suit** (ZOZO contact solver). The pilot is a real body mesh (the InsideOut base body), dressed
    in a sewn suit (shirt with stand collar, trousers, belt with a brass buckle and a pouch), laid on the bed
    under two leather restraint straps riveted to the bed, sealed in, and then carried through pass 1: the body
@@ -17,8 +18,8 @@ An integration shot of every solver that exists now, run in two passes:
    the straps, the hull closes, and the pod speeds up to its flight speed.
 
 Debris drives the cloth one way (baked from pass 1): ZOZO takes keyframed colliders only, so the suit cannot
-push hull pieces back. The pilot is rigid (no ragdoll yet), and the liquid does not see the pilot. Fracture
-of solid parts and fire and smoke arrive with their own solvers.
+push hull pieces back. The pilot is rigid (no ragdoll yet), and the liquid does not see the pilot. Fire and
+smoke arrive with their own solver.
 
 Writes ``out/manifest.json`` (objects, triangles, camera), one ``out/frames/fNNNN.npz`` per rendered frame
 (hull transforms, liquid points, cloth and body points) and ``out/report.json`` (the checks). Render the
@@ -97,6 +98,9 @@ class Shot:
     close: float = 0.6  # set-up: close the hull [s]
     launch: float = 0.6  # set-up: speed the pod up to its flight speed [s]
     clearance: float = 0.02  # between the pilot's back and the bed
+    shatter: bool = True  # the glass canopy breaks into glued shards (destruction); False: two whole panes
+    glass_pieces: int = 16  # shards asked for per canopy pane (glass makes about this many)
+    glass_strength: float = 0.1  # x glass's glue strength: an annealed pane (docs/DESTRUCTION.md)
 
 
 PROXY = "pilot_proxy"  # the strapped-in pilot in pass 1: a box welded to the bed, so debris and liquid stop at it
@@ -120,13 +124,20 @@ PROXY_FLOOR = 0.06  # the proxy starts this far above the pilot's lowest point; 
 
 # -- pass 1: hull and liquid -----------------------------------------------------------------------
 def hull_scene(shot: Shot, device: str | None = None):
-    from ..scene.scene import FluidBlock, RigidBox, Scene, Settings, Tank
+    from ..scene.scene import Breakable, FluidBlock, RigidBox, Scene, Settings, Tank
 
     s = Scene(settings=Settings(fps=FPS_A, device=device, repeatable=True))
     s.tank = Tank((-3.5, -4.5, 0.0), (14.0, 4.5, 4.0))
     o = np.array(shot.start)
     for p in pod_pieces():
-        s.add(RigidBox(p.name, tuple(map(float, o + p.centre)), p.half, p.density, shot.velocity, sound_material="auto"))
+        at = tuple(map(float, o + p.centre))
+        if shot.shatter and p.name.startswith("canopy"):
+            # glued glass shards: they fly as a pane and the glue gives where the crash loads it
+            s.breakables.append(Breakable(p.name, at, p.half, material="glass", velocity=shot.velocity,
+                                          pieces=shot.glass_pieces, seed=len(s.breakables), strength=shot.glass_strength,
+                                          detail=0.0, debris=0.0, dust=0.0, glue=True, anchored=False))  # fmt: skip
+            continue
+        s.add(RigidBox(p.name, at, p.half, p.density, shot.velocity, sound_material="auto"))
     pc, ph = pilot_proxy(shot)
     s.add(RigidBox(PROXY, tuple(map(float, o + pc)), ph, PILOT_MASS / (8 * ph[0] * ph[1] * ph[2]), shot.velocity, weld="bed"))
     s.add(RigidBox("rock", shot.rock_centre, shot.rock_half, 8000.0))
@@ -141,6 +152,7 @@ def hull_scene(shot: Shot, device: str | None = None):
 
 def run_hull(shot: Shot, device: str | None = None, log=print) -> dict:
     from ..core.simulation import Simulation
+    from ..coupling.interfaces import hull_planes
 
     scene = hull_scene(shot, device)
     sim = Simulation(scene)
@@ -159,10 +171,24 @@ def run_hull(shot: Shot, device: str | None = None, log=print) -> dict:
         if (f + 1) % 24 == 0:
             log(f"  pass 1: {(f + 1) / FPS_A:.1f} s simulated in {time.time() - t0:.0f} s")
     fl = sim.solvers["fluid"]
+    rigid = sim.solvers["rigid"]
+    names = [b.name for b in scene.rigid_boxes]
+    half = [list(b.half_extents) for b in scene.rigid_boxes]
+    shards: dict[str, dict] = {}
+    for bb in getattr(rigid, "breakables", []):
+        for pc in bb.fracture.pieces:
+            n = f"{bb.name}/{pc.index}"
+            assert bb.first_body + pc.index == len(names), "body order: boxes, then each breakable's pieces"
+            names.append(n)
+            half.append((0.5 * np.ptp(pc.hull_vertices, axis=0)).tolist())
+            shards[n] = {"group": bb.name, "vertices": pc.vertices, "faces": pc.faces, "interior": pc.interior,
+                         "hull": pc.hull_vertices, "hull_faces": pc.hull_faces,
+                         "planes": np.array(hull_planes(pc.hull_vertices))}  # fmt: skip
+    st = rigid.stats().get("breakables", {})
     return {
-        "names": [b.name for b in scene.rigid_boxes], "half": np.array([b.half_extents for b in scene.rigid_boxes]),
-        "q": np.array(q), "liquid": np.array(x, np.float32), "spacing": fl.spacing, "tank": (scene.tank.lo, scene.tank.hi),
-        "device": sim.device, "particles": fl.n,
+        "names": names, "half": np.array(half), "q": np.array(q)[:, : len(names)], "liquid": np.array(x, np.float32),
+        "spacing": fl.spacing, "tank": (scene.tank.lo, scene.tank.hi), "device": sim.device, "particles": fl.n,
+        "shards": shards, "glue": {k: (v["broken"], v["bonds"]) for k, v in st.items()},
     }  # fmt: skip
 
 
@@ -179,6 +205,25 @@ def _local(points: np.ndarray, q) -> np.ndarray:
     return (points - q[:3]) @ quat_matrix(q[3:])
 
 
+def group_of(a: dict, name: str) -> str:
+    """The pod piece a body belongs to: itself, or the pane a glass shard came from."""
+    sh = a.get("shards", {}).get(name)
+    return sh["group"] if sh else name
+
+
+def outside(a: dict, i: int, x: np.ndarray, q) -> np.ndarray:
+    """How far each point is outside body i at pose q [m] (<= 0 inside): exact for boxes; for a convex
+    shard the largest of its face planes' distances (exact off faces, a little short off edges)."""
+    name = a["names"][i]
+    sh = a.get("shards", {}).get(name)
+    lp = _local(x, q)
+    if sh is None:
+        d = np.abs(lp) - a["half"][i]
+        return np.where(np.all(d <= 0, axis=1), d.max(axis=1), np.linalg.norm(np.maximum(d, 0.0), axis=1))
+    pl = sh["planes"]
+    return (lp @ pl[:, :3].T - pl[:, 3]).max(axis=1)
+
+
 def check_hull(shot: Shot, a: dict) -> list[tuple[str, bool, str]]:
     names, q, half = a["names"], a["q"], a["half"]
     ib = names.index("bed")
@@ -193,20 +238,34 @@ def check_hull(shot: Shot, a: dict) -> list[tuple[str, bool, str]]:
     drift = max(float(np.linalg.norm(_local(q[f, i, :3], q[f, ib]) - rest[i])) for f in range(flying) for i in hull)
     out.append(("hull holds together in flight (pieces move < 1 cm)", flying > 2 and drift < 0.01,
                 f"{flying / FPS_A:.2f} s of flight, largest shift {drift * 1000:.1f} mm"))  # fmt: skip
-    moved = [names[i] for i in hull if np.linalg.norm(_local(q[-1, i, :3], q[-1, ib]) - rest[i]) > 0.3]
+    # a pod piece is off when most of it is (a glass pane: most of its shards)
+    off: dict[str, list[bool]] = {}
+    for i in hull:
+        off.setdefault(group_of(a, names[i]), []).append(bool(np.linalg.norm(_local(q[-1, i, :3], q[-1, ib]) - rest[i]) > 0.3))
+    moved = [g for g, v in off.items() if np.mean(v) > 0.5]
     # pieces against the strapped-in pilot are held there; the rest are thrown clear
     out.append(("hull breaks apart on impact (5 of 8 pieces off by > 30 cm)", len(moved) >= 5, f"off: {', '.join(moved) or 'none'}"))
+    if a.get("glue"):
+        broken = sum(b for b, _ in a["glue"].values())
+        bonds = sum(n for _, n in a["glue"].values())
+        panes = ", ".join(f"{k} {b} of {n}" for k, (b, n) in a["glue"].items())
+        # whole in flight (checked above, shard by shard), shattered by the crash
+        out.append(("the glass canopy shatters (> 30 % of its glue breaks)", bonds > 0 and broken > 0.3 * bonds,
+                    f"bonds broken: {panes}"))  # fmt: skip
     x = a["liquid"][-1].astype(float)
     lx = _local(x, q[-1, ib])
     L, W, H = INNER
     inside = (np.abs(lx[:, 0]) < L) & (np.abs(lx[:, 1]) < W) & (lx[:, 2] > -0.05) & (lx[:, 2] < H)
     out.append(("cryo liquid spills out of the broken pod (> 40 %)", len(x) > 0 and (~inside).mean() > 0.4,
                 f"{(~inside).mean() * 100:.0f} % of {len(x)} particles outside the bed's walls" if len(x) else "no liquid"))  # fmt: skip
-    deep = 0
+    deep, where = 0, []
     for i in range(len(names)):
-        lp = np.abs(_local(x, q[-1, i]))
-        deep += int(np.all(lp < half[i] - 0.25 * a["spacing"], axis=1).sum())
-    out.append(("no liquid inside any solid", deep == 0, f"{deep} particles"))
+        o = outside(a, i, x, q[-1, i])
+        n = int((o < -0.25 * a["spacing"]).sum())
+        if n:
+            deep += n
+            where.append(f"{names[i]} {n} (deepest {-o.min() * 1000:.0f} mm, lowest at z {x[o < -0.25 * a['spacing'], 2].min():.3f})")
+    out.append(("no liquid inside any solid", deep == 0, f"{deep} particles" + (": " + "; ".join(where) if where else "")))
     rock0, rock1 = q[0, names.index("rock"), :3], q[-1, names.index("rock"), :3]
     out.append(("the pod reaches the rock and the rock stays put (< 20 cm)", float(np.linalg.norm(rock1 - rock0)) < 0.2
                 and any(np.linalg.norm(q[-1, i, :2] - rock0[:2]) < 2.0 for i in hull),
@@ -319,6 +378,54 @@ class Timeline:
         return keys
 
 
+    def pose(self, i: int, t: float, parked) -> tuple[np.ndarray, np.ndarray]:
+        """(rotation, position) of pass-1 body i at pass-2 time t, as ``piece_keys`` keys it."""
+        q = self.a["q"]
+        if t >= self.shot0:
+            f = (t - self.shot0) * FPS_A
+            k = min(int(f), len(q) - 2)
+            w = min(1.0, f - k)
+            return quat_matrix(_nlerp(q[k, i, 3:], q[k + 1, i, 3:], w)), (1 - w) * q[k, i, :3] + w * q[k + 1, i, :3]
+        p0 = q[0, i, :3]
+        r0 = quat_matrix(q[0, i, 3:])
+        if t >= self.closed:
+            return r0, p0 + self.launch_offset(t)
+        p_open = p0 + self.launch_offset(0.0)
+        park = np.array(parked, float)
+        s = 0.0 if t <= self.slid else (t - self.slid) / (self.closed - self.slid)
+        return r0, p_open + (1 - s) * park
+
+
+def write_shards_shot(path: Path, tl: Timeline, a: dict, fps: float = FPS_A) -> int:
+    """The glass shards as one USD mesh whose points move through the pass (set-up, then pass 1); each
+    shard is its collision hull. Returns the number of shards."""
+    parked = {p.name: p.parked for p in pod_pieces()}
+    sh = [(a["names"].index(n), d) for n, d in a["shards"].items()]
+    tris, base = [], 0
+    for _, d in sh:
+        tris.append(np.asarray(d["hull_faces"], int).reshape(-1, 3) + base)
+        base += len(d["hull"])
+    tris = np.concatenate(tris)
+    n = int(math.ceil(tl.end * fps)) + 1
+    lines = ["#usda 1.0", "(", '    defaultPrim = "Glass"', "    metersPerUnit = 1", '    upAxis = "Z"',
+             "    startTimeCode = 0", f"    endTimeCode = {n - 1}", f"    timeCodesPerSecond = {fps:g}", ")", "",
+             'def Mesh "Glass"', "{", "    custom bool insideout:collider = true",
+             f"    int[] faceVertexCounts = [{', '.join(['3'] * len(tris))}]",
+             f"    int[] faceVertexIndices = [{', '.join(str(int(v)) for v in tris.ravel())}]",
+             "    point3f[] points.timeSamples = {"]  # fmt: skip
+    for k in range(n):
+        t = k / fps
+        pts = []
+        for i, d in sh:
+            r, c = tl.pose(i, t, parked[d["group"]])
+            pts.append(np.asarray(d["hull"], float) @ r.T + c)
+        pts = np.concatenate(pts)
+        lines.append(f"        {k}: [" + ", ".join(f"({p[0]:.5f}, {p[1]:.5f}, {p[2]:.5f})" for p in pts) + "],")
+    lines += ["    }", "}", ""]
+    path.write_text("\n".join(lines), encoding="utf-8")
+    return len(sh)
+
+
 def _nlerp(a, b, w):
     a, b = np.asarray(a, float), np.asarray(b, float)
     if np.dot(a, b) < 0:
@@ -399,8 +506,12 @@ def pilot_scene(shot: Shot, a: dict, workdir: Path, device: str | None = None):
         s.attachments += [Attachment(name, "start", "bed", length=0.03), Attachment(name, "end", "bed", length=0.03)]
         straps.append(name)
     parked = {p.name: p.parked for p in pod_pieces()}
+    if a.get("shards"):  # the glass as one moving mesh (real shard shapes), sewing-time still like the pilot
+        glass = workdir / "glass_shot.usda"
+        write_shards_shot(glass, tl, a)
+        s.add(MeshCollider("canopy_glass", source=str(glass), prim="/Glass", friction=0.3, hold=hold))
     for name, half in zip(a["names"], a["half"], strict=True):
-        if name == PROXY:  # the real body stands in for it here
+        if name == PROXY or name in a.get("shards", {}):  # the real body stands in for the proxy; glass above
             continue
         if name == "rock":  # stays where it is (the launch offset is for the pod only)
             keys = [Keyframe(0.0, tuple(float(v) for v in a["q"][0, a["names"].index(name), :3]))]
@@ -514,21 +625,15 @@ def _diagnose(a: dict, tl: Timeline, hold: float, last: dict, frame: int, log) -
         if poses is not None:
             near = []
             for i, pn in enumerate(a["names"]):
-                lp = np.abs(_local(x, poses[i])) - a["half"][i]
-                d = float(np.linalg.norm(np.maximum(lp, 0.0), axis=1).min())
+                d = max(0.0, float(outside(a, i, x, poses[i]).min()))
                 if d < 0.01:
                     near.append(f"{pn} {d * 1000:.1f} mm")
             line += "; near " + (", ".join(near) or "nothing")
         log(line)
 
 
-def _inside_box(x: np.ndarray, q, half, margin: float) -> int:
-    lp = np.abs(_local(x, q))
-    return int(np.all(lp < np.asarray(half) - margin, axis=1).sum())
-
-
 def check_pilot(a: dict, tl: Timeline, frames: dict, kinds: dict, data: dict) -> list[tuple[str, bool, str]]:
-    names, half = a["names"], a["half"]
+    names = a["names"]
     hull = [i for i, n in enumerate(names) if n not in ("bed", "rock", PROXY)]
     out = []
     shot_frames = sorted(k for k in frames if k >= 0)
@@ -558,15 +663,14 @@ def check_pilot(a: dict, tl: Timeline, frames: dict, kinds: dict, data: dict) ->
     for k in shot_frames:
         f = min(int(round(k * FPS_A / FPS)), len(a["q"]) - 1)
         x = np.concatenate([frames[k][n] for n in cloth_names]).astype(float)
-        for i in hull + [names.index("bed")]:
-            deep += _inside_box(x, a["q"][f, i], half[i], 0.005)
-        for i in hull:
-            lp = np.abs(_local(x, a["q"][f, i])) - half[i]
-            d = float(np.linalg.norm(np.maximum(lp, 0.0), axis=1).min())
-            near_min = min(near_min, d)
-            touch += d < 0.05
-        lp = np.abs(_local(x, a["q"][f, bed])) - half[bed]
-        bed_far = max(bed_far, float(np.linalg.norm(np.maximum(lp, 0.0), axis=1).min()))
+        for i in hull + [bed]:
+            o = outside(a, i, x, a["q"][f, i])
+            deep += int((o < -0.005).sum())
+            if i != bed:
+                d = max(0.0, float(o.min()))
+                near_min = min(near_min, d)
+                touch += d < 0.05
+        bed_far = max(bed_far, max(0.0, float(outside(a, bed, x, a["q"][f, bed]).min())))
     out.append(("no cloth inside the hull or the bed (5 mm)", deep == 0, f"{deep} points over all frames"))
     # the moving bed carries the suit in every frame: cloth on a keyed collider that flies and stops
     out.append(("the bed carries the suit (cloth within 1.5 cm of it every frame)", bed_far < 0.015,
@@ -600,6 +704,13 @@ def write_shot(out: Path, shot: Shot, a: dict, tl: Timeline | None, frames: dict
         "cloth": {n: {"kind": kinds[n], "triangles": f"tri_{n}.npy"} for n in (kinds or {})},
         "rock": "rock", "bed": "bed", "liquid_density": 1050.0,
     }  # fmt: skip
+    if a.get("shards"):
+        manifest["meshes"] = {}
+        for n, d in a["shards"].items():
+            f = f"mesh_{n.replace('/', '_')}.npz"
+            np.savez_compressed(out / f, vertices=np.asarray(d["vertices"], np.float32),
+                                faces=np.asarray(d["faces"], np.int32), interior=np.asarray(d["interior"], bool))  # fmt: skip
+            manifest["meshes"][n] = f
     if tl is not None:
         np.save(out / "body_triangles.npy", triangles.astype(np.int32))
         for n, t in tri.items():
