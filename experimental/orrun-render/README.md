@@ -1,0 +1,46 @@
+# Orrun Render (experimental)
+
+Our own path tracer for **Gaussian splats and polygon meshes in one scene**, written in NVIDIA Warp.
+The goal is to beat Blender Cycles on the shots our film depends on: splat skin close-ups (Cycles renders
+SSS on splats black), splats and meshes lit together, and spectral skin. Design, targets and roadmap:
+[the design page](https://claude.ai/artifact/Mn8kL1bkNykU59k4HSRrd1).
+
+**Kept separate on purpose.** This folder is its own package (`orrunrender`) with its own tests and its own
+workflows (`renderer-tests`, `renderer-bench`), which run only when this folder changes. Nothing in
+`orrunfx`, the app or the character code imports it, and the main test suite skips `experimental/`. It
+joins Orrun FX only if Tora decides it has earned it (the R8 hero gate). Its benchmark-only dependencies
+(`bpy`, `flip-evaluator`) are dev tools, not app components; they go in `components.toml` only if the
+renderer joins the app.
+
+## What R0 + R1 do
+
+- **Hybrid trace.** Triangles in a Warp mesh BVH, Gaussians in a second Warp BVH (boxes around each 3-sigma
+  ellipsoid). A ray stops at a Gaussian with probability equal to its opacity at the ray's closest point
+  (the 3DGRT response); the nearest accepted Gaussian or triangle wins. Each Gaussian is accepted
+  independently, so this equals front-to-back compositing in expectation, with no sorting. Shadow rays
+  use the exact product of (1 - alpha). Flat 2D surfels (third scale 0) get an exact ray-disc test.
+- **Path tracing.** Two-sided Lambertian surfaces, two-sided emissive triangles, constant sky, light
+  sampling with MIS (power heuristic), Russian roulette. `max_bounces` counts like Cycles' Max Bounces.
+- **Benchmark harness.** `orrunrender.bench.cycles` rebuilds any scene one to one in Cycles through `bpy`
+  (surfels as disc meshes whose shader mixes a Transparent BSDF by the same Gaussian alpha), and
+  `orrunrender-bench` scores converged agreement (FLIP), equal-time noise (relMSE) and samples per second,
+  plus white furnace tests.
+
+## Use
+
+    pip install -e "experimental/orrun-render[dev,bench]"     # bench extra: bpy 5.3 needs Python 3.13
+    orrunrender cornell --spp 1024 --res 256 --out cornell    # cornell.png + cornell.npy
+    orrunrender-bench --res 256 --ref-spp 4096 --seconds 10 --device cuda:0 --out bench-out
+    cd experimental/orrun-render && python -m pytest -q       # ORRUNRENDER_GPU=1 runs them on CUDA
+
+On a GPU, run the benchmark from the Actions tab (`renderer-bench`) or label a pull request
+`renderer-bench`: it uses the local 4090 when idle, else a RunPod 4090.
+
+## Findings so far
+
+- On the CPU at 64x64 and 2048 spp, Orrun Render and Cycles 5.3 agree to 0.16% brightness on the Cornell
+  box and 0.15% (FLIP 0.017) on the splat-and-mesh room.
+- **Cycles counts exactly coplanar, overlapping transparent faces only once.** A 5x5 sheet of overlapping
+  60%-opacity discs in one plane let through 0.43 of the light in Cycles instead of the correct 0.08
+  (Orrun Render: 0.080). With every disc at its own depth, Cycles agrees (0.078). Benchmark scenes keep
+  surfels off a shared plane for this reason.
