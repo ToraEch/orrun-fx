@@ -1,0 +1,195 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Read and check ``components.toml``: the list of outside tools and models Orrun FX and InsideOut fetch."""
+
+from __future__ import annotations
+
+import os
+import platform
+import re
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from importlib import resources
+from pathlib import Path
+
+SOURCES = ("url", "github-release")
+PRODUCTS = ("orrun-fx", "insideout")
+PLATFORMS = ("windows", "linux", "macos")
+_SHA = re.compile(r"^[0-9a-f]{64}$")
+_ID = re.compile(r"^[a-z0-9][a-z0-9-]*$")
+
+
+class ManifestError(ValueError):
+    """components.toml breaks a rule (see docs/COMPONENTS.md)."""
+
+
+@dataclass(frozen=True)
+class FileSpec:
+    url: str
+    sha256: str
+    size: int
+    path: str = ""  # file name under dest (archives: unused, they are unpacked)
+    extract: dict | None = None  # {"strip": "prefix/", "keep": ["glob", ...]} for zip and tar archives
+
+
+@dataclass(frozen=True)
+class Component:
+    id: str
+    name: str
+    purpose: str
+    group: str
+    product: str
+    licence: str
+    licence_url: str
+    source: str
+    dest: str
+    version: str = ""
+    homepage: str = ""
+    required: bool = False
+    redistribute: bool = False
+    bundle: bool = False
+    accept_licence: bool = False
+    platforms: tuple[str, ...] = PLATFORMS
+    files: tuple[FileSpec, ...] = ()
+    repo: str = ""
+    tag: str = "latest"
+    asset: str = ""
+    skip_tags: tuple[str, ...] = ()
+    approx_size: int = 0
+    drop: tuple[str, ...] = ()  # globs (under dest) deleted after unpacking; say why in the manifest
+    env: dict = field(default_factory=dict)
+    modules: tuple[str, ...] = ()
+    pins: dict = field(default_factory=dict)
+
+    @property
+    def size(self) -> int:
+        """Bytes to download: exact for url components, an estimate for GitHub releases."""
+        return sum(f.size for f in self.files) if self.files else self.approx_size
+
+    def supported(self, plat: str | None = None) -> bool:
+        return (plat or this_platform()) in self.platforms
+
+    @property
+    def uses_comfyui(self) -> bool:
+        return "{comfyui}" in self.dest
+
+
+@dataclass(frozen=True)
+class Manifest:
+    components: tuple[Component, ...]
+    network: dict
+
+    def get(self, cid: str) -> Component:
+        for c in self.components:
+            if c.id == cid:
+                return c
+        raise KeyError(f"no component {cid!r}; known: {', '.join(c.id for c in self.components)}")
+
+    def __iter__(self):
+        return iter(self.components)
+
+    def for_platform(self, plat: str | None = None) -> list[Component]:
+        return [c for c in self.components if c.supported(plat)]
+
+
+def this_platform() -> str:
+    if sys.platform.startswith("win"):
+        return "windows"
+    if sys.platform == "darwin":
+        return "macos"
+    return "linux"
+
+
+def platform_tokens() -> dict[str, str]:
+    """Words a manifest path may use, filled in for this machine."""
+    plat = this_platform()
+    arm = platform.machine().lower() in ("arm64", "aarch64")
+    steam = {"windows": "windows-x64", "macos": "osx", "linux": "linux-arm64" if arm else "linux-x64"}[plat]
+    return {"platform": plat, "steam_platform": steam}
+
+
+def _file(c: str, d: dict) -> FileSpec:
+    unknown = set(d) - {"url", "sha256", "size", "path", "extract"}
+    if unknown:
+        raise ManifestError(f"{c}: unknown file fields {sorted(unknown)}")
+    for k in ("url", "sha256", "size"):
+        if k not in d:
+            raise ManifestError(f"{c}: a file needs {k}")
+    if not str(d["url"]).startswith("https://"):
+        raise ManifestError(f"{c}: {d['url']} is not https")
+    if not _SHA.match(str(d["sha256"])):
+        raise ManifestError(f"{c}: sha256 of {d['url']} must be 64 lower-case hex digits")
+    if not isinstance(d["size"], int) or d["size"] <= 0:
+        raise ManifestError(f"{c}: size of {d['url']} must be a positive whole number of bytes")
+    if "extract" not in d and not d.get("path"):
+        raise ManifestError(f"{c}: {d['url']} needs a path (its file name) or extract rules")
+    if d.get("path") and (os.path.isabs(d["path"]) or ".." in Path(d["path"]).parts):
+        raise ManifestError(f"{c}: path {d['path']!r} must stay inside dest")
+    return FileSpec(url=d["url"], sha256=d["sha256"], size=d["size"], path=d.get("path", ""), extract=d.get("extract"))
+
+
+_FIELDS = {f for f in Component.__dataclass_fields__}  # noqa: C416
+
+
+def _component(d: dict) -> Component:
+    cid = d.get("id", "?")
+    unknown = set(d) - _FIELDS
+    if unknown:
+        raise ManifestError(f"{cid}: unknown fields {sorted(unknown)}")
+    for k in ("id", "name", "purpose", "group", "product", "licence", "licence_url", "source", "dest"):
+        if not d.get(k):
+            raise ManifestError(f"{cid}: {k} is required")
+    if not _ID.match(cid):
+        raise ManifestError(f"{cid}: ids are lower-case words joined by '-'")
+    if d["product"] not in PRODUCTS:
+        raise ManifestError(f"{cid}: product must be one of {PRODUCTS}")
+    if d["source"] not in SOURCES:
+        raise ManifestError(f"{cid}: source must be one of {SOURCES}")
+    if not d["licence_url"].startswith("https://"):
+        raise ManifestError(f"{cid}: licence_url must be an https link")
+    if d.get("bundle") and not d.get("redistribute"):
+        raise ManifestError(f"{cid}: bundle = true needs redistribute = true (the licence must allow shipping it)")
+    if not (d["dest"].startswith("{components}") or d["dest"].startswith("{comfyui}")):
+        raise ManifestError(f"{cid}: dest must start with {{components}} or {{comfyui}}")
+    plats = tuple(d.get("platforms", PLATFORMS))
+    if set(plats) - set(PLATFORMS):
+        raise ManifestError(f"{cid}: platforms must be among {PLATFORMS}")
+    files = tuple(_file(cid, f) for f in d.get("files", ()))
+    if d["source"] == "url" and not files:
+        raise ManifestError(f"{cid}: a url component needs at least one [[component.files]]")
+    if d["source"] == "github-release":
+        if files:
+            raise ManifestError(f"{cid}: a github-release component picks its asset at install time; drop files")
+        if not d.get("repo") or not d.get("asset"):
+            raise ManifestError(f"{cid}: a github-release component needs repo and asset (module:function)")
+        if ":" not in d["asset"]:
+            raise ManifestError(f"{cid}: asset must name a picker as module:function")
+    return Component(**{**d, "platforms": plats, "files": files, "modules": tuple(d.get("modules", ())),
+                        "skip_tags": tuple(d.get("skip_tags", ())), "drop": tuple(d.get("drop", ()))})
+
+
+def parse(text: str) -> Manifest:
+    data = tomllib.loads(text)
+    if data.get("schema") != 1:
+        raise ManifestError("components.toml: schema must be 1")
+    comps = tuple(_component(c) for c in data.get("component", []))
+    ids = [c.id for c in comps]
+    dup = {i for i in ids if ids.count(i) > 1}
+    if dup:
+        raise ManifestError(f"duplicate component ids: {sorted(dup)}")
+    return Manifest(components=comps, network=dict(data.get("network", {})))
+
+
+def manifest_text() -> str:
+    override = os.environ.get("ORRUNFX_COMPONENTS_MANIFEST")
+    if override:
+        return Path(override).read_text(encoding="utf-8")
+    return resources.files("orrunfx.components").joinpath("components.toml").read_text(encoding="utf-8")
+
+
+def load() -> Manifest:
+    """The manifest shipped with this build (``ORRUNFX_COMPONENTS_MANIFEST`` points at another, for tests)."""
+    return parse(manifest_text())
+
+
+__all__ = ["Component", "FileSpec", "Manifest", "ManifestError", "load", "parse", "platform_tokens", "this_platform"]

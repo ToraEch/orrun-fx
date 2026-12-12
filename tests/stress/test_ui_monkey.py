@@ -22,7 +22,7 @@ os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
 pytest.importorskip("PySide6")
 from PySide6.QtCore import QPoint, QPointF, Qt  # noqa: E402
 from PySide6.QtTest import QTest  # noqa: E402
-from PySide6.QtWidgets import QApplication  # noqa: E402
+from PySide6.QtWidgets import QApplication, QDockWidget  # noqa: E402
 
 from orrunfx.app.main_window import WORKSPACE_DOCKS, MainWindow  # noqa: E402
 from orrunfx.core import nodegraph as G  # noqa: E402
@@ -274,7 +274,7 @@ def a_timeline(r, w):
 
 def a_window(r, w):
     op = r.choice(["resize", "workspace", "view", "display", "maximize", "maximize_dock", "pin", "palette", "dock",
-                   "repeatable"])
+                   "repeatable", "components"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
@@ -296,8 +296,69 @@ def a_window(r, w):
         QTest.keyClick(w.palette.input, Qt.Key_Escape)
     elif op == "repeatable":
         w.repeat_badge.click()
+    elif op == "components":  # Help > Components: tick things about, never start a download
+        d = w.show_components()
+        for row in d.rows.values():
+            if row.check.isEnabled() and r.random() < 0.5:
+                row.check.setChecked(not row.check.isChecked())
+            if row.accept is not None and r.random() < 0.5:
+                row.accept.setChecked(not row.accept.isChecked())
+        d.refresh()
+        d.close()
     else:
-        w.node_dock.setFloating(not w.node_dock.isFloating())
+        a_panels(r, w)
+
+
+AREAS = [Qt.LeftDockWidgetArea, Qt.RightDockWidgetArea, Qt.TopDockWidgetArea, Qt.BottomDockWidgetArea]
+
+
+def docks(w) -> list[QDockWidget]:
+    return [w.outliner_dock, w.params_dock, w.log_dock, w.node_dock]
+
+
+def a_panels(r, w):
+    """Rearrange panels the way a user drags them around: float, move, re-dock, tab, split, close, reopen."""
+    d = r.choice(docks(w))
+    op = r.choice(["float", "move", "redock", "tabify", "split", "hide", "show", "size", "window", "minimize",
+                   "state"])  # fmt: skip
+    if op == "float":
+        d.setFloating(not d.isFloating())
+    elif op == "move":  # drag a floating panel somewhere, even half off screen
+        if not d.isFloating():
+            d.setFloating(True)
+        d.move(r.randint(-300, 1600), r.randint(-200, 1000))
+        d.resize(r.randint(60, 900), r.randint(40, 700))
+    elif op == "redock":
+        d.setFloating(False)
+        w.addDockWidget(r.choice(AREAS), d)
+        d.show()
+    elif op == "tabify":
+        other = r.choice([o for o in docks(w) if o is not d])
+        w.tabifyDockWidget(other, d)
+        r.choice([d, other]).raise_()
+    elif op == "split":
+        other = r.choice([o for o in docks(w) if o is not d])
+        if not other.isFloating() and not d.isFloating():
+            w.splitDockWidget(other, d, r.choice([Qt.Horizontal, Qt.Vertical]))
+    elif op == "hide":
+        if d.isVisible():
+            d.toggleViewAction().trigger()  # the Window menu's checkbox
+    elif op == "show":
+        d.show()
+        d.raise_()
+    elif op == "size":  # drag the splitter between panels
+        shown = [o for o in docks(w) if o.isVisible() and not o.isFloating()]
+        if shown:
+            w.resizeDocks(shown, [r.randint(0, 2000) for _ in shown], r.choice([Qt.Horizontal, Qt.Vertical]))
+    elif op == "window":
+        w.move(r.randint(-400, 1200), r.randint(-300, 800))
+        w.resize(r.randint(320, 2400), r.randint(240, 1400))
+    elif op == "minimize":
+        w.showMinimized()
+        pump(QApplication.instance(), 0.01)
+        w.showNormal()
+    else:  # save and restore the whole layout, as switching workspaces does
+        w.restoreState(w.saveState())
 
 
 def a_scene(r, w):
@@ -311,7 +372,7 @@ def a_scene(r, w):
 ACTIONS = [
     (a_click_viewport, 6), (a_drag_viewport, 5), (a_wheel, 2), (a_key, 10), (a_undo_burst, 5), (a_select, 6),
     (a_edit_param, 6), (a_add_node, 5), (a_wire, 6), (a_delete_in_editor, 4), (a_drag_node, 3),
-    (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_scene, 1),
+    (a_drag_socket, 4), (a_node_param, 5), (a_timeline, 8), (a_window, 4), (a_panels, 6), (a_scene, 1),
 ]  # fmt: skip
 
 
@@ -329,6 +390,11 @@ def check_consistent(w):
     assert sorted(n for n in shown if n) == sorted(names), "outliner out of step with the scene"
     assert w.selected is None or w.selected in names, f"selection {w.selected!r} points at nothing"
     assert w.viewport.hidden <= set(names)
+    for d in docks(w):  # every panel still belongs to the window, whatever was done to it
+        owner = d.parent()
+        while owner is not None and owner is not w:  # floating tab groups sit in a Qt group window
+            owner = owner.parent()
+        assert owner is w and d.widget() is not None, f"panel {d.objectName()} came loose from the window"
     # the cooked scene matches a fresh cook of the graph
     fresh = G.Graph(graph).cook()
     assert [b.name for b in fresh.rigid_boxes] == [b.name for b in scene.rigid_boxes]
@@ -426,4 +492,37 @@ def test_hammering_keys_while_cooking(app, window, errors):
     w.stop()
     settle(app, w)
     assert not errors.items, "\n".join(errors.items)
+    check_consistent(w)
+
+
+def test_rearranging_panels_while_playing_and_cooking(app, window, errors):
+    """Drag panels around, float, re-dock and resize the window while the sim plays and the graph cooks."""
+    w = window
+    r = random.Random(7)
+    w.cook_to(12)
+    w.toggle_play()
+    for i in range(150):
+        a_panels(r, w)
+        if i % 3 == 0:  # keep clicking and editing in between
+            r.choice([a_click_viewport, a_key, a_node_param, a_drag_node, a_edit_param, a_wire])(r, w)
+        if i % 25 == 0:
+            w.cook_to(r.randint(0, 20))
+            if not w.play_timer.isActive():  # keep it playing the whole time
+                w.toggle_play()
+        pump(app, r.choice([0.0, 0.005, 0.02]))
+        assert not errors.items, f"step {i}:\n" + "\n".join(errors.items)
+    w.stop()
+    settle(app, w)
+    assert not errors.items, "\n".join(errors.items)
+    crashes = [m for m in w.failures if "Traceback" in m or "Error:" in m and "CommandError" not in m]
+    assert not crashes, "\n".join(crashes)
+    check_consistent(w)
+    # every panel can be brought back and used after all that
+    for d in docks(w):
+        d.setFloating(False)
+        d.show()
+    w.set_workspace("Layout")
+    pump(app, 0.05)
+    w.add_node("rigid_box", None)
+    settle(app, w)
     check_consistent(w)

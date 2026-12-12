@@ -149,6 +149,18 @@ acoustics_estimate()
 
 Baking needs Steam Audio (Apache 2.0, downloaded once by `acoustics_fetch_steam_audio`). Ray tracing is stochastic, so tails differ slightly run to run; reverb times agree with the Eyring estimate within about 25 % in closed rooms (very live rooms come out shorter).
 
+### Foley from sim events
+
+`foley_spot` turns a shot's sound events (hits, scrapes, splashes from the events export) into a cue sheet; `foley_render` makes every sound with Stable Audio 3 Small SFX (or a folder of recordings with `generator="library"`), places each on its exact sample and writes stems, a mix and `foley.otio` for DaVinci Resolve. Pass `room_ir` (a WAV from `acoustics_bake`) to put the foley in the set. `foley_build_dataset` and `foley_train_plan` prepare the foley LoRA; source folders need a licence.json allowing commercial use and AI training.
+
+### Voice kit: dialogue and creatures
+
+`voice_lines` processes a scene's line sheet with the characters' voice profiles: the cast's takes are levelled to -27 LUFS, creature takes are converted to their reference voice (MeanVC) and run through their effects chain, background lines are spoken by Qwen3-TTS; it writes per-character stems and `dialogue.otio` for DaVinci Resolve. `voice_fx` tries a chain on one take (presets `large_creature`, `small_creature`, `growl`, `hollow`, `radio`, or a dict: `pitch_semitones`, `formant_ratio` under 1 for a bigger throat, `growl`, `breath`, `sub_octave`, `pedalboard` effects). `voice_design_reference` makes a creature's reference voice from a description, once. `voice_a2f_importer` gives the Blender lip-sync importer's path and ARKit names. Keep the film's character names out of anything committed to a public repository.
+
+### Film sound assembly: a first mix
+
+An assembly file (JSON) lists a scene's inputs on buses D (dialogue), M (music) and E (effects): `otio` timelines from foley or the voice kit, `lines` + `voices` or `events` (rendered for you), plain `file`s and `music` cues. `assembly_render` mixes it (room reverb, music ducked under dialogue, loudness targets, -2 dBTP limit) and writes D/M/E stems plus `<name>.otio` for DaVinci Resolve. For a change the user asks for, pass their words to `assembly_change` ("make the crash louder"); if it can't place them, look at `assembly_elements` and send an exact `assembly_edit`. Each change is saved in the file; `assembly_undo` takes it back. Check `warnings` in the result.
+
 ## Good practice
 
 - Keep objects inside the tank and above its floor at frame 0; overlapping starts explode.

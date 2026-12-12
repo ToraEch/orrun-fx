@@ -510,9 +510,33 @@ class Graph:
             out, inp = self.type_of(e["from"]).output(e["out"]), self.type_of(e["to"]).input(e["in"])
             if out.type != inp.type:
                 raise GraphError(f"wire {e['from']}.{e['out']} → {e['to']}.{e['in']} joins {out.type} to {inp.type}")
-        for k in self.nodes:
-            if any(self._reaches(e["to"], k) for e in self._data_links() if e["from"] == k):
-                raise GraphError(f"the graph has a loop through {k!r}")
+        loop = self._find_loop()
+        if loop is not None:
+            raise GraphError(f"the graph has a loop through {loop!r}")
+
+    def _find_loop(self) -> str | None:
+        """A node on a cycle of data wires, or None. One depth-first pass: linear in the graph size."""
+        succ: dict[str, list[str]] = {}
+        for e in self._data_links():
+            succ.setdefault(e["from"], []).append(e["to"])
+        state: dict[str, int] = {}  # 1 = on the current path, 2 = done
+        for root in self.nodes:
+            if root in state:
+                continue
+            stack = [(root, iter(succ.get(root, ())))]
+            state[root] = 1
+            while stack:
+                node, it = stack[-1]
+                nxt = next(it, None)
+                if nxt is None:
+                    state[node] = 2
+                    stack.pop()
+                elif state.get(nxt) == 1:
+                    return nxt
+                elif nxt not in state:
+                    state[nxt] = 1
+                    stack.append((nxt, iter(succ.get(nxt, ()))))
+        return None
 
     # -- cooking ---------------------------------------------------------------------------------
     def cook(self, cache: dict | None = None) -> Cooked:
@@ -522,9 +546,12 @@ class Graph:
         links = self._data_links()
         keys: dict[str, str] = {}
         values: dict[str, dict] = {}
+        by_input: dict[tuple[str, str], list[dict]] = {}
+        for e in links:  # index once: looking wires up per node was quadratic in big graphs
+            by_input.setdefault((e["to"], e["in"]), []).append(e)
 
         def incoming(node_id: str, socket: str) -> list[dict]:
-            return [e for e in links if (e["to"], e["in"]) == (node_id, socket)]
+            return by_input.get((node_id, socket), [])
 
         def key(node_id: str) -> str:
             if node_id not in keys:
@@ -662,10 +689,10 @@ def graph_from_scene(scene: Scene) -> dict:
     kinds = [k for k, objs in (("rigid", scene.rigid_boxes), ("fluid", scene.fluids))
              if objs or any(k in (r["source"], r["target"]) for r in scene.coupling)]
     solver = {k: g.add_node(f"{k}_solver", free(f"{k}_solver"), pos=[0.0, 0.0]) for k in kinds}
-    for o in scene.rigid_boxes:
-        g.connect(o.name, "objects", solver["rigid"], "objects")
-    for o in scene.fluids:
-        g.connect(o.name, "objects", solver["fluid"], "objects")
+    # fresh source nodes into their solver: valid by construction, so skip connect()'s checks,
+    # which scan every wire and made building a 10k-object graph quadratic
+    for objs, k in ((scene.rigid_boxes, "rigid"), (scene.fluids, "fluid")):
+        g.links.extend({"from": o.name, "out": "objects", "to": solver[k], "in": "objects"} for o in objs)
     if kinds:
         out = g.add_node("output", free("output"), pos=[0.0, 0.0])
         for k in kinds:
@@ -688,10 +715,13 @@ def auto_layout(g: Graph) -> None:
     """Columns by depth: sources on the left, each node level with what feeds it, the Output on the right."""
     links = g._data_links()
     depth: dict[str, int] = {}
+    into: dict[str, list[dict]] = {}
+    for e in links:  # index once (scanning every wire per node was quadratic)
+        into.setdefault(e["to"], []).append(e)
 
     def d(k: str) -> int:
         if k not in depth:
-            depth[k] = 1 + max((d(e["from"]) for e in links if e["to"] == k), default=-1)
+            depth[k] = 1 + max((d(e["from"]) for e in into.get(k, ())), default=-1)
         return depth[k]
 
     cols: dict[int, list[str]] = {}
@@ -702,7 +732,7 @@ def auto_layout(g: Graph) -> None:
         last = None
         for k in cols[c]:
             gap = 110.0 if g.type_of(k).category == "solver" else 62.0
-            ups = [y_of[e["from"]] for e in links if e["to"] == k and g.type_of(e["from"]).name != "tank"]
+            ups = [y_of[e["from"]] for e in into.get(k, ()) if g.type_of(e["from"]).name != "tank"]
             y = sum(ups) / len(ups) if ups else (0.0 if last is None else last + gap)
             if last is not None and y - last < gap:
                 y = last + gap

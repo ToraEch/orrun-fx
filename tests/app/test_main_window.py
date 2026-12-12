@@ -82,6 +82,7 @@ def test_step_play_and_scrub(app, window):
     assert window.viewport.snapshot.frame == 1
 
 
+@pytest.mark.serial
 def test_ui_never_blocks_while_stepping(app, window):
     # sending a step returns at once: the simulation runs on the worker thread
     t0 = time.perf_counter()

@@ -106,9 +106,10 @@ Also approved (proposed by Claude):
 | Item | What it does | Status |
 | --- | --- | --- |
 | Set acoustics | Bake how a Blender set sounds with Steam Audio, from the same material tags as the sims; IRs per camera and source (docs/AUDIO.md) | Built |
-| Event-conditioned foley | Sim sound events (hits, scrapes, splashes) drive a fine-tuned Stable Audio SFX model so foley lands on the frame | Next |
-| Creature voice kit | Designed base voices, voice conversion and lip-sync retraining for the film's non-human species | After foley |
+| Event-conditioned foley | Sim sound events (hits, scrapes, splashes) become cues; Stable Audio 3 Small SFX (plus a foley LoRA) makes each sound, placed on the exact sample; stems + a DaVinci Resolve timeline (docs/AUDIO.md) | Built; LoRA waits for a licensed dataset |
+| Creature voice kit | Voice conversion of the cast's own takes plus a free effects chain, TTS for background roles, Audio2Face lip-sync into Blender shape keys (docs/AUDIO.md) | Built; MeanVC and Qwen3-TTS install separately |
 | Physical sound engine | Modal impact synthesis from the sims (`orrunfx.audio.modal`) | In progress |
+| Film sound assembly | Auto-spot dialogue, sim sounds, foley and music at their frames; a first mix (room reverb, music ducked under dialogue, loudness targets); D/M/E stems; plain-language mix changes; OTIO for DaVinci Resolve (free); Ardour or any DAW takes the stems (docs/AUDIO.md) | Built |
 
 ## Windows app track (runs alongside every phase)
 
@@ -118,6 +119,7 @@ orrun-fx installs and runs like any Windows program: an installer, a Start menu 
 - **Installer:** a signed Windows installer (Inno Setup first, MSIX later) that adds Start menu and desktop shortcuts, the `.orrun` file association and an uninstaller.
 - **GPU:** uses the NVIDIA driver already on the PC; no CUDA toolkit install needed. A clear message if no RTX card is found, then CPU mode.
 - **Updates:** versioned releases on GitHub with an in-app "new version available" check.
+- **Outside tools and models:** one list ([COMPONENTS.md](COMPONENTS.md)) drives the installer (ships what licences allow), a Components window with a progress bar per download (opens on first run and from Help), and a drift test that fails when code downloads something the list does not name. **Done** for Steam Audio, ZOZO and InsideOut's SDXL painting models. Next: ComfyUI itself, installing the InsideOut extension into Blender from the same window, the film audio models as their code lands.
 - **From phase 1:** every merged PR builds an installer in CI, so the app is always installable and packaging problems surface early, not at the end. **Done:** see [WINDOWS_APP.md](WINDOWS_APP.md); PyInstaller first, Nuitka and signing later.
 
 ## Agent track (runs alongside every phase)

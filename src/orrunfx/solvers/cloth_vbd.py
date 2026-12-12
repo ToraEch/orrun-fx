@@ -612,6 +612,11 @@ class ClothSolver:
         return out
 
     # -- data out ---------------------------------------------------------------------------
+    def state_arrays(self) -> list:
+        """What the engine's NaN guard checks after every frame."""
+        st = self.state_0
+        return [a for a in (st.particle_q, st.particle_qd, st.body_q, st.body_qd) if a is not None and a.size]
+
     def positions(self, name: str | None = None) -> np.ndarray:
         x = self.state_0.particle_q.numpy()
         if name is None:

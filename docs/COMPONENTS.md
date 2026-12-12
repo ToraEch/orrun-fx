@@ -1,0 +1,86 @@
+# Components: the outside tools and models
+
+Orrun FX and InsideOut lean on free tools other people make: a cloth solver, an acoustics library, image
+models. Nobody should have to hunt for them. They are listed once, in
+[`src/orrunfx/components/components.toml`](../src/orrunfx/components/components.toml), and everything
+else reads that list:
+
+- **The installer** ships the small ones whose licences allow it (`bundle = true`) inside `setup.exe`.
+- **The setup window** fetches the rest. It opens by itself the first time orrun-fx starts with a
+  required tool missing, from **Help > Components…** at any time, and from the installer's last page
+  ("Download the cloth solver and other tools now"). Each tool gets its own progress bar with percent,
+  speed and time left, and the footer shows the total. Up to three download at once.
+- **`orrunfx-components`** does the same from a terminal (`list`, `install`, `uninstall`, `check-links`).
+- **The app** points its solvers at whatever is installed when it starts (it sets `ORRUNFX_ZOZO_ROOT`,
+  `ORRUNFX_STEAMAUDIO_HOME` and so on, unless you set them yourself).
+
+## What is in the list
+
+| id | What it is | Used by | Licence | How it arrives | Size |
+| --- | --- | --- | --- | --- | --- |
+| `steam-audio` | Steam Audio 4.8.1 (Valve): set acoustics | Orrun FX sound | Apache-2.0 | inside the installer (this platform's library only, about 53 MB) | 181 MB download |
+| `zozo` | ZOZO contact solver (st-tech): the hero cloth solver | Orrun FX cloth | Apache-2.0 | setup downloads it (newest release for this PC) | large; it carries its own Python and CUDA runtime |
+| `realvisxl-v5` | RealVisXL V5.0 SDXL image model | InsideOut AI texture painting | CreativeML Open RAIL++-M (you tick "I accept") | optional download into your ComfyUI folder | 6.9 GB |
+| `controlnet-union-sdxl` | xinsir ControlNet Union SDXL ProMax | InsideOut AI texture painting | Apache-2.0 | optional download into ComfyUI | 2.5 GB |
+| `ip-adapter-plus-sdxl` | IP-Adapter Plus SDXL (ViT-H) | InsideOut AI texture painting | Apache-2.0 | optional download into ComfyUI | 0.8 GB |
+| `clip-vision-vit-h` | CLIP ViT-H/14 image encoder | InsideOut AI texture painting | MIT | optional download into ComfyUI | 2.5 GB |
+
+Already inside the app or the add-on, so not in the list: Python, NVIDIA Warp, Newton, Qt, numpy and
+scipy (frozen into `orrunfx.exe`), and InsideOut's Anny body data (Apache-2.0 code, CC0 data; it is baked
+into the InsideOut extension zip).
+
+Not yet in the list, because no code uses them yet: ComfyUI itself, and the audio models from the film
+audio plan (Qwen3-TTS, MeanVC, Audio2Face-3D, Stable Audio). Each gets an entry in the same change that
+starts using it.
+
+## Where things go
+
+| What | Where |
+| --- | --- |
+| Downloads | `%LOCALAPPDATA%\orrun-fx\components` on Windows, `~/.local/share/orrun-fx/components` on Linux (`ORRUNFX_COMPONENTS_HOME` overrides) |
+| Shipped by the installer | `components` beside `orrunfx.exe` (read only) |
+| ComfyUI models | the ComfyUI folder picked in the setup window (default `~/ComfyUI`; `ORRUNFX_COMFYUI` overrides), under `models/<kind>` |
+| Settings | `settings.json` in the downloads folder |
+
+Every install writes a marker (`.markers/<id>.json`) only after the files are checked and unpacked, so
+a half-finished install never counts. Removing a component (`orrunfx-components uninstall ID`) only
+deletes the files setup put there; your own ComfyUI models are never touched.
+
+## How downloads stay safe and resumable
+
+- Each file has a pinned size and sha256 in the list. A file that does not match is deleted, never used.
+  GitHub releases (ZOZO) are checked against the sha256 GitHub publishes for the asset.
+- Files arrive as `name.part` and are renamed only when complete. Stopping (the Stop button, closing the
+  window, a dropped connection) keeps the `.part`; the next try asks the server for the rest.
+- Network errors are retried four times with a growing wait. A missing file (404) fails at once with a
+  clear message on its row.
+- Archives are unpacked beside the old version and swapped in at the end, so a failed update leaves the
+  old one working. Paths that would land outside the folder are refused.
+
+## Adding a tool (keep this list up to date)
+
+When code starts to download anything, the same change adds it here. `tests/components/test_drift.py`
+enforces it:
+
+1. Add a `[[component]]` to `components.toml`: id, name, a one-line purpose, group, product, licence and
+   its link, `redistribute` (does the licence let us ship it?), `bundle`, size and sha256 of each file,
+   where it goes (`dest`) and the environment variable the code reads (`env`).
+2. List the module that uses it under `modules`, and any version constants under `pins`.
+3. Add a row to the table above.
+4. Run `pytest tests/components`. It fails if a module downloads something no entry lists, if a pinned
+   constant disagrees with the code, or if this page misses a component.
+
+Licence rules: free tools only. Ship a tool inside the installer only when its licence allows
+redistribution; models whose licences set use rules get `accept_licence = true`, so the user ticks
+"I accept" (with the licence one click away) before the download starts. Models we may not redistribute
+are still fine as downloads: the user fetches them from the maker's server through the setup window.
+
+## CI
+
+- `tests.yml` runs the component tests (a local server that drops connections, ignores ranges and sends
+  bad bytes on cue) on every PR.
+- `windows-app.yml` bundles the `bundle = true` components into the installer, installs it, and the
+  installed app's self-test fails if a bundled component is missing. It also downloads ZOZO through the
+  installed app (`orrunfx.exe --install-components zozo`) and checks the frozen app can load it.
+- `components.yml` runs `orrunfx-components check-links` every Monday and whenever `components.toml`
+  changes: every file must still be on its server with the same size and sha256.

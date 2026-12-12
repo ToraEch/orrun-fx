@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Shared test setup: heavy-test switches and Hypothesis profiles.
+
+Fast tests run on every PR. Heavy ones are marked and skipped unless asked for:
+
+    pytest --nightly          # soak, huge-scene, long fuzz, AI agent (nightly on the 4090)
+    pytest --gpu              # CUDA-only tests (CPU vs GPU agreement, GPU limits)
+    pytest --update-goldens   # accept the current renders as the new golden images
+
+Or set ORRUNFX_NIGHTLY=1 / ORRUNFX_GPU=1. ORRUNFX_FUZZ_SCALE multiplies the
+number of Hypothesis examples (nightly uses 100).
+"""
+
+from __future__ import annotations
+
+import os
+
+import pytest
+
+try:
+    from hypothesis import HealthCheck, settings
+except ImportError:  # a job that installs only what its own tests need (e.g. the Blender render job)
+    settings = None
+
+if settings is not None:
+    settings.register_profile(
+        "orrunfx",
+        deadline=None,  # first calls JIT-compile Warp kernels
+        suppress_health_check=[HealthCheck.too_slow, HealthCheck.data_too_large, HealthCheck.function_scoped_fixture],
+        print_blob=True,  # failures print a blob that replays them exactly
+    )
+    if os.environ.get("ORRUNFX_HYPOTHESIS_DB"):  # nightly: remember failing examples between runs
+        from hypothesis.database import DirectoryBasedExampleDatabase
+
+        settings.register_profile("orrunfx-db", settings.get_profile("orrunfx"),
+                                  database=DirectoryBasedExampleDatabase(os.environ["ORRUNFX_HYPOTHESIS_DB"]))
+        settings.load_profile("orrunfx-db")
+    else:
+        settings.load_profile("orrunfx")
+
+
+def pytest_addoption(parser):
+    parser.addoption("--nightly", action="store_true", help="run heavy nightly tests (soak, huge scenes, agent)")
+    parser.addoption("--gpu", action="store_true", help="run CUDA-only tests")
+    parser.addoption("--update-goldens", action="store_true", help="rewrite golden images from this run")
+
+
+def _on(config, opt: str, env: str) -> bool:
+    return config.getoption(opt) or os.environ.get(env, "") not in ("", "0")
+
+
+def pytest_collection_modifyitems(config, items):
+    nightly = _on(config, "--nightly", "ORRUNFX_NIGHTLY")
+    gpu = _on(config, "--gpu", "ORRUNFX_GPU")
+    for item in items:
+        if "nightly" in item.keywords and not nightly:
+            item.add_marker(pytest.mark.skip(reason="heavy test: run with --nightly"))
+        if "gpu" in item.keywords and not gpu:
+            item.add_marker(pytest.mark.skip(reason="CUDA test: run with --gpu"))
+        if "zozo" in item.keywords:
+            # ZOZO runs one simulation per machine at a time: under pytest-xdist (-n auto --dist loadgroup)
+            # all ZOZO tests go to the same worker, so they never run side by side
+            item.add_marker(pytest.mark.xdist_group("zozo"))
