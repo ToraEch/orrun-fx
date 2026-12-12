@@ -200,7 +200,7 @@ class Hardware:
     in the strap). ``fixed`` holds the piece where it is (riveted to something solid); with ``keys`` a
     fixed piece is moved through them instead (a prong lifted out of the hole releases a latch).
 
-    ``shape`` "mesh" is a modeled piece (a ring, a D-ring, a clasp, a plate): ``source`` is an OBJ or USD
+    ``shape`` "mesh" is a modeled piece (a ring, a D-ring, a clasp, a plate): ``source`` is an OBJ, USD or glTF/GLB
     file (``prim`` picks a mesh in a USD file; empty takes the first), or ``points`` and ``triangles`` give
     it inline. Its coordinates are the piece's own, placed by ``position`` and ``rotation``; ``scale``
     turns file units into metres (USD files are read in metres already). The surface must be closed, so
@@ -221,7 +221,7 @@ class Hardware:
     fixed: bool = False
     prong: float = 0.0  # frame only: width of a tongue across the slot, through a hole in the strap
     keys: list[Keyframe] = field(default_factory=list)  # fixed only: where it is moved to, and when
-    source: str = ""  # mesh: an OBJ or USD file
+    source: str = ""  # mesh: an OBJ, USD or glTF/GLB file
     prim: str = ""  # mesh: the mesh prim in a USD file (default: the first)
     points: tuple[Vec3, ...] = ()  # mesh: inline vertices, in the piece's own coordinates
     triangles: tuple[tuple[int, int, int], ...] = ()  # mesh: inline triangles

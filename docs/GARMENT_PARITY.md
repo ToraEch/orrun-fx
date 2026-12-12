@@ -73,7 +73,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Topstitch, piping, elastic, shirring / smocking | Decorative and functional stitches | **Add**: topstitch (stiffens internal lines, plus render geometry), elastic (shrinkage on a line), piping (a rod along an edge) | 3 |
 | Pleats tool (2025.2) | Knife, box and accordion pleats | **Add**: pleat node (internal lines with fold angles and tacks) | 3 |
 | Lacing tool (2026.0) | Laces through eyelets | **Covered**: rods through eyelets use the sliding attachments in the roadmap (straps through buckles, stage 2) | 2 |
-| Pattern to trim, register accessories (2025.2, 2026.0) | Turn a piece into a rigid accessory | **Built**: `Hardware`, and modeled pieces from OBJ and USD (`shape="mesh"`, checked closed, filled with tetrahedra on ZOZO so a strap can pass through a ring's hole). **Add**: FBX and glTF import | 2 |
+| Pattern to trim, register accessories (2025.2, 2026.0) | Turn a piece into a rigid accessory | **Built**: `Hardware`, and modeled pieces from OBJ, USD and glTF/GLB (`shape="mesh"`, checked closed, filled with tetrahedra on ZOZO so a strap can pass through a ring's hole). **Add**: FBX import (export FBX to glTF or USD from Blender meanwhile) | 2 |
 | GPU trim simulation (2026.0) | Fast rigid trims | **Better**: hardware is solved together with the cloth on GPU and couples to every other solver | 2 |
 | Straps through buckles, latches | (MD has no equivalent) | **Better**: staged plan in the roadmap: pin (built), slide (built: buckle frames, straps threaded through a path, a pulled tail cinches a loop), latches (built: prong through a punched hole, keyframed release; outfit belts hold by their prong), on-camera adjustment | 2+ |
 

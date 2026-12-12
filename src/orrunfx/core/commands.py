@@ -465,7 +465,7 @@ class Engine(SoundCommands, AudioCommands):
         closed garment (zozo));
         strap (start, end, width, material, across, resolution);
         hardware (position, half_extents, rotation, material, density, velocity; shape box|frame|mesh, bar, slots,
-        prong, fixed, keys: [{time, position, rotation}] to move a fixed piece; a mesh piece: source (OBJ or USD
+        prong, fixed, keys: [{time, position, rotation}] to move a fixed piece; a mesh piece: source (OBJ, USD or glTF
         file), prim, scale, or points and triangles, a closed surface);
         animated_box (half_extents, keys: [{time, position, rotation}]);
         mesh_collider (source: a USD file, prim, start, position, friction; or points and triangles) - see
