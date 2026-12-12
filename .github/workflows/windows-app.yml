@@ -75,11 +75,18 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: |
           $dir = "$env:RUNNER_TEMP\orrun-fx"
-          Start-Process -Wait -FilePath "$dir\orrunfx.exe" -ArgumentList "--install-components","zozo","--report","$env:RUNNER_TEMP\zozo.json"
-          Get-Content "$env:RUNNER_TEMP\zozo.json"
+          $p = Start-Process -PassThru -FilePath "$dir\orrunfx.exe" -ArgumentList "--install-components","zozo","--report","$env:RUNNER_TEMP\zozo.json"
+          $p | Wait-Process -Timeout 600 -ErrorAction SilentlyContinue
+          if (-not $p.HasExited) { $p | Stop-Process -Force; Write-Host "timed out after 10 min" }
+          Get-Content "$env:RUNNER_TEMP\zozo.json" -ErrorAction SilentlyContinue
           $z = Get-Content "$env:RUNNER_TEMP\zozo.json" | ConvertFrom-Json
-          if (-not $z.ok) { throw "the components downloader could not install ZOZO" }
-          Start-Process -Wait -FilePath "$dir\orrunfx.exe" -ArgumentList "--self-test","$env:RUNNER_TEMP\selftest-zozo.json"
+          if (-not $z.ok) {
+            Get-Content "$env:LOCALAPPDATA\orrun-fx\orrunfx.log" -Tail 200 -ErrorAction SilentlyContinue
+            throw "the components downloader could not install ZOZO"
+          }
+          $p = Start-Process -PassThru -FilePath "$dir\orrunfx.exe" -ArgumentList "--self-test","$env:RUNNER_TEMP\selftest-zozo.json"
+          $p | Wait-Process -Timeout 600 -ErrorAction SilentlyContinue
+          if (-not $p.HasExited) { $p | Stop-Process -Force; Write-Host "timed out after 10 min" }
           $r = Get-Content "$env:RUNNER_TEMP\selftest-zozo.json" | ConvertFrom-Json
           $r.checks.components | ConvertTo-Json -Depth 5
           if (-not $r.ok) {

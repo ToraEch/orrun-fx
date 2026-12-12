@@ -39,6 +39,7 @@ def parse(argv: list[str] | None) -> argparse.Namespace:
     p.add_argument("--then-start", action="store_true", help="with --components: open the app too, setup on top")
     p.add_argument("--install-components", metavar="IDS", help='"required", "all" or ids joined by commas')
     p.add_argument("--report", metavar="PATH", help="where --install-components writes its JSON report")
+    p.add_argument("--zozo-check", metavar="PATH", help=argparse.SUPPRESS)
     return p.parse_args(argv)
 
 
@@ -46,32 +47,45 @@ ZOZO_LOAD_TIMEOUT = 180.0  # seconds
 
 
 def zozo_loads(timeout: float = ZOZO_LOAD_TIMEOUT) -> str:
-    """Import the installed ZOZO frontend on a side thread, so a hang shows up as a stack, not a stuck app."""
-    import threading
+    """Load the installed ZOZO in a child process, so a hang is killed and shows its stack instead of
+    freezing this one (a stuck import would hold Python's import lock for every later check)."""
+    import subprocess
+    import tempfile
 
-    box: dict = {}
-
-    def run():
+    with tempfile.TemporaryDirectory() as tmp:
+        out = Path(tmp) / "zozo.json"
+        cmd = [sys.executable] if getattr(sys, "frozen", False) else [sys.executable, "-m", "orrunfx.app"]
+        cmd += ["--zozo-check", str(out)]
         try:
-            from ..solvers import cloth_zozo
+            subprocess.run(cmd, timeout=timeout + 30, capture_output=True, check=False)
+        except subprocess.TimeoutExpired:
+            pass
+        stack = Path(str(out) + ".stack")
+        if out.exists():
+            r = json.loads(out.read_text(encoding="utf-8"))
+            if r.get("ok"):
+                return r["why"]
+            raise RuntimeError(r.get("why") or r.get("error"))
+        where = stack.read_text(encoding="utf-8", errors="replace") if stack.exists() else "(no stack written)"
+        raise RuntimeError(f"loading ZOZO did not finish in {timeout:.0f} s; it was stuck here:\n{where}")
 
-            box["result"] = cloth_zozo.available()
-        except BaseException:  # noqa: BLE001 - reported below
-            box["error"] = traceback.format_exc()
 
-    t = threading.Thread(target=run, name="zozo-load", daemon=True)
-    t.start()
-    t.join(timeout)
-    if t.is_alive():
-        frame = sys._current_frames().get(t.ident)
-        stack = "".join(traceback.format_stack(frame)) if frame else "(no stack)"
-        raise RuntimeError(f"loading ZOZO did not finish in {timeout:.0f} s; it was stuck here:\n{stack}")
-    if "error" in box:
-        raise RuntimeError(box["error"])
-    ok, why = box["result"]
-    if not ok:
-        raise RuntimeError(why)
-    return why
+def zozo_check(report_path: str, timeout: float = ZOZO_LOAD_TIMEOUT) -> int:
+    """Child side of zozo_loads: try to load ZOZO; if it hangs, dump every thread's stack and exit."""
+    import faulthandler
+
+    stack = open(report_path + ".stack", "w", encoding="utf-8")  # noqa: SIM115 - faulthandler keeps it
+    faulthandler.dump_traceback_later(timeout, exit=True, file=stack)
+    try:
+        from ..solvers import cloth_zozo
+
+        ok, why = cloth_zozo.available()
+        report = {"ok": ok, "why": why}
+    except BaseException:  # noqa: BLE001 - the parent reports it
+        report = {"ok": False, "error": traceback.format_exc()}
+    faulthandler.cancel_dump_traceback_later()
+    Path(report_path).write_text(json.dumps(report), encoding="utf-8")
+    return 0 if report["ok"] else 1
 
 
 def self_test(report_path: str) -> int:
@@ -208,7 +222,19 @@ def install_components(which: str, report_path: str | None) -> int:
     else:
         comps = [m.get(i.strip()) for i in which.split(",") if i.strip()]
     events: list[dict] = []
-    res = install_many(comps, lambda e: events.append(e.as_dict()) if e.state != "downloading" else None)
+    last = [0.0]
+
+    def note(e) -> None:
+        # the report is rewritten as things happen, so a run that hangs still shows how far it got
+        if e.state == "downloading":
+            if time.monotonic() - last[0] < 5:
+                return
+            last[0] = time.monotonic()
+        events.append(e.as_dict())
+        if report_path:
+            Path(report_path).write_text(json.dumps({"ok": None, "events": events}, indent=2), encoding="utf-8")
+
+    res = install_many(comps, note)
     report = {"ok": not any(res.values()), "results": res, "events": events}
     text = json.dumps(report, indent=2)
     if report_path:
@@ -227,6 +253,8 @@ def main(argv: list[str] | None = None) -> int:
     from ..components import activate
 
     activate()  # point the solvers at installed and bundled components (ZOZO, Steam Audio...)
+    if args.zozo_check:
+        return zozo_check(args.zozo_check)
     if args.install_components:
         return install_components(args.install_components, args.report)
     if args.self_test:
