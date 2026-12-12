@@ -56,3 +56,12 @@ def test_windows_tests_keep_required_names_and_fall_back_to_github():
     steps = {s.get("uses", s.get("name")): s.get("if") for s in win["steps"]}
     assert steps["actions/setup-python@v5"] == "runner.environment == 'github-hosted'"
     assert steps["astral-sh/setup-uv@v6"] == "runner.environment == 'self-hosted'"
+
+
+@pytest.mark.parametrize("path", WORKFLOWS, ids=lambda p: p.name)
+def test_apt_update_skips_the_microsoft_repo(path):
+    # GitHub's Ubuntu image lists packages.microsoft.com, which started answering 403 (December 2026)
+    # and failed every apt-get update. None of our packages come from it.
+    for line in path.read_text(encoding="utf-8").splitlines():
+        if "apt-get update" in line:
+            assert "rm -f /etc/apt/sources.list.d/microsoft-prod.*" in line, (path.name, line)
