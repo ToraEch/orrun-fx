@@ -265,6 +265,17 @@ def test_cli_pick_gpu(capsys):
     assert capsys.readouterr().out.strip() == runpod.FAST_GPU
 
 
+def test_tiers_pick_4090_for_light_and_an_l40s_for_heavy(capsys):
+    # tier "heavy" came with packages/splatchar (big splat fits); light keeps the 4090 rules
+    assert runpod.pick_gpu_for_tier("light").gpu == runpod.DEFAULT_GPU
+    assert runpod.pick_gpu_for_tier("light", 90, True).gpu == runpod.FAST_GPU
+    assert runpod.pick_gpu_for_tier("heavy").gpu == runpod.HEAVY_GPU
+    with pytest.raises(ValueError):
+        runpod.pick_gpu_for_tier("huge")
+    assert runpod.main(["pick-gpu", "--tier", "heavy"]) == 0
+    assert capsys.readouterr().out.strip() == runpod.HEAVY_GPU
+
+
 @pytest.mark.parametrize("minutes,kind", [(None, "short"), (5, "short"), (30, "short"), (31, "long"), (120, "long")])
 def test_only_renders_over_30_minutes_wait_for_the_4090(minutes, kind):
     assert runpod.job_kind(minutes) == kind
@@ -305,6 +316,40 @@ def test_cli_pick_ci(monkeypatch, capsys):
     runpod.main(["pick-ci", "--repo", "o/r"])
     out = capsys.readouterr()
     assert json.loads(out.out) == "windows-latest" and "could not check" in out.err
+
+
+class _FakePods:
+    def __init__(self, full=()):
+        self.made, self.killed, self.full = [], [], set(full)
+
+    def create_pod(self, spec):
+        self.made.append(spec["cloud"])
+        if spec["cloud"] in self.full:
+            raise runpod.RunPodError("POST /pods -> HTTP 400: does not have the resources")
+        return {"id": f"pod{len(self.made)}"}
+
+    def terminate_pod(self, pod_id):
+        self.killed.append(pod_id)
+        return True
+
+
+def test_launch_runner_replaces_a_stuck_pod():
+    c = _FakePods()
+    tries = iter([False, True])  # first pod never comes online, second does
+    pod = runpod.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: True, 300, 2, wait=lambda p, t: next(tries))
+    assert pod == "pod2" and c.killed == ["pod1"] and c.made == ["SECURE", "COMMUNITY"]
+    c = _FakePods()
+    with pytest.raises(runpod.RunPodError):
+        runpod.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: False, 300, 1, wait=lambda p, t: False)
+    assert c.killed == ["pod1", "pod2"]  # nothing left running
+    c = _FakePods()
+    assert runpod.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: False, 0, 2) == "pod1"  # no wait: one pod
+
+
+def test_launch_runner_moves_on_when_a_cloud_has_no_capacity():
+    c = _FakePods(full={"SECURE"})
+    pod = runpod.launch_runner(c, lambda cloud: {"cloud": cloud}, lambda: True, 300, 2, wait=lambda p, t: True)
+    assert pod == "pod2" and c.made == ["SECURE", "COMMUNITY"]
 
 
 NO_4090 = (500, {"error": "There are no longer any instances available with the requested specifications."})

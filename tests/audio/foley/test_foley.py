@@ -543,11 +543,12 @@ def test_cache_key_changes_with_the_cache_version(tmp_path, monkeypatch):
     assert len(calls) == 2
 
 
-def test_spotting_a_path_that_is_not_a_file_is_a_command_error(tmp_path):
-    # Windows refuses ':' (EINVAL) and '.' (a folder, EACCES); the fuzz test found both crashing foley_spot
-    from orrunfx.audio.commands import AudioCommands
-    from orrunfx.core.commands import CommandError
+def test_unreadable_events_path_is_a_clear_error(tmp_path):
+    # the command fuzzer found ":" (refused by Windows) and "." (a folder) crashing foley_spot
+    from orrunfx.audio.foley.spotting import SpottingError, load_events
 
-    for bad in (str(tmp_path), str(tmp_path / "missing.json")):
-        with pytest.raises(CommandError):
-            AudioCommands().foley_spot(bad)
+    with pytest.raises(SpottingError):
+        load_events(tmp_path)  # a folder
+    (tmp_path / "bin.json").write_bytes(b"\xff\xfe\x00bad")
+    with pytest.raises(SpottingError):
+        load_events(tmp_path / "bin.json")
