@@ -259,3 +259,71 @@ def family_render(path: str, out_png: str, members: str = "", view: str = "head"
     fam = _load(path)
     ids = [m.strip() for m in members.split(",") if m.strip()] if isinstance(members, str) else list(members)
     return render_sheet(fam, out_png, ids or None, size=size, region="body" if view == "body" else "head")
+
+
+@command
+def family_shape_edit(
+    path: str, member: str, region: str, scale: list | None = None, offset: list | None = None
+) -> dict:
+    """Resize one face or body region of a member (``scale`` [x, y, z] about its centre) and move it
+    (``offset`` [x, y, z] metres; X left, -Y front, Z up). On a founder it reshapes the founder and every
+    relative who inherited that region follows; on anyone else it becomes an override of the region."""
+    from .edit import shape_edit
+
+    fam = _load(path)
+    changed = shape_edit(fam, member, region, scale or (1.0, 1.0, 1.0), offset or (0.0, 0.0, 0.0))
+    fam.save(path)
+    return {"member": member, "region": region, "status": fam.resolve()[member]["status"][region], "changed": changed}
+
+
+@command
+def family_presets() -> dict:
+    """Named face and body presets: label, region edits and sliders each one applies."""
+    from .edit import presets
+
+    return {"presets": presets()}
+
+
+@command
+def family_apply_preset(path: str, member: str, preset: str, amount: float = 1.0) -> dict:
+    """Apply a preset to a member (``amount`` scales it; negative applies its opposite)."""
+    from .edit import apply_preset
+
+    fam = _load(path)
+    changed = apply_preset(fam, member, preset, amount)
+    fam.save(path)
+    return {"member": fam.summary(member), "changed": changed}
+
+
+@command
+def family_batch(
+    path: str,
+    count: int,
+    seed: int = 0,
+    parents: str = "",
+    ranges: dict | None = None,
+    prefix: str = "bg",
+    variation: float = 0.6,
+) -> dict:
+    """Make ``count`` background characters. With ``parents`` ("a,b"): siblings. Without: unrelated
+    members drawn from the species' variation. ``ranges``: {"height": [1.60, 1.90], "age": [20, 60],
+    "sex": [-1, 1] or "either", "weight": [-0.5, 0.5], ...}. Member i gets seed ``seed + i``, so Reroll is
+    family_set_member with another seed (siblings) or a new batch (founders)."""
+    from ..commands import _json
+    from .edit import add_batch
+
+    fam = _load(path)
+    ps = [p.strip() for p in parents.split(",") if p.strip()] if isinstance(parents, str) else list(parents)
+    names = add_batch(fam, int(count), int(seed), ps or None, _json(ranges, {}), prefix, float(variation))
+    fam.save(path)
+    return {"members": names, "summaries": [fam.summary(n) for n in names]}
+
+
+@command
+def family_member_mesh(path: str, member: str) -> dict:
+    """A member's rest mesh: points [[x, y, z], ...] in metres and faces (the same for every member and
+    edit). From Python, ``splatchar.family.edit.member_mesh`` returns numpy arrays and caches families."""
+    from .edit import member_mesh
+
+    m = member_mesh(path, member)
+    return {"points": np.round(m["points"], 6).tolist(), "faces": m["faces"].tolist()}
