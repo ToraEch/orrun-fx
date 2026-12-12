@@ -250,6 +250,15 @@ class ClothSolver:
                 raise ValueError(f"mesh collider {mc.name!r} moves; a moving body needs the zozo cloth backend")
             mesh = newton.Mesh(frames[0].astype(np.float32), tris.astype(np.int32).ravel(), is_solid=False)
             b.add_shape_mesh(-1, mesh=mesh, cfg=newton.ModelBuilder.ShapeConfig(mu=mu), label=mc.name)
+        if "character" in sources:  # a character that holds still (rule character -> cloth)
+            from .character import character_frames
+
+            for c in scene.characters:
+                if len(c.keys) > 1:
+                    raise ValueError(f"character {c.name!r} moves; cloth on a moving character needs the zozo backend")
+                times, frames, tris, mu = character_frames(c, float(scene.settings.fps), device)
+                mesh = newton.Mesh(frames[-1].astype(np.float32), tris.astype(np.int32).ravel(), is_solid=False)
+                b.add_shape_mesh(-1, mesh=mesh, cfg=newton.ModelBuilder.ShapeConfig(mu=mu), label=c.name)
 
         # hardware: dynamic rigid pieces solved with the cloth
         self.hardware = [h for h in scene.hardware if h.solver == self.name]

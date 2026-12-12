@@ -19,7 +19,7 @@ import warp as wp
 class BoxColliders:
     """Oriented boxes another solver must not penetrate.
 
-    Phase 1 supports boxes only; meshes with SDFs come in phase 2.
+    Deforming meshes (a character's skin) come as :class:`MeshColliders`.
     ``body`` maps each collider to the owning solver's body index so reaction
     forces can be routed back.
     """
@@ -30,6 +30,26 @@ class BoxColliders:
     velocity: wp.array  # wp.spatial_vector, (linear at centre, angular), world frame
     body: wp.array  # wp.int32, body index in the source solver
     mass: wp.array | None = None  # float per collider; None or 0 = immovable (infinite mass)
+
+
+@dataclass
+class MeshColliders:
+    """Deforming triangle meshes other solvers must stay outside of: characters' skin.
+
+    One Warp mesh holds every body (``mesh.points`` and ``mesh.velocities`` are refit by the source each
+    frame), so a consumer needs one BVH query per point: ``wp.mesh_query_point_sign_normal`` gives the
+    closest point and whether a point is inside, ``wp.mesh_eval_velocity`` the surface's velocity there.
+    Immovable: nothing pushes these bodies back (one way). ``thickness`` [m] is a skin of contact
+    around the surface; ``friction`` the Coulomb coefficient against it.
+    """
+
+    mesh: wp.Mesh
+    thickness: float = 0.002
+    friction: float = 0.5
+
+    @property
+    def count(self) -> int:
+        return 1
 
 
 @dataclass
