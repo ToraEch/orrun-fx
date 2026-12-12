@@ -58,7 +58,7 @@ Versions checked: MD 2024.2, 2025.0, 2025.1, 2025.2 and 2026.0.
 | Buckling ratio and buckling stiffness | Softer bending once fabric starts to fold, for fine wrinkles | **Add**: buckling model (reduced compression and bending past a threshold). Key for realistic small wrinkles | 2 |
 | Internal damping, density, friction, thickness | Motion and contact feel | **Built**: damping, areal density, friction, thickness per material | 2 |
 | Shrinkage weft / warp, keyframable (2025.2) | Shrink or grow fabric, often animated | **Built** per garment: `shrink_weft` / `shrink_warp`, applied while sewing on ZOZO (a belt cinches a tunic). **Add**: per panel and keyframed over the shot | 2 |
-| Pressure (inflation) | Puffer jackets, pillows | **Add**: pressure on closed garments (volume constraint) | 2 |
+| Pressure (inflation) | Puffer jackets, pillows | **Built** on ZOZO: `Garment.pressure` in pascals pushes every face away from the garment's middle; a 30 cm pillow at 30 Pa plumps up with its fabric unstretched and seams shut (`tests/cloth/test_pressure.py`). **Add**: per-baffle pressure for quilted jackets | 2 |
 | Physical Property Creator / measured fabrics | Fit parameters to fabric test data | **Better**: fit material parameters from standard drape and stretch tests with Warp autodiff (the `optimize_params` plan) | 3 |
 | Fabric-aware strain maps (2026.0) | Show stretch against the fabric's limits | **Add**: strain, stress and fit maps in the viewport | 2 (UI) |
 | Wet / wash effects (Denim Wet Wash, 2025.1) | Wet-look fabric | **Better**: wetness as a real coupled property (heavier, stickier, darker) from the fluid solver | 4 |

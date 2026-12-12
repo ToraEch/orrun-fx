@@ -153,6 +153,9 @@ class Garment:
     shrink_weft: float = 1.0
     shrink_warp: float = 1.0
     tacks: list[Tack] = field(default_factory=list)
+    # inflation pressure [Pa] pushing every face outward (away from the garment's middle): a closed
+    # garment puffs up like a pillow or a puffer jacket's baffles (ZOZO only)
+    pressure: float = 0.0
 
 
 @dataclass

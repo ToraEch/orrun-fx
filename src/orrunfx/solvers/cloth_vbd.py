@@ -399,6 +399,8 @@ class ClothSolver:
         return start
 
     def _add_garment(self, b, g: Garment) -> None:
+        if g.pressure:
+            raise ValueError(f"garment {g.name!r}: inflation pressure needs the zozo cloth backend")
         gm = build_garment(g.panels, g.seams, g.resolution, g.tacks)
         if g.shrink_weft != 1.0 or g.shrink_warp != 1.0:
             # VBD's rest shape is fixed at build: the garment starts already shrunk (ZOZO shrinks it while sewing)

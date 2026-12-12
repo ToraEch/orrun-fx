@@ -54,6 +54,9 @@ BEND_SCALE = 1.2e5  # ZOZO "bend" per (N m of rigidity / kg m^-2 of areal densit
 # piece moves as if through syrup (at 1e6 a dropped buckle fell at 1 cm/s instead of in free fall).
 HARDWARE_STIFFNESS = 3.0e4
 COLLIDER_FRICTION = 0.5
+# ZOZO "pressure" per pascal: a free sheet under ZOZO pressure p accelerates at p / (3 x its areal density),
+# measured on silk and denim without air drag, so a pressure in pascals is passed three times over
+PRESSURE_SCALE = 3.0
 KEY_RATE = 60.0  # Hz at which keyframed colliders are sampled into ZOZO pin scripts
 
 _BOX_CORNERS = np.array(list(itertools.product((-1.0, 1.0), repeat=3)))
@@ -625,6 +628,18 @@ class ZozoClothSolver:
         if not np.all((shrink >= 0.3) & (shrink <= 1.5)):
             raise ValueError(f"garment {g.name!r}: shrink {shrink.tolist()} is outside 0.3 to 1.5")
         shrinks = bool(np.any(shrink != 1.0))
+        if g.pressure:
+            if g.pressure < 0:
+                raise ValueError(f"garment {g.name!r}: pressure must not be negative")
+            # ZOZO pushes each face along its own normal: turn every panel's faces away from the middle
+            mid = gm.positions.mean(axis=0)
+            for i in range(len(g.panels)):
+                sel = gm.tri_panel == i
+                t = gm.triangles[sel]
+                x = gm.positions
+                nrm = np.cross(x[t[:, 1]] - x[t[:, 0]], x[t[:, 2]] - x[t[:, 0]]).sum(axis=0)
+                if np.dot(nrm, x[np.unique(t)].mean(axis=0) - mid) < 0:
+                    gm.triangles[sel] = t[:, [0, 2, 1]]
         if shrinks:
             # ZOZO reads shrink in the UV frame, so the panel's pattern coordinates go along as UVs
             app.asset.add.tri(g.name, np.hstack([gm.positions, gm.rest]), gm.triangles)
@@ -639,6 +654,8 @@ class ZozoClothSolver:
         # one material per garment for now: the first panel's (per-panel materials need spatial params)
         self._sheet_params(o, mats.sheet(g.panels[0].material), g.resolution)
         o.param.set("stitch-stiffness", stitch_stiffness(mats.sheet(g.panels[0].material)))
+        if g.pressure:
+            o.param.set("pressure", PRESSURE_SCALE * float(g.pressure))
         o.set_bend_rest_vert(flat)  # panels rest flat, as cut
         cut = flat
         if shrinks:
