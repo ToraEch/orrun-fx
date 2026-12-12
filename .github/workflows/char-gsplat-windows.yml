@@ -1,5 +1,5 @@
 # One short Windows GPU check for the splat renderer: does gsplat install from its prebuilt Windows
-# wheels next to CUDA PyTorch, and does it match the numpy reference on a real NVIDIA card? Tora's PC
+# wheels next to CUDA PyTorch, and do its kernels rasterize on a real NVIDIA card? Tora's PC
 # (runner "obelisk", label local-gpu) is the only Windows CUDA machine, so it runs there.
 #
 # Tora's OK (12 December 2026): only if it doesn't block things for long. So:
@@ -69,34 +69,45 @@ jobs:
         with:
           clean: false
       - run: nvidia-smi --query-gpu=name,utilization.gpu,memory.used --format=csv
-      - name: Python 3.12 with CUDA PyTorch and gsplat's Windows wheel
+      - name: Python 3.10 with PyTorch 2.4 (CUDA 12.4) and gsplat's prebuilt Windows wheel
+        # gsplat publishes Windows wheels only for CPython 3.10, newest PyTorch 2.4 + CUDA 12.4 (checked on
+        # docs.gsplat.studio/whl/gsplat/ on 12 December 2026; gsplat 1.5.3). splatchar needs Python 3.11+, so
+        # this checks gsplat on its own: does the prebuilt wheel load and rasterize on the 4090 under Windows?
         run: |
           set -e
           PY=$(command -v python || command -v python3)
           "$PY" -m pip install -q --user uv
           UV="$PY -m uv"
           VPY="$ENV_DIR/Scripts/python.exe"
-          if [ ! -x "$VPY" ]; then $UV venv -q -p 3.12 "$ENV_DIR"; fi
-          # gsplat's prebuilt Windows wheels are indexed per PyTorch and CUDA pair (docs.gsplat.studio/whl/ptXYcuZZ).
-          # Find the newest pair that has one (binary wheel only, never PyPI's JIT build, which needs the CUDA
-          # toolkit), then install the PyTorch that matches it.
-          $UV pip uninstall -q -p "$VPY" gsplat 2>/dev/null || true  # drop any earlier build, so "already installed" is never a pass
-          ok=""
-          for pt in 2.11 2.10 2.9 2.8 2.7 2.6 2.5 2.4; do
-            for cu in 128 126 124; do
-              idx="pt${pt/./}cu${cu}"
-              if $UV pip install -q -p "$VPY" gsplat --no-deps --only-binary gsplat --index-url "https://docs.gsplat.studio/whl/$idx" 2>/dev/null; then
-                ok="$idx"; break 2
-              fi
-            done
-          done
-          [ -n "$ok" ] || { echo "::error::no prebuilt gsplat Windows wheel for PyTorch 2.4 to 2.11 with CUDA 12.4 to 12.8"; exit 1; }
-          echo "::notice::gsplat wheel from index $ok (PyTorch $pt, CUDA 12.${cu#12})"
-          $UV pip install -q -p "$VPY" "torch==${pt}.*" --index-url "https://download.pytorch.org/whl/cu${cu}"
-          $UV pip install -q -p "$VPY" ninja jaxtyping rich numpy typing_extensions
-          $UV pip install -q -p "$VPY" -e ".[dev]"
+          if [ ! -x "$VPY" ] || ! "$VPY" -c 'import sys; assert sys.version_info[:2] == (3, 10)' 2>/dev/null; then
+            rm -rf "$ENV_DIR"; $UV venv -q -p 3.10 "$ENV_DIR"
+          fi
+          $UV pip install -q -p "$VPY" "torch==2.4.*" --index-url https://download.pytorch.org/whl/cu124
+          $UV pip install -q -p "$VPY" "numpy<2" ninja jaxtyping rich typing_extensions
+          $UV pip install -q -p "$VPY" --no-deps --reinstall-package gsplat "gsplat==1.5.3+pt24cu124" --index-url https://docs.gsplat.studio/whl
           echo "VPY=$VPY" >> "$GITHUB_ENV"
-      - name: gsplat sees the GPU
-        run: '"$VPY" -c "import torch, gsplat; from splatchar.appearance import gsplat_backend as G; from gsplat.cuda._backend import _C; assert _C is not None, \"gsplat CUDA kernels missing\"; assert torch.cuda.is_available() and G.available(); print(torch.__version__, torch.version.cuda, gsplat.__version__, torch.cuda.get_device_name(0))"'
-      - name: gsplat matches the numpy reference
-        run: '"$VPY" -m pytest -q tests/gpu/test_gsplat_appearance.py -k numpy_reference -rs'
+      - name: gsplat's CUDA kernels load and rasterize
+        run: |
+          "$VPY" - <<'PY'
+          import time, torch, gsplat
+          from gsplat.cuda._backend import _C
+          assert _C is not None, "gsplat CUDA kernels missing"
+          assert torch.cuda.is_available()
+          dev = "cuda"
+          g = torch.Generator(device=dev).manual_seed(0)
+          n = 200_000
+          means = (torch.rand(n, 3, device=dev, generator=g) - 0.5) * 2 + torch.tensor([0, 0, 4.0], device=dev)
+          quats = torch.nn.functional.normalize(torch.randn(n, 4, device=dev, generator=g), dim=-1)
+          scales = torch.full((n, 3), 0.01, device=dev)
+          opac = torch.full((n,), 0.8, device=dev)
+          cols = torch.rand(n, 3, device=dev, generator=g)
+          K = torch.tensor([[[1000.0, 0, 960], [0, 1000.0, 540], [0, 0, 1]]], device=dev)
+          view = torch.eye(4, device=dev)[None]
+          for _ in range(3):
+              torch.cuda.synchronize(); t = time.perf_counter()
+              img, alpha, _ = gsplat.rasterization(means, quats, scales, opac, cols, view, K, 1920, 1080)
+              torch.cuda.synchronize(); ms = (time.perf_counter() - t) * 1000
+          assert torch.isfinite(img).all() and alpha.max() > 0.5, "empty or broken image"
+          print(f"::notice title=gsplat on Windows::gsplat {gsplat.__version__}, torch {torch.__version__}, "
+                f"{torch.cuda.get_device_name(0)}: 200k splats at 1080p in {ms:.1f} ms")
+          PY

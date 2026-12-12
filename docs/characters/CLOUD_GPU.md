@@ -78,8 +78,11 @@ A job then only checks out the code and installs splatchar itself, which takes s
 
 `char-gsplat-windows` is the one character job allowed on the self-hosted runner on Tora's PC (Tora's OK,
 12 December 2026, on the condition that it never blocks things for long). It installs gsplat from its
-prebuilt Windows wheels next to CUDA PyTorch in a Python 3.12 environment kept on the PC, and checks
-gsplat against the numpy reference. It runs only when the renderer or appearance code changes (or by
+prebuilt Windows wheel in a Python environment kept on the PC and rasterizes 200k splats at 1080p.
+**Finding (12 December 2026):** gsplat's Windows wheels exist only for CPython 3.10 with PyTorch 2.4 and
+CUDA 12.4 (gsplat 1.5.3), while splatchar needs Python 3.11+ and the other Orrun FX tools use PyTorch
+for CUDA 12.8. So the check tests gsplat on its own, and phase S3 decides between building our own
+Windows wheel in CI, an older-Python fitting environment, or keeping fitting on RunPod (the plan's fallback). It runs only when the renderer or appearance code changes (or by
 hand), only for same-repo pull requests, only when the PC's GPU runner is idle with nothing queued
 (otherwise it skips with a notice), with a 15-minute limit, and it is not a required check. The PC's
 job guard (see [../CLOUD_GPU.md](../CLOUD_GPU.md)) refuses fork pull requests whatever a workflow says.
