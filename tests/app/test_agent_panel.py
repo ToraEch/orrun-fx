@@ -120,7 +120,9 @@ def test_link_off_when_the_window_closes(app, tmp_path):
 def test_setup_snippets(app, window):
     w, _ = window
     assert w.agent_panel.copy_claude_setup() == "claude mcp add orrun-fx -- orrunfx-mcp"
-    assert "orrunfx-mcp" in w.agent_panel.copy_hermes_setup()
+    # where orrunfx-mcp isn't on PATH (a venv on the PC runner) Hermes gets python -m orrunfx.mcp instead
+    hermes = w.agent_panel.copy_hermes_setup()
+    assert "orrun-fx" in hermes and ("orrunfx-mcp" in hermes or "orrunfx.mcp" in hermes)
 
 
 def test_which_commands_count_as_edits():
