@@ -29,8 +29,21 @@ class ParamSpec:
     help: str = ""
     integer: bool = False
     choices: tuple[str, ...] = ()  # a pick from a list (shown as a drop-down) instead of a number
+    text: bool = False  # a line of text (an attribute or group name, a pattern, an expression)
+    max_len: int = 1024
+    toggle: bool = False  # on/off (shown as a check box)
 
     def check(self, name: str, value) -> None:
+        if self.text:
+            if not isinstance(value, str):
+                raise ValueError(f"{name} must be text, got {value!r}")
+            if len(value) > self.max_len:
+                raise ValueError(f"{name} is longer than {self.max_len} characters")
+            return
+        if self.toggle:
+            if not isinstance(value, bool):
+                raise ValueError(f"{name} must be true or false, got {value!r}")
+            return
         if self.choices:
             if value not in self.choices:
                 raise ValueError(f"{name} must be one of {', '.join(self.choices)}; got {value!r}")

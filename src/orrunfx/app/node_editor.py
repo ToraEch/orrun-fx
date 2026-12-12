@@ -26,8 +26,9 @@ HEADER_H = 24.0
 ROW_H = 20.0
 SOCKET_R = 5.0
 # socket colours by data type, following Blender's data-type colours
-SOCKET_COLOUR = {"objects": "#00d6a3", "solver": "#6363c7", "coupling": "#c7a363"}
-WIRE_HELP = {"objects": "objects", "solver": "a solver's result", "coupling": "a coupling"}
+SOCKET_COLOUR = {"objects": "#00d6a3", "solver": "#6363c7", "coupling": "#c7a363", "geometry": "#4cb8ff"}
+WIRE_HELP = {"objects": "objects", "solver": "a solver's result", "coupling": "a coupling",
+             "geometry": "geometry (points, faces and attributes)"}
 
 
 class NodeItem(QGraphicsItem):
@@ -346,7 +347,8 @@ class NodeView(QGraphicsView):
         m = QMenu(self)
         types = self.node_types or {"rigid_box": {"label": "Rigid Box", "category": "source"},
                                     "fluid_block": {"label": "Fluid Block", "category": "source"}}
-        for category, title in (("source", "Objects"), ("modify", "Modify"), ("solver", "Solvers"), ("output", "Output")):
+        for category, title in (("source", "Objects"), ("modify", "Modify"), ("geometry", "Geometry"),
+                                ("attribute", "Attributes and groups"), ("solver", "Solvers"), ("output", "Output")):
             group = [(k, t) for k, t in types.items() if t["category"] == category]
             if group:
                 m.addSection(title)
