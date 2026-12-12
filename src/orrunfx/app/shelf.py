@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """The shelf: tabs of one-click tools floating over the viewport (Houdini's shelf, Blender's look).
 
-Click a tool to use it, or drag Box onto the floor to drop one exactly there. The
+Click a tool to use it, or drag Box onto the floor to drop one exactly there. Drag any
+tool along the shelf to reorder it (the order is saved; right-click resets it). The
 shelf moves by its grip, hides from its menu (View > Shelf brings it back), and
 tears off into a window of its own with the float button, then docks back the same
 way. Tools are data (TOOLS); the window gives each one its action.
@@ -78,7 +79,7 @@ class _ToolButton(QToolButton):
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
-        if self.tool.draggable and self._press is not None and (e.position().toPoint() - self._press).manhattanLength() > 8:
+        if self._press is not None and (e.position().toPoint() - self._press).manhattanLength() > 8:
             self._press = None
             self.setDown(False)
             drag = QDrag(self)
@@ -95,6 +96,7 @@ class Shelf(QFrame):
     """The shelf panel. ``used(key)`` fires when a tool is clicked; ``floatToggled(bool)`` when torn off or back."""
 
     used = Signal(str)
+    orderChanged = Signal(str, list)  # tab, tool keys in their new order (drag a tool along the shelf)
     floatToggled = Signal(bool)
     hideRequested = Signal()
 
@@ -138,22 +140,82 @@ class Shelf(QFrame):
         lay.addLayout(top)
         self.pages: dict[str, QWidget] = {}
         self.buttons: dict[str, _ToolButton] = {}
+        self.setAcceptDrops(True)
         for tab in TABS:
             page = QWidget()
             g = QGridLayout(page)
             g.setContentsMargins(6, 0, 6, 0)
             g.setSpacing(4)
-            for i, tool in enumerate(t for t in TOOLS if t.tab == tab):
+            for tool in (t for t in TOOLS if t.tab == tab):
                 b = _ToolButton(tool)
                 b.clicked.connect(lambda _=False, k=tool.key: self.used.emit(k))
-                g.addWidget(b, 0, i)
                 self.buttons[tool.key] = b
-            g.setColumnStretch(len([t for t in TOOLS if t.tab == tab]), 1)
             lay.addWidget(page)
             self.pages[tab] = page
+            self._lay_out(tab, [t.key for t in TOOLS if t.tab == tab])
         self._show_tab(0)
         self._drag: QPoint | None = None
         self.grip.installEventFilter(self)
+
+    def order(self, tab: str) -> list[str]:
+        g = self.pages[tab].layout()
+        items = [g.itemAt(i).widget() for i in range(g.count())]
+        return [w.tool.key for w in items if isinstance(w, _ToolButton)]
+
+    def _lay_out(self, tab: str, keys: list[str]) -> None:
+        g = self.pages[tab].layout()
+        for b in [b for b in self.buttons.values() if b.tool.tab == tab]:
+            g.removeWidget(b)
+        for i, k in enumerate(keys):
+            g.addWidget(self.buttons[k], 0, i)
+        for i in range(g.columnCount()):
+            g.setColumnStretch(i, 0)
+        g.setColumnStretch(len(keys), 1)
+
+    def set_order(self, tab: str, keys: list[str]) -> None:
+        """Put a tab's tools in this order; unknown keys are dropped and missing ones kept at the end."""
+        known = [t.key for t in TOOLS if t.tab == tab]
+        keys = [k for k in dict.fromkeys(keys) if k in known]
+        self._lay_out(tab, keys + [k for k in known if k not in keys])
+
+    def reset_order(self, tab: str) -> None:
+        self.set_order(tab, [t.key for t in TOOLS if t.tab == tab])
+        self.orderChanged.emit(tab, self.order(tab))
+
+    def move_tool(self, key: str, index: int) -> None:
+        tab = self.buttons[key].tool.tab
+        keys = [k for k in self.order(tab) if k != key]
+        keys.insert(max(0, min(index, len(keys))), key)
+        if keys != self.order(tab):
+            self._lay_out(tab, keys)
+            self.orderChanged.emit(tab, keys)
+
+    def dragEnterEvent(self, e):
+        src = e.source()
+        if e.mimeData().hasFormat(MIME) and isinstance(src, _ToolButton) and src.window() is self.window():
+            e.acceptProposedAction()
+
+    dragMoveEvent = dragEnterEvent
+
+    def dropEvent(self, e):
+        key = bytes(e.mimeData().data(MIME)).decode()
+        if key not in self.buttons:
+            return
+        tab = self.buttons[key].tool.tab
+        x = self.pages[tab].mapFrom(self, e.position().toPoint()).x()
+        others = [self.buttons[k] for k in self.order(tab) if k != key]
+        index = sum(1 for b in others if b.geometry().center().x() < x)
+        self.move_tool(key, index)
+        e.acceptProposedAction()
+
+    def contextMenuEvent(self, e):
+        from PySide6.QtWidgets import QMenu
+
+        m = QMenu(self)
+        tab = TABS[self.tabs.currentIndex()]
+        m.addAction(f"Reset {tab} tools to their first order", lambda: self.reset_order(tab))
+        m.addAction("Hide the shelf", self.hideRequested.emit)
+        m.exec(e.globalPos())
 
     def _show_tab(self, i: int) -> None:
         for n, (_, page) in enumerate(self.pages.items()):

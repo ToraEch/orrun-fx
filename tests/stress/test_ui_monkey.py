@@ -394,12 +394,14 @@ def a_window(r, w):
         r.choice([w.toggle_selected_hidden, w.show_all, lambda: w.select_step(r.choice([-1, 1])),
                   w.act_select_none.trigger])()
     elif op == "shelf":  # shelf tools, tear-off and back, hide and show
-        pick = r.choice(["tool", "float", "hide"])
+        pick = r.choice(["tool", "float", "hide", "reorder"])
         if pick == "tool":
             key = r.choice([k for k in w.shelf.buttons if k not in ("character", "cook")])
             w.shelf.buttons[key].click()
         elif pick == "float":
             w.shelf.float_btn.toggle()
+        elif pick == "reorder":
+            w.shelf.move_tool(r.choice(list(w.shelf.buttons)), r.randint(0, 4))
         else:
             w.set_shelf_visible(not w.shelf_visible())
     elif op == "shading":  # Solid, Lit (film look) or Debug

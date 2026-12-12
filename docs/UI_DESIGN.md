@@ -156,6 +156,23 @@ Studied from public documentation, December 2026. Images are linked, not copied,
 
 Each UI milestone ends with a written review against Nielsen's ten usability heuristics. Findings are fixed or logged before the milestone ships.
 
+**Milestone U4 (part 1): workspaces that really differ, a shelf you arrange (December 2026)**
+
+| Heuristic | Finding | Action |
+| --- | --- | --- |
+| Visibility of system status | Each workspace says what it is for in the status bar; FX opens on the Simulate shelf tab, Review shows "Lit shading" | Keep |
+| Match with the real world | FX opens in Houdini's split: viewport left, parameters over the network on the right, spreadsheet under the viewport. Review is a screening room: viewport and timeline only | Keep |
+| User control and freedom | Any change to a workspace's areas is kept; the shelf can be shown or hidden per workspace (Review starts without it) | Keep |
+| Consistency and standards | Same areas and actions in every workspace, only arranged differently; switching back to Layout puts the network back under the viewport | Keep |
+| Error prevention | A workspace's first layout always starts from the home positions, so FX's arrangement never leaks into a fresh Layout | Keep |
+| Recognition over recall | The shelf tab follows the workspace (Create in Layout, Simulate in FX, View in Review) | Keep |
+| Flexibility and efficiency | Drag shelf tools into your own order; it is saved; right-click resets a tab | Custom shelf tabs and tools from the palette (logged) |
+| Aesthetic and minimalist design | Review hides every panel and the shelf; FX hides the outliner (the network is the scene) | Keep |
+| Help users recover from errors | Right-click > Reset brings back the first tool order | Keep |
+| Help and documentation | Workspace hints in tab tooltips and the status bar | Keep |
+
+Contrast: no new colours.
+
 **Milestone U3: full menus, floating shelf, live cook preview (December 2026)**
 
 | Heuristic | Finding | Action |
