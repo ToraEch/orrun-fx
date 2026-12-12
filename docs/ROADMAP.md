@@ -39,6 +39,11 @@ Build the shared scene, unified time-stepping and standard collider / force / fi
 - Leapfrog Flow Maps (MIT) as the first smoke reference; Vortex Particle Flow Maps for long-lasting swirls.
 - Debris and cloth sample the smoke velocity field; smoke sees rigid colliders.
 
+**Progress:** the gas core is in: a sparse 8^3-tile grid on the GPU (tiles are OpenVDB leaves), MacCormack
+advection, ideal-gas buoyancy, vorticity confinement, a multigrid-preconditioned pressure solve, sources, and
+an OpenVDB writer checked against the OpenVDB library in Blender. Design, method survey with licences, and
+the phase plan: [PYRO.md](PYRO.md). Next: combustion, then coupling, preset nodes and the Cycles look test.
+
 **Gate:** burning wreckage of the pod trails smoke; debris pushes the smoke and wind pushes cloth.
 
 ## Phase 4: Liquids, grains and scale
