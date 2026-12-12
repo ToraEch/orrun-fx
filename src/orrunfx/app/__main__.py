@@ -298,12 +298,17 @@ def main(argv: list[str] | None = None) -> int:
 
             ComponentsDialog(first_run=True).exec()
             return 0
-    w = MainWindow()
+    from PySide6.QtCore import QSettings
+
+    # layouts, shading, recent scenes and the start screen choice are kept between sessions
+    w = MainWindow(settings=QSettings("orrun-fx", "orrun-fx"))
     if args.scene:
         w.open_path(args.scene)
     else:
         w.load_preset("fluid_tank_gate", spacing=0.05)
     w.show()
+    if not args.scene and not args.components:
+        w.maybe_show_start_screen()
     if args.components:
         w.show_components(first_run=True)  # from the installer: downloads run while the app is open
     else:

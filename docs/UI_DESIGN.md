@@ -51,7 +51,7 @@ Phases (one PR each, with screenshots, a heuristic review and the contrast tests
 | Phase | What |
 | --- | --- |
 | **U1. Film viewport** | Lit shading mode (default): HDR with AgX, soft shadows from a key light, a cyclorama floor that catches shadows, liquid drawn as one smooth refracting surface, a glass tank. Solid and Debug one click (or Z) away |
-| U2. Start screen and top bar | A start screen (new scene, templates, recent, "I mostly work with…", live PC checks) instead of the empty first run; the top bar fits 1366 px; mouse hints in the status bar |
+| **U2. Start screen and top bar** | A start screen (new scene, templates, recent, "I mostly work with…", live PC checks) instead of the empty first run; the top bar fits 1366 px; mouse hints in the status bar |
 | U3. Menus and Houdini editors | Add, Object, Select, View, Simulate and Render menus; the floating shelf; restyle of the flags, parameter pane and spreadsheet (their engine and first widgets come from the Houdini core thread) |
 | U4. Workspaces and customising | Each workspace brings its own layout, tools, shelf tab and viewport look (FX: network over spreadsheet; Review: camera, flipbook, notes); tear-off menus; saved toolbars |
 
@@ -155,6 +155,23 @@ Studied from public documentation, December 2026. Images are linked, not copied,
 ## Heuristic review
 
 Each UI milestone ends with a written review against Nielsen's ten usability heuristics. Findings are fixed or logged before the milestone ships.
+
+**Milestone U2: start screen, headers that fit (December 2026)**
+
+| Heuristic | Finding | Action |
+| --- | --- | --- |
+| Visibility of system status | The start screen shows live checks of the PC (GPU, missing tools) with a fix button | Keep |
+| Match with the real world | Templates are named after shots ("Dam break"), recent scenes show a picture of the view | Keep |
+| User control and freedom | Esc, a click outside or any choice closes the start screen; "Show at startup" turns it off; Help > Start Screen brings it back | Keep |
+| Consistency and standards | Blender-style splash over the window; folded groups keep the same icons in the "more" menu | Keep |
+| Error prevention | Missing recent files are shown greyed out with "(missing)" instead of failing on click | Keep |
+| Recognition over recall | The status bar shows what each mouse button and key does in the area under the mouse | Keep |
+| Flexibility and efficiency | "I mostly work with…" opens the right workspace every time | Keep |
+| Aesthetic and minimalist design | At 1366 px nothing overlaps; narrower windows fold the search text, the scene name, then the tabs into one workspace button; area headers fold groups into a "more" menu, so the central area can shrink to about 360 px (room for the Cloth pattern column) | Keep |
+| Help users recover from errors | A check that cannot run says so instead of hiding | Keep |
+| Help and documentation | Learn links on the start screen (quick start, AI agents as an option, this page) | Write a real quick-start page (logged) |
+
+Contrast: new tokens `text.link` (#8fb3ff) and `bg.card` (#262626) are in the contrast tests; every text colour passes AA on `bg.card`.
 
 **Milestone U1: film viewport (December 2026)**
 

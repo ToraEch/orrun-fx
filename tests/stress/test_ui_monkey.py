@@ -326,7 +326,7 @@ def a_timeline(r, w):
 def a_window(r, w):
     op = r.choice(["resize", "workspace", "workspace_key", "show", "character", "view", "display", "maximize",
                    "maximize_dock", "pin", "palette", "dock", "repeatable", "components", "shading",
-                   "create"])
+                   "create", "start"])
     if op == "resize":
         w.resize(r.randint(640, 1800), r.randint(480, 1100))
     elif op == "workspace":
@@ -335,6 +335,20 @@ def a_window(r, w):
         w.setFocus()
         QTest.keyClick(w, r.choice([Qt.Key_PageUp, Qt.Key_PageDown, Qt.Key_1, Qt.Key_2, Qt.Key_3, Qt.Key_6]),
                        Qt.ControlModifier)
+    elif op == "start":  # the start screen: open it, then pick something or close it
+        from orrunfx.app.start_screen import Check
+
+        scr = w.show_start_screen(checks=[Check("ok", "GPU: test")])
+        pick = r.choice(["esc", "outside", "focus", "preset"])
+        if pick == "esc":
+            QTest.keyClick(scr, Qt.Key_Escape)
+        elif pick == "outside":
+            QTest.mouseClick(scr, Qt.LeftButton, pos=scr.card.geometry().topLeft() / 2)
+        elif pick == "focus":
+            scr.focus_buttons[r.choice(list(scr.focus_buttons))].click()
+            scr.close_screen()
+        else:
+            scr.new_buttons[r.choice(["fluid_tank_gate", "dam_break"])].click()
     elif op == "shading":  # Solid, Lit (film look) or Debug
         w.shading_buttons[r.choice(list(w.shading_buttons))].click()
     elif op == "show":  # mesh, surfels or compare, in any workspace
