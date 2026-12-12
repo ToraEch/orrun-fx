@@ -3039,6 +3039,8 @@ class MainWindow(QMainWindow):
             return
         if axis:
             new = list(current)
+            if "xyz".index(axis) >= len(new):  # a 2-vector (a sheet's size) has no Z
+                return
             new["xyz".index(axis)] = value
         else:
             new = value

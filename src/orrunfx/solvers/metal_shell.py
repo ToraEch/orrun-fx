@@ -25,6 +25,8 @@ MAX_VERTICES = 40_000
 
 
 def welded_edges(spec: str) -> set[str]:
+    if spec is not None and not isinstance(spec, str):
+        raise ValueError(f"welded must be text (all, none or {', '.join(EDGES)}), got {spec!r}")
     s = (spec or "none").replace(" ", "").lower()
     if s in ("", "none"):
         return set()
