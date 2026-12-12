@@ -13,6 +13,53 @@ from pathlib import Path
 from typing import Any
 
 
+_VECTORS = ("lo", "hi", "position", "ahead", "up")
+_PATHS = ("path", "blend", "out", "out_dir", "dry", "ir")
+_TEXT = ("kind", "name", "label", "listener")
+_INTS = {"frame": (0, 10**7), "rays": (1, 10**7), "bounces": (1, 10**5), "order": (0, 3),
+         "sample_rate": (8000, 192000)}
+_NUMBERS = ("duration", "wet", "dry_mix")
+_NAME_LISTS = ("sources", "listeners", "formats")
+
+
+def _check_args(fn, a, kw) -> None:
+    """Refuse malformed arguments with a reason before the acoustics code sees them (the fuzzer's contract)."""
+    import inspect
+
+    from ..core import validate as V
+
+    sig = inspect.signature(fn)
+    try:
+        bound = sig.bind(None, *a, **kw)
+    except TypeError as e:
+        raise ValueError(f"bad arguments: {e}") from None
+    for k, v in list(bound.arguments.items())[1:]:
+        if v is None and sig.parameters[k].default is None:  # an optional argument left out
+            continue
+        if k in _VECTORS:
+            V.check_vec(v, k, 3)
+        elif k in _PATHS:
+            if not isinstance(v, str) or not v.strip() or "\x00" in v:
+                raise ValueError(f"{k} must be a file path")
+        elif k in _TEXT:
+            if not isinstance(v, str):
+                raise ValueError(f"{k} must be text")
+        elif k in _INTS:
+            V.check_int(v, k, *_INTS[k])
+        elif k in _NUMBERS:
+            if not V.is_number(v):
+                raise ValueError(f"{k} must be a finite number")
+        elif k in _NAME_LISTS:
+            if not isinstance(v, list | tuple) or not all(isinstance(x, str) for x in v):
+                raise ValueError(f"{k} must be a list of names")
+        elif k == "material":
+            if not isinstance(v, str | dict) or (isinstance(v, dict) and not all(
+                    isinstance(x, str) and isinstance(y, str) for x, y in v.items())):
+                raise ValueError("material is a material name, or a dict of surface -> material name")
+        elif k in ("load", "normalise") and not isinstance(v, bool):
+            raise ValueError(f"{k} is true or false")
+
+
 def _guard(fn):
     """Turn the audio package's own errors into CommandError, the one error agents see."""
 
@@ -30,6 +77,10 @@ def _guard(fn):
         from .voice.lines import LineError
         from .voice.tts import TTSError
 
+        try:
+            _check_args(fn, a, kw)
+        except ValueError as e:
+            raise CommandError(str(e)) from None
         try:
             return fn(self, *a, **kw)
         except (SceneError, SteamAudioError, SpottingError, RenderError, DatasetError, ConvertError, FxError,

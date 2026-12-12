@@ -181,7 +181,7 @@ def k_integrate(
 def k_box_collide(
     x: wp.array[wp.vec3], v: wp.array[wp.vec3], mass: float, inv_dt: float, r: float,
     count: int, xf: wp.array[wp.transform], he: wp.array[wp.vec3], bv: wp.array[wp.spatial_vector],
-    body: wp.array[wp.int32], force: wp.array[wp.vec3], torque: wp.array[wp.vec3],
+    bmass: wp.array[float], body: wp.array[wp.int32], force: wp.array[wp.vec3], torque: wp.array[wp.vec3], hits: wp.array[float],
 ):
     i = wp.tid()
     for b in range(count):
@@ -211,13 +211,20 @@ def k_box_collide(
             vn = wp.dot(vrel, n)
             vnew = v[i]
             if vn < 0.0:
-                vnew = v[i] - vn * n
+                # inelastic hit shared by particle and body: a body much lighter than a
+                # particle hardly slows it (and gets pushed aside) instead of stopping it dead
+                share = 1.0
+                mb = bmass[b]
+                if mb > 0.0:
+                    share = mb / (mb + mass)
+                vnew = v[i] - share * vn * n
             dv = vnew - v[i]
             # particle momentum gained = body momentum lost
             f = -mass * dv * inv_dt
             bi = body[b]
             wp.atomic_add(force, bi, f)
             wp.atomic_add(torque, bi, wp.cross(xn - c, f))
+            wp.atomic_add(hits, bi, 1.0)
             x[i] = xn
             v[i] = vnew
 
@@ -229,6 +236,21 @@ def k_scale(f: wp.array[wp.vec3], t: wp.array[wp.vec3], s: float):
     t[i] = t[i] * s
 
 
+@wp.kernel
+def k_added_mass(
+    hits: wp.array[float], k: float, he: wp.array[wp.vec3], body: wp.array[wp.int32], r: float, spacing: float,
+    rho0: float, out: wp.array[float],
+):
+    # Added mass of each box: the fluid in its (particle-inflated) volume, times the wetted
+    # fraction of its surface (particle contacts per substep vs. a fully covered surface).
+    b = wp.tid()
+    e = he[b] + wp.vec3(r)
+    area = 8.0 * (e[0] * e[1] + e[1] * e[2] + e[0] * e[2])
+    full = wp.max(area / (spacing * spacing), 1.0)
+    wet = wp.clamp(hits[body[b]] / (k * full), 0.0, 1.0)
+    out[body[b]] = rho0 * 8.0 * e[0] * e[1] * e[2] * wet
+
+
 class SPHFluidSolver:
     def __init__(self, name: str = "fluid", substeps: int = 48, stiffness_c: float = 5.0, alpha: float = 0.1):
         self.name = name
@@ -237,6 +259,8 @@ class SPHFluidSolver:
         self.stiffness_c = stiffness_c  # speed of sound = c * sqrt(2 g H)
         self._colliders: dict[str, BoxColliders] = {}
         self._reactions: dict[str, tuple[wp.array, wp.array, int]] = {}
+        self._hits: dict[str, wp.array] = {}
+        self._inf_mass: dict[str, wp.array] = {}
         self._out: dict[str, ForceBatch] = {}
 
     def build(self, scene: Scene, device: str) -> None:
@@ -269,11 +293,16 @@ class SPHFluidSolver:
         ew, eg = self._edge_tables()
         self.edge_w = wp.array(ew, dtype=float, device=device)
         self.edge_g = wp.array(eg, dtype=float, device=device)
-        depth = f.hi[2] - f.lo[2]
-        c = self.stiffness_c * math.sqrt(2.0 * abs(scene.settings.gravity[2]) * depth)
+        # speed of sound from the deepest possible column: any gravity direction, and never
+        # zero (without gravity the fluid still needs pressure to keep its volume)
+        depth = max(max(b - a for a, b in zip(f.lo, f.hi, strict=True)), 4.0 * f.spacing)
+        g = max(float(np.linalg.norm(scene.settings.gravity)), 9.81)
+        c = self.stiffness_c * math.sqrt(2.0 * g * depth)
         self.stiff = self.rho0 * c * c / 7.0
         self.c0 = c
         self.vmax = 0.5 * c
+        # largest stable substep (CFL); the scheduler adds substeps when a frame is longer
+        self.max_dt = 0.25 * self.h / c
         dim = max(8, int(round(max(np.array(scene.tank.hi) - np.array(scene.tank.lo)) / self.h)))
         self.grid = wp.HashGrid(dim, dim, dim, device=device)
         self.x = wp.empty(self.n, dtype=wp.vec3, device=device)
@@ -347,6 +376,8 @@ class SPHFluidSolver:
             f.zero_()
             t.zero_()
         self._reactions = {k: (f, t, 0) for k, (f, t, _) in self._reactions.items()}
+        for h in self._hits.values():
+            h.zero_()
 
     def step(self, dt: float) -> None:
         d = self.device
@@ -359,7 +390,7 @@ class SPHFluidSolver:
             wp.launch(
                 k_box_collide, self.n,
                 [self.x, self.v, self.mass, 1.0 / dt, self.radius, cols.count, cols.transform, cols.half_extents,
-                 cols.velocity, cols.body, f, t],
+                 cols.velocity, self._collider_mass(src, cols), cols.body, f, t, self._hits[src]],
                 device=d,
             )
             self._reactions[src] = (f, t, k + 1)
@@ -369,6 +400,8 @@ class SPHFluidSolver:
         return True
 
     def stats(self) -> dict:
+        if self.n == 0:  # a block that seeds no particles (e.g. it sits entirely outside the tank)
+            return {"particles": 0, "mean_density": 0.0, "surface_height": 0.0}
         x = self.x.numpy()
         rho = self.rho.numpy()
         return {
@@ -383,6 +416,14 @@ class SPHFluidSolver:
         if source not in self._reactions:
             z = lambda: wp.zeros(colliders.count, dtype=wp.vec3, device=self.device)  # noqa: E731
             self._reactions[source] = (z(), z(), 0)
+            self._hits[source] = wp.zeros(colliders.count, dtype=float, device=self.device)
+
+    def _collider_mass(self, source: str, cols: BoxColliders) -> wp.array:
+        if cols.mass is not None:
+            return cols.mass
+        if source not in self._inf_mass or len(self._inf_mass[source]) != cols.count:
+            self._inf_mass[source] = wp.zeros(cols.count, dtype=float, device=self.device)  # 0 = immovable
+        return self._inf_mass[source]
 
     def reaction_forces(self, source: str) -> ForceBatch | None:
         if source not in self._reactions:
@@ -393,16 +434,24 @@ class SPHFluidSolver:
         # average over the substeps since the last pull, hand out copies, restart accumulation.
         # The copies go into buffers kept per source, so a captured frame allocates nothing.
         if source not in self._out:
-            self._out[source] = ForceBatch(wp.empty_like(f), wp.empty_like(t))
+            self._out[source] = ForceBatch(wp.empty_like(f), wp.empty_like(t), wp.zeros(len(f), dtype=float, device=self.device))
         out = self._out[source]
         wp.launch(k_scale, len(f), [f, t, 1.0 / k], device=self.device)
         wp.copy(out.force, f)
         wp.copy(out.torque, t)
+        cols, hits = self._colliders[source], self._hits[source]
+        out.added_mass.zero_()  # bodies this fluid does not touch get no added mass
+        wp.launch(k_added_mass, cols.count, [hits, float(k), cols.half_extents, cols.body, self.radius, self.spacing,
+                                             self.rho0, out.added_mass], device=self.device)
         f.zero_()
         t.zero_()
+        hits.zero_()
         self._reactions[source] = (f, t, 0)
         return out
 
     # -- data out ---------------------------------------------------------------
+    def state_arrays(self) -> list:
+        return [self.x, self.v]
+
     def positions(self) -> np.ndarray:
         return self.x.numpy()

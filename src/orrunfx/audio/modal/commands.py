@@ -9,7 +9,19 @@ from __future__ import annotations
 import tempfile
 from pathlib import Path
 
+from ...core import validate as V
+
 SOUND_COMMANDS = ("list_sound_materials", "object_modes", "render_sound")
+
+
+def _arg(check, *args) -> None:
+    """Run a core.validate check, turning its ValueError into the CommandError an agent can read."""
+    from ...core.commands import CommandError
+
+    try:
+        check(*args)
+    except ValueError as e:
+        raise CommandError(str(e)) from None
 
 
 class SoundCommands:
@@ -30,11 +42,12 @@ class SoundCommands:
         from .model import compute_cached
         from .render import SoundSettings, box_mesh, guess_material
 
+        _arg(V.check_int, max_modes, "max_modes", 1, 256)
+        if material is not None and not isinstance(material, str):
+            raise CommandError("material is the name of an acoustic material")
         obj = self._find(name)
         if not isinstance(obj, RigidBox):
             raise CommandError(f"{name} is not a rigid box; only rigid boxes make modal sound so far")
-        if not (1 <= max_modes <= 256):
-            raise CommandError("max_modes must be between 1 and 256")
         try:
             mat = acoustic(material or guess_material(obj.density))
         except (KeyError, ValueError) as e:
@@ -63,14 +76,18 @@ class SoundCommands:
         from .materials import acoustic
         from .render import SoundSettings, simulate_and_render
 
-        if not (0 < seconds <= 600):
+        if not V.is_number(seconds) or not (0 < seconds <= 600):
             raise CommandError("seconds must be in (0, 600]")
+        _arg(V.check_int, max_modes, "max_modes", 1, 256)
+        if not isinstance(out_dir, str) or "\x00" in out_dir:
+            raise CommandError("out_dir must be a folder path (or empty for a new temp folder)")
+        if materials is not None and (not isinstance(materials, dict)
+                                      or not all(isinstance(k, str) and isinstance(v, str) for k, v in materials.items())):
+            raise CommandError("materials maps box names to acoustic material names")
+        if listener is not None:
+            _arg(V.check_vec, listener, "listener", 3)
         if not self.scene.rigid_boxes:
             raise CommandError("the scene has no rigid boxes to make sound")
-        if listener is not None and len(listener) != 3:
-            raise CommandError("listener needs 3 values (x, y, z)")
-        if not (1 <= max_modes <= 256):
-            raise CommandError("max_modes must be between 1 and 256")
         unknown = sorted(set(materials or {}) - {b.name for b in self.scene.rigid_boxes})
         if unknown:
             raise CommandError(f"materials name objects that are not rigid boxes: {unknown}")

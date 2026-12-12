@@ -9,6 +9,7 @@ hard limits.
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass
 
 INF = float("inf")
@@ -29,12 +30,16 @@ class ParamSpec:
     integer: bool = False
 
     def check(self, name: str, value) -> None:
+        if self.vector and not isinstance(value, (list, tuple)):
+            raise ValueError(f"{name} needs 3 values (x, y, z), got {value!r}")
         values = list(value) if self.vector else [value]
         if self.vector and len(values) != 3:
             raise ValueError(f"{name} needs 3 values (x, y, z), got {len(values)}")
         for v in values:
             if not isinstance(v, (int, float)) or isinstance(v, bool):
                 raise ValueError(f"{name} must be a number, got {v!r}")
+            if not math.isfinite(v):
+                raise ValueError(f"{name} must be a finite number, got {v!r}")
             if self.integer and not isinstance(v, int):
                 raise ValueError(f"{name} must be a whole number, got {v!r}")
             if not (self.min <= v <= self.max):
@@ -52,7 +57,8 @@ def _fmt(v: float) -> str:
     return "∞" if v == INF else "-∞" if v == -INF else f"{v:g}"
 
 
-_POS = dict(unit="m", soft_min=-2.0, soft_max=2.0, step=0.01, vector=True)
+# Positions are limited to +-10 km: past that float32 loses centimetre precision.
+_POS = dict(unit="m", min=-10_000.0, max=10_000.0, soft_min=-2.0, soft_max=2.0, step=0.01, vector=True)
 
 SPECS: dict[str, dict[str, ParamSpec]] = {
     "rigid_box": {

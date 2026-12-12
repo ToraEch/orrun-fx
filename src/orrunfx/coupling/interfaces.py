@@ -29,6 +29,7 @@ class BoxColliders:
     half_extents: wp.array  # wp.vec3
     velocity: wp.array  # wp.spatial_vector, (linear at centre, angular), world frame
     body: wp.array  # wp.int32, body index in the source solver
+    mass: wp.array | None = None  # float per collider; None or 0 = immovable (infinite mass)
 
 
 @dataclass
@@ -40,6 +41,9 @@ class ForceBatch:
 
     force: wp.array  # wp.vec3
     torque: wp.array  # wp.vec3
+    # Optional (float per body): mass of fluid that has to move with the body when it accelerates
+    # (the "added mass" of its wetted part). Receivers use it to keep light or tiny bodies stable.
+    added_mass: wp.array | None = None
 
 
 @runtime_checkable

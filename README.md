@@ -70,6 +70,10 @@ python -m orrunfx.app                                 # the app (first window)
 
 `gate.usda` opens in Blender (File > Import > Universal Scene Description).
 
+## Testing
+
+Every PR runs unit, UI and fast extreme tests (fuzzing, property tests, physics sanity, golden images, crash safety, huge scenes, soak) on Windows and Linux; the heavy versions and an AI agent tester run nightly on the RTX 4090. See [docs/TESTING.md](docs/TESTING.md).
+
 ## Requirements
 
 - Windows 10/11 x64, Python 3.11+ (tested with 3.13)
