@@ -310,3 +310,14 @@ def test_pyro_preset_from_the_window(app, window):
     wait(app, lambda: not window.busy and 1 in window.frames)
     window.select("smoke1")
     app.processEvents()
+
+
+def test_params_without_a_spec_show_text_and_toggles_not_number_boxes(window):
+    # A node removed by the worker mid-refresh has no spec; its text value went into a number box and
+    # crashed the window (ui-stress seed 7415 on main, issue 96).
+    from orrunfx.app.main_window import NODE_OWNER
+    from orrunfx.app.widgets import PropPanel
+
+    panel = PropPanel("Parameters")
+    window._rows(panel, "group", NODE_OWNER + "gone", {"class": "point", "on": True, "size": 2.0},
+                 ["class", "on", "size"])

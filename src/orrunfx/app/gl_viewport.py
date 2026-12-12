@@ -25,6 +25,7 @@ from PySide6.QtGui import QColor, QSurfaceFormat
 from PySide6.QtOpenGLWidgets import QOpenGLWidget
 
 from . import character_view as CV
+from . import geo_overlay as O
 from .gl_film import FilmPipeline, light_radius
 from .theme import TOKENS
 from .viewport import OrbitCamera, ViewportControls, quat_to_matrix
@@ -412,6 +413,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         if self.show_bodies:
             self._draw_boxes(film.light_vp, eye, None, prog=prog)
         self._draw_characters(film.light_vp, eye, None, mesh_what, prog=prog, surfels=False)
+        self._draw_overlay_faces(film.light_vp, eye, None, prog=prog)
         if count:
             film.shadow_spheres(self.vao_parts, count, pradius)
         # 2. the opaque scene in HDR
@@ -429,6 +431,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             self._draw_boxes(film.vp, eye, None, prog=lit)
         lit = film.lit_program(eye, rough=0.6)
         self._draw_characters(film.vp, eye, None, what, prog=lit)
+        self._draw_overlay_faces(film.vp, eye, None, prog=film.lit_program(eye, rough=0.5))
         # 3. the liquid surface, then the near glass
         film.fluid(self.vao_parts, count, pradius, near, far)
         if tank_model is not None:
@@ -444,6 +447,8 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             self._lines(vp, _CUBE_EDGES * s + c, (0.85, 0.9, 0.95, 0.28))
         if self.show_bodies:
             self._draw_selection(vp)
+        self._vp, self._view_px = vp, (pw, ph)
+        self._draw_overlay_lines(vp)  # display/template wires and handles, on top of the film image
         GL.glDisable(GL.GL_BLEND)
 
     def _paint_view(self, w, h, what):
@@ -470,6 +475,8 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             self._draw_particles(view, proj, light)
             self._draw_gas(view, proj, light)
         self._draw_characters(vp, eye, light, what)
+        self._vp, self._view_px = vp, (w * self.devicePixelRatioF(), h * self.devicePixelRatioF())
+        self._draw_overlay_faces(vp, eye, light)
 
         GL.glEnable(GL.GL_BLEND)
         GL.glBlendFunc(GL.GL_SRC_ALPHA, GL.GL_ONE_MINUS_SRC_ALPHA)
@@ -490,6 +497,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             self._draw_tank(vp)
         if self.show_bodies:
             self._draw_selection(vp)
+        self._draw_overlay_lines(vp)
         GL.glDisable(GL.GL_BLEND)
 
     def _draw_characters(self, vp, eye, light, what, prog=None, surfels=True):
@@ -561,6 +569,65 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             GL.glDisable(GL.GL_DEPTH_TEST)
         GL.glDrawArrays(GL.GL_LINES, 0, len(data))
         GL.glEnable(GL.GL_DEPTH_TEST)
+
+    def _thick(self, pts: np.ndarray, rgba, width: float, depth: bool = True) -> None:
+        """Lines ``width`` logical pixels wide (times the screen's pixel ratio, so they read at 4K)."""
+        if len(pts) < 2:
+            return
+        wpx, hpx = self._view_px
+        tris = O.thick_line_tris(self._vp, pts, width * self.devicePixelRatioF(), wpx, hpx)
+        if not len(tris):
+            return
+        GL.glUseProgram(self.p_line)
+        self._mat(self.p_line, "viewProj", np.eye(4))
+        GL.glUniform4f(self._u(self.p_line, "tint"), *rgba)
+        GL.glBindVertexArray(self.vao_lines)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_lines)
+        GL.glBufferData(GL.GL_ARRAY_BUFFER, tris.nbytes, tris, GL.GL_DYNAMIC_DRAW)
+        if not depth:
+            GL.glDisable(GL.GL_DEPTH_TEST)
+        GL.glDrawArrays(GL.GL_TRIANGLES, 0, len(tris))
+        GL.glEnable(GL.GL_DEPTH_TEST)
+
+    def _draw_overlay_faces(self, vp, eye, light, prog=None):
+        """The displayed node's faces: solid shading, or a film program (shadow depth or lit HDR) in Lit."""
+        m = self.overlay_display
+        if m is None or not len(m.tris):
+            return
+        p = prog or self.p_mesh
+        GL.glUseProgram(p)
+        self._mat(p, "viewProj", vp)
+        self._mat(p, "model", np.eye(4))
+        GL.glUniform3f(self._u(p, "eye"), *eye)
+        if light is not None:
+            GL.glUniform3f(self._u(p, "light"), *light)
+        GL.glBindVertexArray(self.vao_char)
+        nrm = CV.vertex_normals(m.points, m.tris)
+        for loc, data in ((0, m.points), (1, np.ascontiguousarray(nrm, np.float32))):
+            GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_char[loc])
+            GL.glBufferData(GL.GL_ARRAY_BUFFER, data.nbytes, data, GL.GL_STREAM_DRAW)
+        GL.glBindBuffer(GL.GL_ELEMENT_ARRAY_BUFFER, self.buf_char_idx)
+        GL.glBufferData(GL.GL_ELEMENT_ARRAY_BUFFER, m.tris.nbytes, m.tris, GL.GL_STREAM_DRAW)
+        GL.glUniform3f(self._u(p, "base"), *_rgb("geo.display"))
+        GL.glEnable(GL.GL_POLYGON_OFFSET_FILL)
+        GL.glPolygonOffset(1.0, 1.0)  # edges drawn later sit on top of the faces
+        GL.glDrawElements(GL.GL_TRIANGLES, m.tris.size, GL.GL_UNSIGNED_INT, None)
+        GL.glDisable(GL.GL_POLYGON_OFFSET_FILL)
+
+    def _draw_overlay_lines(self, vp):
+        cross = max(self.camera.distance * 0.012, 1e-4)
+        r, g, b = _rgb("geo.template")
+        for t in self.overlay_templates:
+            for pts in (t.edges, t.boxes, O.crosses(t.crosses, cross)):
+                self._thick(pts, (r, g, b, 0.45), 1.0, depth=False)
+        m = self.overlay_display
+        if m is None:
+            return
+        r, g, b = _rgb("geo.wire")
+        self._thick(m.edges, (r, g, b, 0.9), 1.0)
+        r, g, b = _rgb("geo.points")
+        self._thick(O.crosses(m.crosses, cross), (r, g, b, 1.0), 1.5)
+        self._thick(m.boxes, (r, g, b, 0.95), 1.5)
 
     def _draw_tank(self, vp):
         if self.scene is None or self.scene.tank is None:

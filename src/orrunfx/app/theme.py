@@ -60,6 +60,11 @@ TOKENS = {
     "vp.bottom": "#303030",  # .back_grad
     "vp.grid": "#474747",  # .grid (#545454 at 50 % over the background)
     "vp.grid.major": "#545454",  # .grid_major
+    # displayed and template geometry (display / template node flags)
+    "geo.display": "#a7b6c9",  # faces of the displayed node
+    "geo.wire": "#1f2a36",  # its edges
+    "geo.points": "#7fd3ff",  # its loose points and object boxes
+    "geo.template": "#c9a7ff",  # template nodes: a faint wireframe
     # timeline (space_action)
     "tl.playhead": "#4772b3",  # .playhead
     "tl.marker": "#ffffff",  # .time_marker_selected
