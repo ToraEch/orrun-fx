@@ -51,7 +51,7 @@ def test_icon_set_is_credited():
 
 def test_every_icon_named_in_the_app_exists():
     used = set()
-    for f in ("main_window.py", "widgets.py", "character_panel.py", "workspaces.py"):
+    for f in ("main_window.py", "widgets.py", "character_panel.py", "create_panel.py", "workspaces.py"):
         src = (APP / f).read_text(encoding="utf-8")
         used |= set(re.findall(r'(?:icon|icon_button|pixmap)\(\s*"([a-z_]+)"', src))
         used |= set(re.findall(r'"icon": "([a-z_]+)"', src))  # workspaces.PIPELINES

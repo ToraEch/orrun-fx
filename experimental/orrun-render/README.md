@@ -26,6 +26,22 @@ renderer joins the app.
   `orrunrender-bench` scores converged agreement (FLIP), equal-time noise (relMSE) and samples per second,
   plus white furnace tests.
 
+## What R2 adds: spectral colour
+
+- `Renderer(scene, spectral=True)` (CLI `--spectral`) carries four wavelengths per path (hero-wavelength
+  sampling, 360-830 nm) and accumulates CIE XYZ; `image("srgb" | "acescg" | "xyz")` converts at the end.
+  `--exr --space acescg` writes a float OpenEXR tagged with ACEScg chromaticities.
+- RGB colours become smooth spectra with the Jakob-Hanika sigmoid-polynomial model, fitted per colour
+  (`orrunrender.spectral.uplift`; it matches Mitsuba's spectra within 0.002). RGB lights follow
+  Mitsuba's uplift-times-D65 rule; `add_material(..., blackbody_k=2856)` makes a blackbody light
+  (tungsten, CIE illuminant A) normalised to the given luminance.
+- CIE 1931 colour matching functions and D65 live in `src/orrunrender/data/cie.npz`, exported from
+  Mitsuba 3's tables by `tools/export_cie_tables.py`.
+- Mitsuba 3 (`pip install mitsuba`, BSD-3), a spectral research renderer, is the accuracy reference:
+  `orrunrender.bench.mitsuba` rebuilds mesh scenes one to one (two-sided emitters by a back-facing copy,
+  since Mitsuba's area lights shine one way), and `orrunrender-bench` reports CIEDE2000 on a 24-patch
+  colour chart under daylight and tungsten.
+
 ## Use
 
     pip install -e "experimental/orrun-render[dev,bench]"     # bench extra: bpy 5.3 needs Python 3.13
@@ -37,6 +53,11 @@ On a GPU, run the benchmark from the Actions tab (`renderer-bench`) or label a p
 `renderer-bench`: it uses the local 4090 when idle, else a RunPod 4090.
 
 ## Findings so far
+
+- **Tungsten light shows what spectral rendering buys.** On the colour chart under a 2856 K blackbody,
+  Orrun Render's spectral mode is within mean CIEDE2000 0.24 of Mitsuba 3, while RGB rendering, in both
+  Cycles and our own RGB mode, is off by 2.9 on average and 8.75 on the worst patch (CPU, 96x64). Under
+  daylight all three stay below 0.4.
 
 - On the CPU at 64x64 and 2048 spp, Orrun Render and Cycles 5.3 agree to 0.16% brightness on the Cornell
   box and 0.15% (FLIP 0.017) on the splat-and-mesh room.

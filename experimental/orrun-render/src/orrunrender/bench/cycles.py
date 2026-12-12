@@ -21,6 +21,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from .. import spectral as sp
 from ..scene import CUTOFF_SIGMA, Scene
 
 DISC_SEGMENTS = 32
@@ -210,7 +211,7 @@ def build(scene: Scene, spp: int, device: str = "GPU", seed: int = 0, time_limit
     bg.inputs["Strength"].default_value = 1.0
     sc.world = world
 
-    mats = [_material(bpy, f"m{i}", m.albedo, m.emission) for i, m in enumerate(scene.materials)]
+    mats = [_material(bpy, f"m{i}", m.albedo, tuple(sp.emission_rgb(m))) for i, m in enumerate(scene.materials)]
     for mesh in scene.meshes:
         me = bpy.data.meshes.new(mesh.name)
         me.from_pydata(mesh.vertices.tolist(), [], mesh.triangles.tolist())

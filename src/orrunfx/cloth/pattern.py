@@ -159,6 +159,25 @@ def _hole_points(holes) -> tuple[list[np.ndarray], list[np.ndarray]]:
     return edge, ring
 
 
+def diamond_points(row, h: float) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """An inner (diamond) dart (u, v, width, length): its outline corners, and its left and right point
+    chains from the top tip round to the bottom one (tips shared), about h / 2 apart."""
+    if len(row) != 4:
+        raise ValueError(f"an inner dart is (u, v, width, length), not {tuple(row)}")
+    u, v, w, L = (float(x) for x in row)
+    if w <= 0 or L <= 0 or w >= L:
+        raise ValueError(f"inner dart at ({u:.3f}, {v:.3f}): needs 0 < width < length")
+    top, bottom = np.array([u, v + L / 2]), np.array([u, v - L / 2])
+    left, right = np.array([u - w / 2, v]), np.array([u + w / 2, v])
+    n = max(2, int(math.ceil(math.hypot(w / 2, L / 2) / (0.5 * h))))
+    t = np.linspace(0.0, 1.0, n + 1)[:, None]
+
+    def chain(side):
+        return np.concatenate([top + t * (side - top), (side + t * (bottom - side))[1:]])
+
+    return np.array([top, right, bottom, left]), chain(left), chain(right)
+
+
 def _dist_to_segment(points: np.ndarray, a: np.ndarray, b: np.ndarray) -> np.ndarray:
     ab = b - a
     t = np.clip(((points - a) @ ab) / max(float(ab @ ab), 1e-30), 0.0, 1.0)
@@ -245,7 +264,7 @@ def dart_outline(outline, darts, curves=None):
 
 
 def mesh_panel(outline, h: float, edge_counts: list[int] | None = None, holes=(), curves=None, folds=None,
-               darts=None) -> PanelMesh:  # fmt: skip
+               darts=None, inner_darts=None) -> PanelMesh:  # fmt: skip
     """Triangulate a simple polygon (any winding) with target edge length ``h``, darts cut in.
 
     ``darts``: (edge, at, width, depth) wedges cut into straight outline edges (see ``dart_outline``); the
@@ -254,7 +273,7 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None, holes=()
     dart's two legs, to sew shut. The other arguments are as for ``_mesh_outline``.
     """
     if not darts:
-        return _mesh_outline(outline, h, edge_counts, holes, curves, folds)
+        return _mesh_outline(outline, h, edge_counts, holes, curves, folds, inner_darts)
     poly = np.asarray(outline, float)
     n = len(poly)
     counts = list(edge_counts) if edge_counts is not None else default_edge_counts(poly, h, curves)
@@ -285,18 +304,19 @@ def mesh_panel(outline, h: float, edge_counts: list[int] | None = None, holes=()
     if curves:
         first = {o: j for j, o in reversed(list(enumerate(owner))) if o >= 0}
         big_curves = [(first[int(c[0])], *c[1:]) for c in curves]
-    m = _mesh_outline(big, h, new_counts, holes, big_curves, folds)
+    m = _mesh_outline(big, h, new_counts, holes, big_curves, folds, inner_darts)
     edges = []
     for i in range(n):
         ids: list[int] = []
         for j in (j for j, o in enumerate(owner) if o == i):
             ids += m.edges[j] if not ids else m.edges[j][1:]
         edges.append(ids)
-    pairs = [(m.edges[j0], m.edges[j1][::-1]) for j0, j1 in legs]
+    pairs = [(m.edges[j0], m.edges[j1][::-1]) for j0, j1 in legs] + m.darts
     return PanelMesh(uv=m.uv, triangles=m.triangles, edges=edges, folds=m.folds, darts=pairs)
 
 
-def _mesh_outline(outline, h: float, edge_counts: list[int] | None = None, holes=(), curves=None, folds=None) -> PanelMesh:
+def _mesh_outline(outline, h: float, edge_counts: list[int] | None = None, holes=(), curves=None, folds=None,
+                  inner_darts=()) -> PanelMesh:  # fmt: skip
     """Triangulate a simple polygon (any winding) with target edge length ``h``.
 
     ``edge_counts`` forces the number of segments on each outline edge; edge i
@@ -304,6 +324,8 @@ def _mesh_outline(outline, h: float, edge_counts: list[int] | None = None, holes
     the panel (a belt's holes for a buckle's prong); the mesh is graded finer around each one.
     ``curves``: (edge, c1 u, c1 v, c2 u, c2 v) rows making those edges cubic Béziers (a neckline, an armhole).
     ``folds``: (u0, v0, u1, v1, angle) internal lines the mesh follows exactly (checked), to fold along.
+    ``inner_darts``: (u, v, width, length) diamonds cut out of the panel's inside, their left and right
+    sides returned in ``PanelMesh.darts`` to sew shut (a fitted waist on a dress front).
     """
     from scipy.spatial import Delaunay
 
@@ -392,7 +414,23 @@ def _mesh_outline(outline, h: float, edge_counts: list[int] | None = None, holes
             if max(abs(u - u2), abs(v - v2)) < 1.3 * (d + d2):
                 raise ValueError(f"holes at ({u:.3f}, {v:.3f}) and ({u2:.3f}, {v2:.3f}) are too close together")
 
-    extra = [*hole_edge, *hole_ring, *fold_pts]
+    diamonds = []
+    for row in inner_darts or ():
+        corners, lch, rch = diamond_points(row, h)
+        if not _inside(corners, shape).all() or (_dist_to_polygon(corners, shape) < 0.5 * h).any():
+            raise ValueError(f"inner dart at ({row[0]:.3f}, {row[1]:.3f}) does not fit in the panel")
+        if any(_inside(corners, d[0]).any() or _inside(d[0], corners).any() for d in diamonds):
+            raise ValueError(f"inner dart at ({row[0]:.3f}, {row[1]:.3f}) overlaps another")
+        for hu, hv, hd in holes:
+            if np.max(np.abs(corners - (hu, hv)), axis=1).min() < 1.3 * hd or _inside(np.array([[hu, hv]]), corners)[0]:
+                raise ValueError(f"inner dart at ({row[0]:.3f}, {row[1]:.3f}) runs into a hole")
+        diamonds.append((corners, lch, rch))
+        if len(inner):
+            ring = np.concatenate([lch, rch])
+            near = np.min(np.linalg.norm(inner[:, None, :] - ring[None, :, :], axis=2), axis=1)
+            inner = inner[(near > 0.45 * h) & ~_inside(inner, corners)]
+    dart_pts = [np.concatenate([lch, rch[1:-1]]) for _, lch, rch in diamonds]
+    extra = [*hole_edge, *hole_ring, *fold_pts, *dart_pts]
     uv = np.concatenate([np.array(pts), inner, *extra]) if len(inner) or extra else np.array(pts)
     if len(uv) == 3:  # a small triangle panel is one triangle (Qhull needs four points to triangulate)
         tri = np.array([[0, 1, 2]])
@@ -402,6 +440,8 @@ def _mesh_outline(outline, h: float, edge_counts: list[int] | None = None, holes
     keep = _inside(cent, np.array(pts))  # the boundary as meshed, so no triangle hangs over a curve's chord
     for u, v, d in holes:
         keep &= np.max(np.abs(cent - (u, v)), axis=1) > d / 2
+    for corners, _, _ in diamonds:
+        keep &= ~_inside(cent, corners)
     tri = tri[keep]
     # counter-clockwise in uv
     e1, e2 = uv[tri[:, 1]] - uv[tri[:, 0]], uv[tri[:, 2]] - uv[tri[:, 0]]
@@ -431,7 +471,19 @@ def _mesh_outline(outline, h: float, edge_counts: list[int] | None = None, holes
             for i, j in zip(chain[:-1], chain[1:], strict=True):
                 if (min(i, j), max(i, j)) not in have:
                     raise ValueError(f"meshing lost fold line {tuple(line[:4])}; use a finer resolution")
-    return PanelMesh(uv=uv, triangles=tri.astype(np.int32), edges=edges, folds=snapped)
+    pairs = []
+    start = len(uv) - sum(len(d) for d in dart_pts)
+    for (_, lch, rch), pts_d in zip(diamonds, dart_pts, strict=True):
+        n = len(lch)
+        left = list(range(start, start + n))
+        right = [left[0], *range(start + n, start + n + n - 2), left[-1]]
+        start += len(pts_d)
+        for chain_ids in (left, right):
+            for i, j in zip(chain_ids[:-1], chain_ids[1:], strict=True):
+                if (min(i, j), max(i, j)) not in have:
+                    raise ValueError("meshing lost an inner dart's side; use a finer resolution or a wider dart")
+        pairs.append((left, right))
+    return PanelMesh(uv=uv, triangles=tri.astype(np.int32), edges=edges, folds=snapped, darts=pairs)
 
 
 def strap_polyline(strap) -> np.ndarray:
@@ -819,7 +871,7 @@ def build_garment(panels, seams, h: float, tacks=()) -> GarmentMesh:
     off = 0
     for i, p in enumerate(panels):
         m = mesh_panel(p.outline, h, counts[i], getattr(p, "holes", None) or (), getattr(p, "curves", None),
-                       getattr(p, "folds", None), getattr(p, "darts", None))  # fmt: skip
+                       getattr(p, "folds", None), getattr(p, "darts", None), getattr(p, "inner_darts", None))  # fmt: skip
         rest.append(m.uv)
         laid = any(getattr(p, k, None) for k in ("rings", "spine", "path")) or p.wrap_radius > 0
         pfolds.append(m.folds)

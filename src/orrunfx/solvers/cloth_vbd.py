@@ -34,6 +34,7 @@ import numpy as np
 import warp as wp
 
 from ..cloth import materials as mats
+from ..cloth.layers import box_obstacle, check_layers, stack_layers, vertex_layers
 from ..cloth.pattern import build_garment, euler_matrix, lay_strap, place, strap_length, strip_mesh
 from ..coupling.interfaces import BoxColliders, ForceBatch
 from ..cloth.hardware import hardware_boxes, mesh_surface
@@ -275,9 +276,10 @@ class ClothSolver:
         self._springs: list[tuple[int, int]] = []
         if any(sn.solver == self.name for sn in scene.snaps):
             raise ValueError("snaps need the zozo cloth backend")
-        for g in scene.garments:
-            if g.solver == self.name:
-                self._add_garment(b, g)
+        garments = [g for g in scene.garments if g.solver == self.name]
+        meshes = self._stacked_garments(scene, garments)
+        for g in garments:
+            self._add_garment(b, g, meshes[g.name])
         for s in scene.straps:
             if s.solver == self.name:
                 self._add_strap(b, s)
@@ -346,7 +348,7 @@ class ClothSolver:
             return wp.vec3(*p), wp.quat(*q)
         return wp.vec3(*o.position), wp.quat_identity()
 
-    def _add_sheet(self, b, name, kind, rest_uv, flat, placed, tris, tri_mat, panel_ranges=None, edges=None):
+    def _add_sheet(self, b, name, kind, rest_uv, flat, placed, tris, tri_mat, panel_ranges=None, edges=None, offset=0.0):
         """Add one sheet object. ``flat`` positions give the rest shape; ``placed`` the start pose."""
         start = b.particle_count
         n = len(flat)
@@ -356,7 +358,7 @@ class ClothSolver:
         radius = np.zeros(n)
         for t, (tri, m) in enumerate(zip(tris, tri_mat, strict=True)):
             mass[tri] += m.areal_density * area[t] / 3.0
-            radius[tri] = np.maximum(radius[tri], 0.5 * m.thickness)
+            radius[tri] = np.maximum(radius[tri], 0.5 * m.thickness + offset)  # contact offset: kept this much further out
         b.add_particles(flat.tolist(), [(0.0, 0.0, 0.0)] * n, mass.tolist(), radius=radius.tolist())
         lame = [mats.membrane_lame(m) for m in tri_mat]
         g = tris + start
@@ -402,10 +404,31 @@ class ClothSolver:
         }
         return start
 
-    def _add_garment(self, b, g: Garment) -> None:
+    def _stacked_garments(self, scene: Scene, garments: list[Garment]) -> dict:
+        """Each garment meshed and placed, higher layers pushed out clear of the lower ones."""
+        from .cloth_zozo import body_frames
+
+        check_layers(garments)
+        meshes = {g.name: build_garment(g.panels, g.seams, g.resolution, g.tacks) for g in garments}
+        obstacles = []
+        for mc in scene.mesh_colliders:
+            if mc.solver == self.name:
+                _, frames, tris, _ = body_frames(mc)
+                obstacles.append((frames[0], tris))
+        for o in scene.colliders():
+            pos, rot = self._initial_pose(o)
+            r = np.array(wp.quat_to_matrix(rot), float).reshape(3, 3)
+            obstacles.append(box_obstacle(np.array(pos, float), o.half_extents, r))
+        sheets = [{"name": g.name, "positions": meshes[g.name].positions, "triangles": meshes[g.name].triangles,
+                   "layers": vertex_layers(g, meshes[g.name].vertex_panel), "resolution": g.resolution,
+                   "offset": g.contact_offset} for g in garments]  # fmt: skip
+        self.layer_push = stack_layers(sheets, obstacles)
+        return meshes
+
+    def _add_garment(self, b, g: Garment, gm=None) -> None:
         if g.pressure:
             raise ValueError(f"garment {g.name!r}: inflation pressure needs the zozo cloth backend")
-        gm = build_garment(g.panels, g.seams, g.resolution, g.tacks)
+        gm = gm if gm is not None else build_garment(g.panels, g.seams, g.resolution, g.tacks)
         if g.shrink_weft != 1.0 or g.shrink_warp != 1.0:
             # VBD's rest shape is fixed at build: the garment starts already shrunk (ZOZO shrinks it while sewing)
             gm.rest = gm.rest * np.array([g.shrink_weft, g.shrink_warp])
@@ -418,7 +441,8 @@ class ClothSolver:
             ranges[p.name] = (lo, hi)
         tri_mat = [mats.sheet(g.panels[i].material) for i in gm.tri_panel]
         edges = {g.panels[i].name: gm.panel_edges[i] for i in range(len(g.panels))}
-        start = self._add_sheet(b, g.name, "garment", gm.rest, flat, gm.positions, gm.triangles, tri_mat, ranges, edges)
+        start = self._add_sheet(b, g.name, "garment", gm.rest, flat, gm.positions, gm.triangles, tri_mat, ranges, edges,
+                                offset=g.contact_offset)  # fmt: skip
         for (a, c), si in zip(gm.seam_pairs, gm.seam_of_pair, strict=True):
             # critically damped seam springs: seams close without snapping the panels around
             joins = g.seams + g.tacks

@@ -242,7 +242,10 @@ class CharacterPanel(QWidget):
             self.cards["splat"].set_state("waiting", "No surfels posed yet" if c.get("core") else
                                           "Arrives with the shared character core")
         src = c.get("source", "")
-        rows = [("Package", Path(src).name or "inline mesh", src)]
+        name = Path(src).name or ("not published yet" if c.get("core") else "inline mesh")
+        rows = [("Package", name, src)]
+        if c.get("tier"):
+            rows.append(("Tier", c["tier"].capitalize(), ""))
         if c.get("version"):
             rows.append(("Version", str(c["version"]), ""))
         rows.append(("Motion", "skinned through the shot" if c.get("skinned") else "rest pose", ""))
