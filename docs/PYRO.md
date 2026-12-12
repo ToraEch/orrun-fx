@@ -12,7 +12,8 @@ Code: `src/orrunfx/gas/` (engine) and `src/orrunfx/solvers/gas.py` (the adapter 
 | --- | --- | --- |
 | Sparse tile grid | Space is cut into 8 x 8 x 8 voxel tiles; only tiles with smoke, heat, fuel or a source hold memory. A tile is exactly an OpenVDB leaf node, so export is a copy. Tiles wake ahead of the gas and sleep behind it every step. | `gas/grid.py` |
 | Advection | Second-order Runge-Kutta back-trace plus a MacCormack correction with a limiter: sharp detail without overshoots. | `gas/ops.py` |
-| Forces | Ideal-gas buoyancy (hot gas rises by 1/T_ambient times its heat, in real kelvin), smoke weight, vorticity confinement masked to where smoke or heat is. | `gas/ops.py` |
+| Forces | Ideal-gas buoyancy from the exact density deficit dT / (T_ambient + dT), in real kelvin (the usual Boussinesq dT / T_ambient makes a 2000 K flame rise at 7 g; this stays under 1 g), smoke weight, vorticity confinement masked to where smoke or heat is, and moving curl-noise turbulence where it is hot. | `gas/ops.py`, `gas/combustion.py` |
+| Combustion | Fuel burns above an ignition temperature as a first-order reaction (exact per step, never burns more than there is), releasing heat, soot, visible flame with its own lifetime, and expansion that the pressure solve turns into billowing and blast. | `gas/combustion.py` |
 | Pressure | Conjugate gradients with a multigrid V-cycle preconditioner (MGPCG) on the sparse tiles: about 7 to 10 iterations whatever the grid size. Coarse levels are sparse tile grids too. | `gas/pressure.py` |
 | Boundaries | Closed sides are walls, open sides let gas leave; the outer layer of the active region is open air (pressure 0), so the solve and the velocity update always see the same faces. | `gas/ops.py` |
 | Sources | Spheres and boxes (posable, so they can ride on rigid bodies), "max" or "add" emission, moving Perlin noise, start and end frames. | `gas/sources.py` |
@@ -20,6 +21,19 @@ Code: `src/orrunfx/gas/` (engine) and `src/orrunfx/solvers/gas.py` (the adapter 
 
 Everything runs on the RTX GPU or the CPU from the same kernels. Kernels only gather (no float atomics), so
 a re-run gives the same voxels bit for bit, in fast mode too.
+
+### Coupling
+
+| Rule (`scene.coupling`) | Effect |
+| --- | --- |
+| `{"source": "rigid", "target": "gas", "mode": "one_way"}` (or `"anim"`) | Boxes are solid to the gas; the faces around them move with the box (moving and spinning), so a falling crate pushes smoke aside and leaves a wake. |
+| `{"source": "rigid", "target": "gas", "mode": "lagged"}` | Also the gas pushes back: quadratic air drag, 1/2 rho Cd A v^2, from the gas velocity around each box and the air density at its temperature (hot air is thinner). Capped so a light body never overshoots the gas speed in one handover. A jet lifts a 2 g chip; a 6 kg block falls through it. |
+| `{"source": "gas", "target": "cloth", "mode": "field"}` | Cloth (VBD backend) feels the moving air: per-triangle drag against the sampled gas velocity, wind included. `cloth_backend: auto` picks VBD for such scenes. |
+
+`GasSource.attach_to` names a rigid or animated box: the source rides on it (centre is an offset in the box's
+frame) and pushes gas with the box's velocity and spin, so burning wreckage trails smoke. `GasDomain.wind`
+is a uniform background air velocity: stored velocities are relative to it, so still air far from any smoke
+blows with it, solids hold it back, and VDB velocity includes it.
 
 ### On the shared clock
 
@@ -36,7 +50,8 @@ reaction and a large-scale wind force; nothing in the grid, advection or pressur
 ## Scene objects
 
 - `GasDomain`: the box of air, voxel size, closed sides (`-z` is the ground), ambient temperature, buoyancy,
-  smoke weight, vorticity, dissipation, cooling, wind, CFL and the most steps per frame.
+  smoke weight, vorticity, dissipation, cooling, wind, CFL and the most steps per frame; combustion
+  (ignition, burn rate, heat, max temperature, soot, flame lifetime, expansion) and turbulence (strength, size).
 - `GasSource`: shape, centre, size, density, temperature (kelvin above ambient), fuel, velocity, mode,
   noise, start and end frames.
 
@@ -65,10 +80,10 @@ upres trained on our own sims, NanoVDB quantized caches, and art direction with 
 
 ## Phases
 
-1. **Gas core (this PR):** sparse grid, advection, buoyancy, vorticity, MGPCG pressure, sources, VDB export.
-2. **Combustion:** fuel, burn, flame, heat release, expansion, soot.
-3. **Coupling:** rigid bodies and colliders push the gas; gas pushes light debris; sources ride on bodies;
-   debris and cloth sample the gas velocity.
+1. **Gas core (PR 77):** sparse grid, advection, buoyancy, vorticity, MGPCG pressure, sources, VDB export.
+2. **Combustion (built):** fuel, burn, flame, heat release, expansion, soot, turbulence.
+3. **Coupling (built):** rigid and animated boxes push the gas; gas drags debris; sources ride on bodies;
+   domain wind; cloth samples the gas velocity. Mesh colliders (characters) and ZOZO cloth in gas come later.
 4. **Preset nodes:** campfire, torch, explosion, smoke trail, thruster, spell bursts, as node-graph presets
    with MCP commands.
 5. **Look:** Blender/Cycles pyro shading (blackbody flame, soot scattering), look test on the RTX 4090.

@@ -53,6 +53,7 @@ class Source:
     noise_size: float = 0.25
     active: bool = True
     seed: int = 0
+    attach: str = ""  # body it rides on (the adapter moves it)
 
     def bounds(self) -> tuple[np.ndarray, np.ndarray]:
         p = np.array(self.transform[:3], dtype=np.float64)
@@ -71,7 +72,7 @@ class GasSettings:
     buoyancy: float = 1.0
     smoke_weight: float = 0.0
     vorticity: float = 0.3
-    wind: tuple = (0.0, 0.0, 0.0)
+    wind: tuple = (0.0, 0.0, 0.0)  # background air velocity [m/s]; everything is carried by it
     pad: int = 1  # tiles kept active around busy ones
     pressure_tolerance: float = 1.0e-4
     pressure_iterations: int = 200
@@ -84,7 +85,8 @@ class GasSolver:
     def __init__(self, settings: GasSettings, channels: list[Channel] | None = None, device: str = "cpu"):
         self.s = settings
         self.device = device
-        self.grid = TileGrid(settings.lo, settings.hi, settings.dx, device=device, capacity=64, closed=settings.closed)
+        self.grid = TileGrid(settings.lo, settings.hi, settings.dx, device=device, capacity=64, closed=settings.closed,
+                             wind=settings.wind)
         g = self.grid
         self.channels: dict[str, Channel] = {}
         for name in ("u", "v", "w", "u2", "v2", "w2", "solid", "su", "sv", "sw", "pressure", "rhs", "expansion", "tmp_a", "tmp_b",
@@ -234,9 +236,8 @@ class GasSolver:
                 temp.zero_()
             if "density" not in self.channels:
                 dens.zero_()
-            lift = s.buoyancy / max(s.ambient, 1.0)
-            wp.launch(ops.k_buoyancy, n, [g.view, temp, dens, g["u"], g["v"], g["w"], wp.vec3(*s.gravity), lift,
-                                          s.smoke_weight, dt], device=d)
+            wp.launch(ops.k_buoyancy, n, [g.view, temp, dens, g["u"], g["v"], g["w"], wp.vec3(*s.gravity),
+                                          max(s.ambient, 1.0), s.buoyancy, s.smoke_weight, dt], device=d)
         if s.vorticity > 0.0:
             self._confinement_mask()
             wp.launch(ops.k_curl, n, [g.view, g["u"], g["v"], g["w"], g["cx"], g["cy"], g["cz"], g["cmag"]], device=d)

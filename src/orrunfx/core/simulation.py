@@ -48,6 +48,8 @@ def resolve_cloth_backend(scene: Scene, requested: str | None = None) -> str:
         return backend
     from ..solvers.cloth_zozo import available
 
+    if any(r["target"] == "cloth" and r.get("mode") == "field" for r in scene.coupling):
+        return "vbd"  # gas and wind blowing on cloth: the VBD backend samples them (ZOZO does not yet)
     sources = {r["source"] for r in scene.coupling if r["target"] == "cloth"}
     two_way = any(o.solver in sources and not isinstance(o, AnimatedBox) for o in scene.colliders())
     return "zozo" if available()[0] and not two_way else "vbd"
@@ -97,6 +99,10 @@ class Simulation:
                 solvers["cloth"] = ZozoClothSolver(substeps=cloth_substeps)
             else:
                 solvers["cloth"] = ClothSolver(substeps=cloth_substeps, backend=cloth_backend)
+        if getattr(scene, "characters", None):
+            from ..solvers.character import CharacterSolver
+
+            solvers["character"] = CharacterSolver()
         if scene.gas_domains:
             from ..solvers.gas import GasDomainSolver
 

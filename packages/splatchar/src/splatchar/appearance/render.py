@@ -14,6 +14,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from ..skinning import euler_xyz  # noqa: F401  (moved to the core; kept importable here)
 from ..splats import SplatSet, pose, quat_to_matrix, triangle_frames
 from .camera import Camera
 from .lighting import Lighting
@@ -98,13 +99,6 @@ def shading_basis(cam: Camera, v: SplatView, roughness, specular, lighting: Ligh
 
 
 # ---------------------------------------------------------------- posing a character
-def euler_xyz(deg) -> np.ndarray:
-    from ..skinning import axis_angle
-
-    ax, ay, az = np.radians(np.asarray(deg, np.float64))
-    return axis_angle([0, 0, 1], az) @ axis_angle([0, 1, 0], ay) @ axis_angle([1, 0, 0], ax)
-
-
 def pose_points(ch, pose_spec: dict | None) -> np.ndarray | None:
     """Posed body points of a Character from {joint name: [x, y, z] degrees} (joint-local
     XYZ Euler on top of the rest pose), or None for the rest pose."""

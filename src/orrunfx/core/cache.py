@@ -3,7 +3,8 @@
 
 Phase 1 writes USDA directly so there is no dependency on the USD libraries;
 Blender, Houdini and usdview all open it. Rigid bodies become animated Cube
-xforms, the fluid becomes an animated Points prim.
+xforms, the fluid becomes an animated Points prim, a character's simulated skin an animated
+Mesh on its body mesh's topology.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ class CacheRecorder:
     def __init__(self):
         self.frames: list[dict] = []
         self.fps = 24.0
+        self.faces: dict = {}  # character name -> (face_counts, face_indices) or None
 
     def clear(self) -> None:
         self.frames = []
@@ -28,6 +30,10 @@ class CacheRecorder:
             f["bodies"] = sim.solvers["rigid"].body_transforms().copy()
         if "fluid" in sim.solvers:
             f["points"] = sim.solvers["fluid"].positions().copy()
+        if "character" in sim.solvers:
+            ch = sim.solvers["character"]
+            f["skins"] = {r.obj.name: ch.skin_mesh(r.obj.name)[0].astype(np.float32) for r in ch.runs}
+            self.faces = {r.obj.name: ch.skin_faces(r.obj.name) for r in ch.runs}
         if self.frames and self.frames[-1]["frame"] == f["frame"]:
             self.frames[-1] = f
         else:
@@ -101,6 +107,9 @@ class CacheRecorder:
                 '        uniform token widths:interpolation = "constant"',
                 "    }",
             ]
+        names = list(dict.fromkeys(n for f in self.frames for n in f.get("skins", {})))
+        for name, ident in zip(names, _unique_idents([f"{n}_skin" for n in names]), strict=True):
+            out += _skin_prim(name, ident, [f for f in self.frames if name in f.get("skins", {})], self.faces.get(name))
         out.append("}")
         p.write_text("\n".join(out) + "\n", encoding="utf-8")
         return {"path": str(p), "frames": len(self.frames), "start": start, "end": end}
@@ -162,6 +171,31 @@ class CacheRecorder:
             out.append("    }")
             body += len(fr.pieces)
         return out
+def _skin_prim(name: str, ident: str, frames: list[dict], faces) -> list[str]:
+    """A character's skin: an animated Mesh with the body's faces, or Points for a meshless skin sheet."""
+    pts = [f"            {f['frame']}: [{', '.join(f'({_p(x)})' for x in f['skins'][name])}]," for f in frames]
+    head = [f'    def {"Mesh" if faces is not None else "Points"} "{ident}" (',
+            f'        customData = {{string orrunfx = "character"; string character = {_str(name)}}}',
+            "    )", "    {"]  # fmt: skip
+    if faces is not None:
+        counts, indices = faces
+        head += [
+            f"        int[] faceVertexCounts = [{', '.join(str(int(c)) for c in counts)}]",
+            f"        int[] faceVertexIndices = [{', '.join(str(int(i)) for i in indices)}]",
+            '        uniform token subdivisionScheme = "none"',
+        ]
+    else:
+        head += ["        float[] widths = [0.004]", '        uniform token widths:interpolation = "constant"']
+    return [*head, "        point3f[] points.timeSamples = {", *pts, "        }", "    }"]
+
+
+def _str(text: str) -> str:
+    return '"' + text.replace("\\", "\\\\").replace('"', '\\"').replace("\n", " ") + '"'
+
+
+def _p(a) -> str:
+    # skin moves by fractions of a millimetre: 7 significant digits keep 1 micrometre at 2 m
+    return ", ".join(f"{float(x):.7g}" for x in a)
 
 
 def _v(a) -> str:

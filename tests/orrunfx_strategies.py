@@ -66,8 +66,11 @@ def kind_params(kind: str) -> st.SearchStrategy:
 # -- command calls ------------------------------------------------------------------------
 # commands that write files, run Blender or download (fuzzed with real files elsewhere, or not at all:
 # acoustics_fetch_steam_audio downloads 180 MB and acoustics_export_blend starts Blender)
+# character commands read and write package files or run long benchmarks; the safe ones stay fuzzed
+_CHAR_SAFE = ("char_skin", "char_joint_ranges", "char_flesh_settings", "char_list_commands")
 FILE_COMMANDS = ("save_scene", "load_scene", "export_cache", "acoustics_fetch_steam_audio", "acoustics_export_blend",
-                 "acoustics_bake", "acoustics_convolve")
+                 "acoustics_bake", "acoustics_convolve",
+                 *(c for c in COMMANDS if c.startswith("char_") and c not in _CHAR_SAFE))
 
 
 @st.composite

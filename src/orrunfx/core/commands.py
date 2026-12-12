@@ -28,12 +28,14 @@ from ..audio.commands import (
     AudioCommands,
 )
 from ..audio.modal.commands import SOUND_COMMANDS, SoundCommands
+from ..character.commands import CHAR_COMMANDS, CharacterCommands
 from ..scene import presets
 from ..cloth import materials
 from ..scene.scene import (
     AnimatedBox,
     Attachment,
     Breakable,
+    Character,
     FluidBlock,
     Garment,
     Hardware,
@@ -45,6 +47,7 @@ from ..scene.scene import (
     MeshCollider,
     Snap,
     animated_box_from_dict,
+    character_from_dict,
     garment_from_dict,
     hardware_from_dict,
     retry_sharing,
@@ -67,13 +70,14 @@ KINDS = {
     "animated_box": AnimatedBox,
     "mesh_collider": MeshCollider,
     "snap": Snap,
+    "character": Character,
 }
 # kinds whose parameters hold nested objects (panels, seams, keyframes)
 SCENE_SOLVERS = ("cloth", "anim")  # solvers whose coupling rules live in the scene, not the graph
-CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider", "snap")  # scene objects outside the node graph (for now)
+CLOTH_KINDS = ("garment", "strap", "hardware", "animated_box", "mesh_collider", "snap", "character")  # scene objects outside the node graph (for now)
 _BUILDERS = {
     "garment": garment_from_dict, "animated_box": animated_box_from_dict, "hardware": hardware_from_dict,
-    "mesh_collider": mesh_collider_from_dict,
+    "mesh_collider": mesh_collider_from_dict, "character": character_from_dict,
 }  # fmt: skip
 PRESETS = presets.PRESETS
 UNDO_LIMIT = 200
@@ -239,7 +243,7 @@ def _validate_box(kind: str, values: dict) -> None:
         raise CommandError(f"hi {list(hi)} must be above lo {list(lo)} on every axis")
 
 
-class Engine(SoundCommands, AudioCommands):
+class Engine(SoundCommands, AudioCommands, CharacterCommands):
     """Holds one scene and, once built, its running simulation.
 
     Every command that changes the scene is undoable: the engine keeps the
@@ -259,12 +263,16 @@ class Engine(SoundCommands, AudioCommands):
         self._valid: set = set()  # objects already validated (see validate.validate_scene)
         self.autosave_path: Path | None = None
         self._autosaved_at = 0.0
+        # who is changing the scene: "" for the artist, "Agent" while the app runs an agent's command, so
+        # the shared undo history says which steps an agent made ("Agent: set density")
+        self.actor = ""
         self._geo_cache: dict = {}  # cooks for inspecting nodes (spreadsheet, display flag), apart from the scene's
         self._geo_lock = threading.Lock()
 
     # -- undo -----------------------------------------------------------------------
     def _checkpoint(self, label: str) -> None:
-        self._undo.append((label, self._before if self._before is not None else _freeze(self.scene)))
+        self._undo.append((f"{self.actor}: {label}" if self.actor else label,
+                           self._before if self._before is not None else _freeze(self.scene)))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
 
@@ -301,7 +309,8 @@ class Engine(SoundCommands, AudioCommands):
                 verify(cooked)
         except G.GraphError as e:
             raise CommandError(str(e)) from None
-        self._undo.append((label, self._before if self._before is not None else _freeze(self.scene)))
+        self._undo.append((f"{self.actor}: {label}" if self.actor else label,
+                           self._before if self._before is not None else _freeze(self.scene)))
         del self._undo[:-UNDO_LIMIT]
         self._redo.clear()
         # Publish a new scene object instead of changing the old one in place: the UI thread may be
@@ -482,6 +491,11 @@ class Engine(SoundCommands, AudioCommands):
         animated_box (half_extents, keys: [{time, position, rotation}]);
         mesh_collider (source: a USD file, prim, start, position, friction; or points and triangles) - see
         import_character for InsideOut characters;
+        character (package: the root USD layer of a character package from the char_* commands; keys:
+        [{time, pose: {joint: [x, y, z] degrees}}] to animate the skeleton, none = rest pose; tier hero |
+        background | crowd | far; flesh: solver settings to override, see char_flesh_settings; position;
+        output mesh | surfels, the final look) -
+        bones, muscles, fat and sliding skin, read back with char_skin and cached by export_cache;
         snap (a, a_where, b, b_where: two points that join, e.g. a garment's "panel:edge:k" or a strap's
         "end", b may be a hardware piece; engage_time in s, or omit it and the snap shuts when its halves
         come within distance; release_time opens it again; zozo).
@@ -1072,7 +1086,8 @@ class Engine(SoundCommands, AudioCommands):
 
     @_guarded(mutates=False)
     def export_cache(self, path: str) -> dict:
-        """Write recorded frames as USD (.usda): rigid bodies as xforms, fluid as points."""
+        """Write recorded frames as USD (.usda): rigid bodies as xforms, fluid as points, each character's
+        simulated skin as an animated mesh (or points for a meshless skin sheet)."""
         if not self.recorder or not self.recorder.frames:
             raise CommandError("nothing recorded; call start_recording before step")
         p = _path(path)
@@ -1208,12 +1223,21 @@ def _check_materials(obj) -> None:
         from ..solvers.cloth_zozo import body_frames
 
         body_frames(obj)  # reads the USD now, so a bad file or prim is reported here, not at build
+    elif isinstance(obj, Character):
+        from ..character import available
+
+        if not available():
+            raise ValueError("characters need the character core: pip install ./packages/splatchar")
+        V.check_character(obj)
+        from ..solvers.character import check_character
+
+        check_character(obj)  # reads the package now, so a bad file or joint name is reported here
 
 
 # Commands exposed to front ends and agents, in display order.
 # the sound commands keep the same contract as every other command: refusals are CommandErrors and
 # anything unexpected becomes an InternalError that names the command
-for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS):
+for _name in (*SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS):
     setattr(Engine, _name, _guarded(mutates=False)(getattr(Engine, _name)))
 
 COMMANDS = [
@@ -1224,5 +1248,5 @@ COMMANDS = [
     "remove_coupling", "describe_node_types", "describe_graph", "graph_status", "create_node", "delete_node",
     "get_node", "set_node_param", "connect", "disconnect", "set_node_layout", "describe_geometry", "get_geometry",
     "undo", "redo", "get_history", "describe_params", "add_marker", "remove_marker", "list_markers",
-    *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS,
+    *SOUND_COMMANDS, *ACOUSTICS_COMMANDS, *FOLEY_COMMANDS, *VOICE_COMMANDS, *ASSEMBLY_COMMANDS, *CHAR_COMMANDS,
 ]  # fmt: skip
