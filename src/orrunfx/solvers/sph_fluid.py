@@ -17,7 +17,7 @@ import math
 import numpy as np
 import warp as wp
 
-from ..coupling.interfaces import BoxColliders, ForceBatch
+from ..coupling.interfaces import BoxColliders, ForceBatch, MeshColliders
 from ..scene.scene import Scene
 
 # Fast or bit-exact re-runs on GPU is chosen per scene; core/determinism.py sets this module's option.
@@ -178,6 +178,38 @@ def k_integrate(
 
 
 @wp.kernel
+def k_mesh_collide(x: wp.array[wp.vec3], v: wp.array[wp.vec3], mesh: wp.uint64, r: float, mu: float):
+    """Keep particles outside a deforming mesh (a character's skin), one way: the particle leaves the surface
+    with the skin's velocity along the normal and keeps its slide, less Coulomb friction."""
+    i = wp.tid()
+    p = x[i]
+    res = wp.mesh_query_point_sign_normal(mesh, p, 4.0 * r)
+    if not res.result:
+        return
+    cp = wp.mesh_eval_position(mesh, res.face, res.u, res.v)
+    d = p - cp
+    dist = wp.length(d)
+    n = wp.normalize(wp.mesh_eval_face_normal(mesh, res.face))
+    if res.sign < 0.0:
+        dist = -dist
+    elif dist > 1.0e-9:
+        n = d / dist
+    if dist >= r:
+        return
+    x[i] = cp + n * r
+    vs = wp.mesh_eval_velocity(mesh, res.face, res.u, res.v)
+    vr = v[i] - vs
+    vn = wp.dot(vr, n)
+    if vn < 0.0:
+        vt = vr - vn * n
+        lt = wp.length(vt)
+        slow = wp.max(0.0, lt + mu * vn)  # vn < 0: friction takes mu * |vn| off the slide
+        if lt > 1.0e-9:
+            vt = vt * (slow / lt)
+        v[i] = vs + vt
+
+
+@wp.kernel
 def k_box_collide(
     x: wp.array[wp.vec3], v: wp.array[wp.vec3], mass: float, inv_dt: float, r: float,
     count: int, xf: wp.array[wp.transform], he: wp.array[wp.vec3], bv: wp.array[wp.spatial_vector],
@@ -262,6 +294,7 @@ class SPHFluidSolver:
         self._hits: dict[str, wp.array] = {}
         self._inf_mass: dict[str, wp.array] = {}
         self._out: dict[str, ForceBatch] = {}
+        self._meshes: dict[str, MeshColliders] = {}  # deforming bodies (characters), one way
 
     def build(self, scene: Scene, device: str) -> None:
         self.device = device
@@ -394,6 +427,8 @@ class SPHFluidSolver:
                 device=d,
             )
             self._reactions[src] = (f, t, k + 1)
+        for m in self._meshes.values():
+            wp.launch(k_mesh_collide, self.n, [self.x, self.v, m.mesh.id, self.radius, m.friction], device=d)
 
     def graph_safe(self) -> bool:
         """A frame of this solver can be captured and replayed: no host reads, fixed buffers."""
@@ -411,7 +446,10 @@ class SPHFluidSolver:
         }
 
     # -- coupling ------------------------------------------------------------
-    def set_colliders(self, source: str, colliders: BoxColliders) -> None:
+    def set_colliders(self, source: str, colliders: BoxColliders | MeshColliders) -> None:
+        if isinstance(colliders, MeshColliders):
+            self._meshes[source] = colliders
+            return
         self._colliders[source] = colliders
         if source not in self._reactions:
             z = lambda: wp.zeros(colliders.count, dtype=wp.vec3, device=self.device)  # noqa: E731

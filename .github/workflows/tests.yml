@@ -263,7 +263,7 @@ jobs:
       - name: Install
         run: python -m pip install -e ./packages/splatchar -e ".[dev,zozo]"
       - name: ZOZO tests
-        run: python -m pytest -q --reruns 1 --timeout=900 -m zozo tests/cloth tests/solvers  # ZOZO tests live here; tests/app needs Qt libs these jobs lack
+        run: python -m pytest -q --reruns 1 --timeout=900 -m zozo tests/cloth tests/solvers tests/character  # ZOZO tests live here; tests/app needs Qt libs these jobs lack
 
   blender:
     # Final renders go through Blender: build a scene from a small cache and render a frame with Cycles

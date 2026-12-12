@@ -39,6 +39,12 @@ def check_choice(value: Any, options, what: str) -> Any:
     return value
 
 
+def check_number(value: Any, what: str, lo: float, hi: float) -> float:
+    if not is_number(value) or not lo <= value <= hi:
+        raise ValueError(f"{what} must be a number from {lo:g} to {hi:g}, got {value!r}")
+    return value
+
+
 def check_name(name: Any) -> str:
     if not isinstance(name, str) or not name.strip():
         raise ValueError(f"a name must be non-empty text, got {name!r}")
