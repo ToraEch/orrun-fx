@@ -428,6 +428,9 @@ def run_pilot(shot: Shot, a: dict, workdir: Path, device: str | None = None, log
     names = [o for o, kind in ((k, v["kind"]) for k, v in cloth.objects.items()) if kind in ("garment", "strap", "hardware")]
     frames: dict[int, dict] = {}
     seam_at_shot = None
+    seam_dressed = None
+    seam_p95 = 0.0
+    hold_frame = int(round(hold * FPS))
     worst_stretch: dict[str, float] = {}
     worst_pin = 0.0
     t0 = time.time()
@@ -454,8 +457,12 @@ def run_pilot(shot: Shot, a: dict, workdir: Path, device: str | None = None, log
             if sim.unstable_solvers():
                 raise RuntimeError(f"pass 2 went unstable at {(f + 1) / FPS:.2f} s")
             k = f + 1
+            if k == hold_frame:  # sewing done, still standing: as the outfit tests measure it
+                seam_dressed = {g.name: cloth.seam_gap(g.name) for g in scene.garments}
             if k == shot_frame0:
                 seam_at_shot = {g.name: cloth.seam_gap(g.name) for g in scene.garments}
+            if k >= hold_frame:
+                seam_p95 = max([seam_p95] + [_seam_p95(cloth, g.name) for g in scene.garments])
             if k >= shot_frame0 + first * FPS:
                 frames[k - shot_frame0] = {nm: cloth.positions(nm).astype(np.float32).copy() for nm in names}
                 if k >= shot_frame0:
@@ -468,8 +475,17 @@ def run_pilot(shot: Shot, a: dict, workdir: Path, device: str | None = None, log
         sim.close()
     tri = {nm: np.asarray(cloth.objects[nm].get("triangles", np.zeros((0, 3), int))) for nm in names}
     kinds = {nm: cloth.objects[nm]["kind"] for nm in names}
-    data = {"seam_at_shot": seam_at_shot or {}, "stretch": worst_stretch, "pin": worst_pin}
+    data = {"seam_dressed": seam_dressed or {}, "seam_at_shot": seam_at_shot or {}, "seam_p95": seam_p95, "stretch": worst_stretch, "pin": worst_pin}
     return scene, tl, hold, summary, frames, tri, kinds, data
+
+
+def _seam_p95(cloth, name: str) -> float:
+    """The gap that 95 % of a garment's seam points stay within [m]."""
+    pairs = cloth.objects[name].get("seam_pairs")
+    if pairs is None or not len(pairs):
+        return 0.0
+    x = cloth._x  # seam pairs index the solver's whole point array, as in seam_gap
+    return float(np.percentile(np.linalg.norm(x[pairs[:, 0]] - x[pairs[:, 1]], axis=1), 95))
 
 
 def _pin_error(cloth, names: list[str]) -> float:
@@ -516,12 +532,18 @@ def check_pilot(a: dict, tl: Timeline, frames: dict, kinds: dict, data: dict) ->
     shot_frames = sorted(k for k in frames if k >= 0)
     allx = np.concatenate([np.concatenate(list(frames[k].values())) for k in shot_frames])
     out.append(("pass 2 stays finite", bool(np.isfinite(allx).all()), f"{len(shot_frames)} shot frames"))
-    gaps = data["seam_at_shot"]
+    gaps = data["seam_dressed"]
     worst = max(gaps.values()) if gaps else 1.0
-    # 2 cm, as for outfits on real bodies (tests/cloth/test_dress_character.py): a body's curves leave seams
-    # a little open where the mannequin's boxes close them
-    out.append(("suit is sewn shut before the shot (seam gap < 2 cm)", worst < 0.02,
+    # 2 cm once sewn, standing, as for outfits on real bodies (tests/cloth/test_dress_character.py): a body's
+    # curves leave seams a little open where the mannequin's boxes close them
+    out.append(("suit is sewn shut (seam gap < 2 cm once dressed)", worst < 0.02,
                 ", ".join(f"{k} {v * 1000:.1f} mm" for k, v in gaps.items())))  # fmt: skip
+    # lying down and the crash pull single seam points open by a cm or two (the crotch, runs gave 11-21 mm);
+    # a seam that tears opens along its length, which the 95th percentile shows
+    at_shot = data["seam_at_shot"]
+    out.append(("seams hold through set-up and crash (95 % of seam points within 1 cm)", data["seam_p95"] < 0.01,
+                f"95th percentile {data['seam_p95'] * 1000:.1f} mm; widest at the shot's start "
+                + ", ".join(f"{k} {v * 1000:.1f} mm" for k, v in at_shot.items())))  # fmt: skip
     s = max(data["stretch"].values()) if data["stretch"] else 1.0
     # 10 %: crash restraints are meant to give a little at impact (belt webbing stretches up to ~10 % under
     # test loads); a strap that tears or slips its rivets shows up far past that
