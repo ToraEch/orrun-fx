@@ -48,6 +48,11 @@ TOKENS = {
     # solver colours (outliner icons, cache lanes, viewport)
     "solver.rigid": "#c9a7ff",
     "solver.fluid": "#4cc2ff",
+    # character pipelines (orrun-fx): the Poly and Splat workspaces, their tabs, output cards and outliner rows
+    "pipe.poly": "#5fd4b4",
+    "pipe.splat": "#f59ac8",
+    "pipe.poly.soft": "rgba(95, 212, 180, 0.10)",
+    "pipe.splat.soft": "rgba(245, 154, 200, 0.10)",
     # viewport (space_view3d)
     "vp.top": "#3d3d3d",  # .back
     "vp.bottom": "#303030",  # .back_grad
@@ -88,7 +93,7 @@ TOKENS = {
 # large or bold labels and for non-text UI parts such as focus rings.
 CONTRAST_PAIRS = [
     (fg, bg, 4.5)
-    for fg in ("text", "text.dim", "text.faint", "active", "solver.rigid", "solver.fluid",
+    for fg in ("text", "text.dim", "text.faint", "active", "solver.rigid", "solver.fluid", "pipe.poly", "pipe.splat",
                "state.cooking", "state.cached", "state.warning", "state.error")
     for bg in ("bg.app", "bg.panel", "bg.raised", "bg.input", "bg.tool")
 ] + [
@@ -140,6 +145,22 @@ QToolButton#tab {{ background: {t["bg.tab"]}; border: none; color: {t["text.dim"
 QToolButton#tab:hover {{ color: {t["text"]}; }}
 QToolButton#tab:checked {{ background: {t["bg.tab.active"]}; color: {t["text.hi"]}; }}
 QToolButton#tab:disabled {{ color: {t["text.disabled"]}; }}
+QToolButton#tab[pipeline="poly"]:checked {{ border-bottom: 2px solid {t["pipe.poly"]}; padding-bottom: 3px; }}
+QToolButton#tab[pipeline="splat"]:checked {{ border-bottom: 2px solid {t["pipe.splat"]}; padding-bottom: 3px; }}
+QFrame#tabGroup {{ background: {t["border"]}; max-width: 1px; min-width: 1px; margin: 7px 6px 5px 6px; }}
+QLabel#tabGroupLabel {{ color: {t["text.faint"]}; font-size: {t["size.xs"]}px; padding: 0 2px 6px 0; }}
+QLabel#pipeChip {{ border-radius: {r}px; padding: 1px 6px; font-size: {t["size.xs"]}px; font-weight: 600; }}
+QLabel#pipeChip[pipeline="poly"] {{ color: {t["pipe.poly"]}; background: {t["pipe.poly.soft"]}; }}
+QLabel#pipeChip[pipeline="splat"] {{ color: {t["pipe.splat"]}; background: {t["pipe.splat.soft"]}; }}
+
+/* character area: one output card per pipeline, the lit one belongs to the workspace you are in */
+QFrame#outputCard {{ background: {t["bg.raised"]}; border: 1px solid transparent; border-left: 3px solid {t["border.strong"]};
+    border-radius: {r}px; }}
+QFrame#outputCard[lit="true"][pipeline="poly"] {{ border-left-color: {t["pipe.poly"]}; background: {t["bg.hover"]}; }}
+QFrame#outputCard[lit="true"][pipeline="splat"] {{ border-left-color: {t["pipe.splat"]}; background: {t["bg.hover"]}; }}
+QLabel#cardTitle {{ font-weight: 600; }}
+QFrame#emptyState {{ background: {t["bg.raised"]}; border-radius: {ra}px; }}
+QFrame#viewportHint {{ background: rgba(22, 22, 22, 0.82); border: 1px solid {t["border"]}; border-radius: {ra}px; }}
 
 /* menus and tooltips (wcol_menu_back, wcol_menu_item, wcol_tooltip) */
 QMenu {{ background: {t["bg.input"]}; border: 1px solid {t["border"]}; border-radius: {r}px; padding: 4px; }}

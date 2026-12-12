@@ -85,6 +85,14 @@ def _handler(files: Files):
     return H
 
 
+@pytest.fixture(autouse=True)
+def no_real_hf_login(tmp_path_factory, monkeypatch):
+    """Never let a test see the machine's own Hugging Face login: on a self-hosted runner it is real, and
+    an assertion that shows it would print it into a public CI log."""
+    monkeypatch.delenv("HF_TOKEN", raising=False)
+    monkeypatch.setenv("HF_TOKEN_PATH", str(tmp_path_factory.mktemp("no-hf-login") / "token"))
+
+
 @pytest.fixture
 def server():
     files = Files()

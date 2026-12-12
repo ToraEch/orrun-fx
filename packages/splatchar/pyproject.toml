@@ -1,0 +1,43 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "splatchar"
+version = "0.1.0"
+description = "Anatomical Gaussian-splat characters: bones, muscles, fat and skin, with splats on the skin"
+readme = "README.md"
+license = "GPL-3.0-or-later"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy>=1.26",
+    "usd-core>=26.3",  # 26.03 added the ParticleField3DGaussianSplat schema
+    "pillow>=10",  # image files for captures, renders and condition maps
+]
+
+[project.optional-dependencies]
+mcp = ["mcp>=2.0,<3"]
+gpu = ["warp-lang>=1.10"]
+spike = ["scipy>=1.11"]  # surface coverage metrics; renders also need torch (CUDA) and gsplat
+splat = ["torch>=2.4", "gsplat>=1.5"]  # appearance fitting on the GPU; the RunPod image has both
+dev = ["pytest>=8", "ruff>=0.6", "mcp>=2.0,<3", "scipy>=1.11", "warp-lang>=1.10"]  # Warp runs the sim tests on CPU in CI
+
+[project.scripts]
+splatchar = "splatchar.cli:main"
+splatchar-mcp = "splatchar.mcp_server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+splatchar = ["data/*.json"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 120
+target-version = "py311"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]

@@ -548,3 +548,14 @@ def test_a_path_that_is_not_a_readable_file_is_a_command_error(path):
     # the fuzz test found these on Windows: a folder, a name the system refuses, a NUL in the name
     with pytest.raises(CommandError):
         Engine().foley_spot(path)
+
+
+def test_unreadable_events_path_is_a_clear_error(tmp_path):
+    # the command fuzzer found ":" (refused by Windows) and "." (a folder) crashing foley_spot
+    from orrunfx.audio.foley.spotting import SpottingError, load_events
+
+    with pytest.raises(SpottingError):
+        load_events(tmp_path)  # a folder
+    (tmp_path / "bin.json").write_bytes(b"\xff\xfe\x00bad")
+    with pytest.raises(SpottingError):
+        load_events(tmp_path / "bin.json")

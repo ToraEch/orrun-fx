@@ -1,0 +1,1169 @@
+{
+ "panel": [
+  {
+   "tool": "model_new",
+   "args": {
+    "path": "{out}/panel.splatmodel.json",
+    "name": "panel"
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/panel.splatmodel.json",
+    "id": "plate",
+    "node": {
+     "kind": "box",
+     "size": [
+      0.3,
+      0.2,
+      0.02
+     ],
+     "round": 0.002
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/panel.splatmodel.json",
+    "id": "slot",
+    "node": {
+     "kind": "box",
+     "size": [
+      0.12,
+      0.03,
+      0.05
+     ],
+     "round": 0.012,
+     "transform": {
+      "translate": [
+       -0.05,
+       0.05,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/panel.splatmodel.json",
+    "id": "hole",
+    "node": {
+     "kind": "cylinder",
+     "radius": 0.03,
+     "height": 0.05,
+     "transform": {
+      "translate": [
+       0.08,
+       0.03,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/panel.splatmodel.json",
+    "id": "hex",
+    "node": {
+     "kind": "profile",
+     "points": [
+      [
+       0.025,
+       0.0
+      ],
+      [
+       0.0125000000259071,
+       0.021650635079653497
+      ],
+      [
+       -0.012499999948185805,
+       0.021650635124525905
+      ],
+      [
+       -0.025,
+       8.97448257460403e-11
+      ],
+      [
+       -0.012500000103628393,
+       -0.021650635034781086
+      ],
+      [
+       0.012499999870464506,
+       -0.02165063516939832
+      ]
+     ],
+     "depth": 0.05,
+     "transform": {
+      "translate": [
+       -0.02,
+       -0.05,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/panel.splatmodel.json",
+    "id": "cut",
+    "node": {
+     "kind": "subtract",
+     "children": [
+      "plate",
+      "slot",
+      "hole",
+      "hex"
+     ],
+     "blend": "chamfer",
+     "radius": 0.003
+    }
+   }
+  },
+  {
+   "tool": "model_check",
+   "args": {
+    "path": "{out}/panel.splatmodel.json"
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/panel.splatmodel.json",
+    "out": "{out}/panel.png",
+    "size": 448
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/panel.splatmodel.json",
+    "out": "{out}/panel_shapes.png",
+    "size": 448,
+    "by_shape": true
+   }
+  }
+ ],
+ "pipe": [
+  {
+   "tool": "model_new",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "name": "pipe"
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "tube",
+    "node": {
+     "kind": "cylinder",
+     "radius": 0.05,
+     "height": 0.4
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "flange_a",
+    "node": {
+     "kind": "cylinder",
+     "radius": 0.09,
+     "height": 0.02,
+     "round": 0.002,
+     "transform": {
+      "translate": [
+       0,
+       0,
+       0.19
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "flange_b",
+    "node": {
+     "kind": "cylinder",
+     "radius": 0.09,
+     "height": 0.02,
+     "round": 0.002,
+     "transform": {
+      "translate": [
+       0,
+       0,
+       -0.19
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "body",
+    "node": {
+     "kind": "union",
+     "children": [
+      "tube",
+      "flange_a",
+      "flange_b"
+     ],
+     "blend": "round",
+     "radius": 0.008
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "bolt_head",
+    "node": {
+     "kind": "profile",
+     "points": [
+      [
+       0.009,
+       0.0
+      ],
+      [
+       0.0045000000000000005,
+       0.007794228634059947
+      ],
+      [
+       -0.004499999999999998,
+       0.007794228634059948
+      ],
+      [
+       -0.009,
+       1.1021821192326178e-18
+      ],
+      [
+       -0.004500000000000004,
+       -0.007794228634059945
+      ],
+      [
+       0.0045000000000000005,
+       -0.007794228634059947
+      ]
+     ],
+     "depth": 0.05,
+     "round": 0.001,
+     "transform": {
+      "translate": [
+       0.072,
+       0,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "bolts",
+    "node": {
+     "kind": "radial",
+     "child": "bolt_head",
+     "count": 8,
+     "axis": 2
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "assembly",
+    "node": {
+     "kind": "union",
+     "children": [
+      "body",
+      "bolts"
+     ]
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "bore",
+    "node": {
+     "kind": "cylinder",
+     "radius": 0.042,
+     "height": 0.5
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "pipe",
+    "node": {
+     "kind": "subtract",
+     "children": [
+      "assembly",
+      "bore"
+     ],
+     "blend": "chamfer",
+     "radius": 0.003
+    }
+   }
+  },
+  {
+   "tool": "model_check",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json"
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "out": "{out}/pipe.png",
+    "size": 448
+   }
+  },
+  {
+   "tool": "model_set",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "bolt_head",
+    "changes": {
+     "depth": 0.034,
+     "transform": {
+      "translate": [
+       0.072,
+       0,
+       0.19
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "bolts_both",
+    "node": {
+     "kind": "mirror",
+     "child": "bolts",
+     "axis": 2
+    }
+   }
+  },
+  {
+   "tool": "model_set",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "id": "assembly",
+    "changes": {
+     "children": [
+      "body",
+      "bolts_both"
+     ]
+    }
+   }
+  },
+  {
+   "tool": "model_check",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json"
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/pipe.splatmodel.json",
+    "out": "{out}/pipe.png",
+    "size": 448
+   }
+  }
+ ],
+ "helmet": [
+  {
+   "tool": "model_new",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "name": "helmet"
+   }
+  },
+  {
+   "tool": "model_cage_new",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "dome",
+    "size": [
+     0.22,
+     0.26,
+     0.24
+    ],
+    "center": [
+     0,
+     0,
+     0.12
+    ],
+    "levels": 3
+   }
+  },
+  {
+   "tool": "model_cage_edit",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "dome",
+    "op": "extrude",
+    "faces": [
+     2
+    ],
+    "distance": 0.03
+   }
+  },
+  {
+   "tool": "model_cage_faces",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "dome"
+   }
+  },
+  {
+   "tool": "model_cage_edit",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "dome",
+    "op": "scale",
+    "verts": [
+     8,
+     9,
+     10,
+     11
+    ],
+    "factor": [
+     0.8,
+     1.0,
+     0.75
+    ]
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "hollow",
+    "node": {
+     "kind": "shell",
+     "child": "dome",
+     "thickness": 0.008
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "neck",
+    "node": {
+     "kind": "box",
+     "size": [
+      0.5,
+      0.5,
+      0.2
+     ],
+     "transform": {
+      "translate": [
+       0,
+       0,
+       -0.07
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "visor_cut",
+    "node": {
+     "kind": "box",
+     "size": [
+      0.16,
+      0.2,
+      0.05
+     ],
+     "round": 0.01,
+     "transform": {
+      "translate": [
+       0,
+       -0.14,
+       0.13
+      ],
+      "rotate": [
+       -10,
+       0,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "opened",
+    "node": {
+     "kind": "subtract",
+     "children": [
+      "hollow",
+      "neck",
+      "visor_cut"
+     ],
+     "blend": "chamfer",
+     "radius": 0.003
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "ear",
+    "node": {
+     "kind": "cylinder",
+     "radius": 0.035,
+     "height": 0.27,
+     "round": 0.006,
+     "transform": {
+      "translate": [
+       0,
+       0.01,
+       0.1
+      ],
+      "rotate": [
+       0,
+       90,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "helmet",
+    "node": {
+     "kind": "union",
+     "children": [
+      "opened",
+      "ear"
+     ],
+     "blend": "round",
+     "radius": 0.006
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "crest",
+    "node": {
+     "kind": "box",
+     "size": [
+      0.004,
+      0.6,
+      0.6
+     ],
+     "transform": {
+      "translate": [
+       0,
+       0,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "id": "grooved",
+    "node": {
+     "kind": "groove",
+     "children": [
+      "helmet",
+      "crest"
+     ],
+     "depth": 0.002,
+     "width": 0.002
+    }
+   }
+  },
+  {
+   "tool": "model_check",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json"
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "out": "{out}/helmet.png",
+    "size": 448
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/helmet.splatmodel.json",
+    "out": "{out}/helmet_front.png",
+    "size": 320,
+    "view": "front"
+   }
+  }
+ ],
+ "pistol_grip": [
+  {
+   "tool": "model_new",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "name": "pistol_grip"
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "grip",
+    "node": {
+     "kind": "profile",
+     "points": [
+      [
+       -0.03,
+       0.0
+      ],
+      [
+       0.012,
+       0.0
+      ],
+      [
+       -0.005,
+       -0.11
+      ],
+      [
+       -0.05,
+       -0.11
+      ]
+     ],
+     "depth": 0.03,
+     "round": 0.006,
+     "transform": {
+      "rotate": [
+       90,
+       0,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "frame",
+    "node": {
+     "kind": "box",
+     "size": [
+      0.17,
+      0.026,
+      0.03
+     ],
+     "round": 0.003,
+     "transform": {
+      "translate": [
+       0.04,
+       0,
+       0.012
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "guard",
+    "node": {
+     "kind": "torus",
+     "major": 0.022,
+     "minor": 0.004,
+     "transform": {
+      "translate": [
+       0.035,
+       0,
+       -0.008
+      ],
+      "rotate": [
+       90,
+       0,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "guard_half",
+    "node": {
+     "kind": "box",
+     "size": [
+      0.06,
+      0.02,
+      0.03
+     ],
+     "transform": {
+      "translate": [
+       0.035,
+       0,
+       -0.02
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "guard_arc",
+    "node": {
+     "kind": "intersect",
+     "children": [
+      "guard",
+      "guard_half"
+     ]
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "trigger",
+    "node": {
+     "kind": "capsule",
+     "a": [
+      0.03,
+      0,
+      -0.002
+     ],
+     "b": [
+      0.024,
+      0,
+      -0.02
+     ],
+     "radius": 0.003
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "knurl",
+    "node": {
+     "kind": "displace",
+     "child": "grip",
+     "pattern": "knurl",
+     "amplitude": 0.0006,
+     "scale": 0.003
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "panel",
+    "node": {
+     "kind": "box",
+     "size": [
+      0.08,
+      0.05,
+      0.08
+     ],
+     "transform": {
+      "translate": [
+       -0.022,
+       0,
+       -0.06
+      ],
+      "rotate": [
+       0,
+       -9,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "knurled_panel",
+    "node": {
+     "kind": "intersect",
+     "children": [
+      "knurl",
+      "panel"
+     ]
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "plain_grip",
+    "node": {
+     "kind": "subtract",
+     "children": [
+      "grip",
+      "panel"
+     ]
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "grip_done",
+    "node": {
+     "kind": "union",
+     "children": [
+      "plain_grip",
+      "knurled_panel"
+     ]
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "pistol",
+    "node": {
+     "kind": "union",
+     "children": [
+      "grip_done",
+      "frame",
+      "guard_arc",
+      "trigger"
+     ],
+     "blend": "round",
+     "radius": 0.003
+    }
+   }
+  },
+  {
+   "tool": "model_check",
+   "args": {
+    "path": "{out}/grip.splatmodel.json"
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "out": "{out}/grip.png",
+    "size": 448,
+    "view": "right"
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "out": "{out}/grip_34.png",
+    "size": 448
+   }
+  },
+  {
+   "tool": "model_set",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "id": "knurl",
+    "changes": {
+     "amplitude": 0.0005,
+     "scale": 0.005
+    }
+   }
+  },
+  {
+   "tool": "model_check",
+   "args": {
+    "path": "{out}/grip.splatmodel.json"
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/grip.splatmodel.json",
+    "out": "{out}/grip.png",
+    "size": 448,
+    "view": "front",
+    "supersample": 2
+   }
+  }
+ ],
+ "horn": [
+  {
+   "tool": "model_new",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "name": "horn"
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "id": "seg0",
+    "node": {
+     "kind": "capsule",
+     "a": [
+      0,
+      0,
+      0
+     ],
+     "b": [
+      0.02,
+      0,
+      0.06
+     ],
+     "radius": 0.032
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "id": "seg1",
+    "node": {
+     "kind": "capsule",
+     "a": [
+      0.02,
+      0,
+      0.06
+     ],
+     "b": [
+      0.06,
+      0,
+      0.11
+     ],
+     "radius": 0.021
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "id": "seg2",
+    "node": {
+     "kind": "capsule",
+     "a": [
+      0.06,
+      0,
+      0.11
+     ],
+     "b": [
+      0.12,
+      0,
+      0.14
+     ],
+     "radius": 0.014
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "id": "seg3",
+    "node": {
+     "kind": "capsule",
+     "a": [
+      0.12,
+      0,
+      0.14
+     ],
+     "b": [
+      0.18,
+      0,
+      0.13
+     ],
+     "radius": 0.008
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "id": "horn",
+    "node": {
+     "kind": "union",
+     "children": [
+      "seg0",
+      "seg1",
+      "seg2",
+      "seg3"
+     ],
+     "blend": "smooth",
+     "radius": 0.02
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "id": "ridges",
+    "node": {
+     "kind": "displace",
+     "child": "horn",
+     "pattern": "ripples",
+     "amplitude": 0.0008,
+     "scale": 0.012
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "id": "grown",
+    "node": {
+     "kind": "offset",
+     "child": "horn",
+     "amount": 0.003
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "id": "tip_zone",
+    "node": {
+     "kind": "box",
+     "size": [
+      0.12,
+      0.1,
+      0.12
+     ],
+     "transform": {
+      "translate": [
+       0.19,
+       0,
+       0.13
+      ],
+      "rotate": [
+       0,
+       -20,
+       0
+      ]
+     }
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "id": "cap",
+    "node": {
+     "kind": "intersect",
+     "children": [
+      "grown",
+      "tip_zone"
+     ],
+     "blend": "chamfer",
+     "radius": 0.0015
+    }
+   }
+  },
+  {
+   "tool": "model_add",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "id": "horn_capped",
+    "node": {
+     "kind": "union",
+     "children": [
+      "ridges",
+      "cap"
+     ]
+    }
+   }
+  },
+  {
+   "tool": "model_check",
+   "args": {
+    "path": "{out}/horn.splatmodel.json"
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "out": "{out}/horn.png",
+    "size": 448,
+    "view": "front",
+    "supersample": 2
+   }
+  },
+  {
+   "tool": "model_render",
+   "args": {
+    "path": "{out}/horn.splatmodel.json",
+    "out": "{out}/horn_shapes.png",
+    "size": 448,
+    "view": "front",
+    "by_shape": true
+   }
+  }
+ ]
+}

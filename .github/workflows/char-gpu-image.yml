@@ -1,0 +1,63 @@
+# Builds the prebuilt RunPod image (docker/gpu-runner) and pushes it to GitHub's registry
+# as ghcr.io/<owner>/splatchar-gpu-runner:latest. Pods use it automatically once it can be
+# pulled without a login (package visibility: public); until then they fall back to the
+# plain CUDA image and install everything at boot. See docs/characters/CLOUD_GPU.md.
+name: char-gpu-image
+
+on:
+  push:
+    branches: [main]
+    paths: ["packages/splatchar/pyproject.toml", "packages/splatchar/docker/gpu-runner/**", ".github/workflows/char-gpu-image.yml"]
+  pull_request:
+    paths: ["packages/splatchar/docker/gpu-runner/**", ".github/workflows/char-gpu-image.yml"]
+  schedule:
+    - cron: "17 6 * * 1"  # weekly, keeps the GitHub runner inside it current
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: char-gpu-image-${{ github.event_name == 'pull_request' && github.ref || 'main' }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Free disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        if: github.event_name != 'pull_request'
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ github.token }}
+      - id: name
+        run: echo "image=ghcr.io/$(echo '${{ github.repository_owner }}' | tr '[:upper:]' '[:lower:]')/splatchar-gpu-runner" >> "$GITHUB_OUTPUT"
+      - uses: docker/build-push-action@v6
+        with:
+          context: packages/splatchar
+          file: packages/splatchar/docker/gpu-runner/Dockerfile
+          push: ${{ github.event_name != 'pull_request' }}  # PRs only check that it builds
+          tags: |
+            ${{ steps.name.outputs.image }}:latest
+            ${{ steps.name.outputs.image }}:${{ github.sha }}
+          labels: org.opencontainers.image.source=https://github.com/${{ github.repository }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+      - name: Can pods pull it?
+        if: github.event_name != 'pull_request'
+        env:
+          IMAGE: ${{ steps.name.outputs.image }}:latest
+          PYTHONPATH: src
+        run: |
+          if python3 -m orrunfx.cloud.runpod pick-image --image "$IMAGE" | grep -q "$IMAGE"; then
+            echo "::notice::$IMAGE is public: GPU pods will use it."
+          else
+            echo "::warning::$IMAGE is private, so RunPod can't pull it. Make the package public once (package settings, Change visibility) and pods switch to it automatically."
+          fi
