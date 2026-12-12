@@ -77,19 +77,26 @@ jobs:
           UV="$PY -m uv"
           VPY="$ENV_DIR/Scripts/python.exe"
           if [ ! -x "$VPY" ]; then $UV venv -q -p 3.12 "$ENV_DIR"; fi
-          $UV pip install -q -p "$VPY" torch --index-url https://download.pytorch.org/whl/cu128
-          # gsplat's prebuilt Windows wheels are indexed per PyTorch and CUDA pair: take the newest that matches
-          TV=$("$VPY" -c 'import torch;v=torch.__version__.split("+")[0].split(".");print(v[0]+v[1])')
+          # gsplat's prebuilt Windows wheels are indexed per PyTorch and CUDA pair (docs.gsplat.studio/whl/ptXYcuZZ).
+          # Find the newest pair that has one (binary wheel only, never PyPI's JIT build, which needs the CUDA
+          # toolkit), then install the PyTorch that matches it.
+          $UV pip uninstall -q -p "$VPY" gsplat 2>/dev/null || true  # drop any earlier build, so "already installed" is never a pass
           ok=""
-          for idx in "pt${TV}cu128" "pt${TV}cu126" "pt${TV}cu124"; do
-            if $UV pip install -q -p "$VPY" gsplat --index-url "https://docs.gsplat.studio/whl/$idx" --extra-index-url https://pypi.org/simple; then
-              echo "::notice::gsplat wheel from index $idx"; ok=1; break
-            fi
+          for pt in 2.11 2.10 2.9 2.8 2.7 2.6 2.5 2.4; do
+            for cu in 128 126 124; do
+              idx="pt${pt/./}cu${cu}"
+              if $UV pip install -q -p "$VPY" gsplat --no-deps --only-binary gsplat --index-url "https://docs.gsplat.studio/whl/$idx" 2>/dev/null; then
+                ok="$idx"; break 2
+              fi
+            done
           done
-          [ -n "$ok" ] || { echo "::error::no gsplat Windows wheel for PyTorch ${TV} (cu128/126/124)"; exit 1; }
+          [ -n "$ok" ] || { echo "::error::no prebuilt gsplat Windows wheel for PyTorch 2.4 to 2.11 with CUDA 12.4 to 12.8"; exit 1; }
+          echo "::notice::gsplat wheel from index $ok (PyTorch $pt, CUDA 12.${cu#12})"
+          $UV pip install -q -p "$VPY" "torch==${pt}.*" --index-url "https://download.pytorch.org/whl/cu${cu}"
+          $UV pip install -q -p "$VPY" ninja jaxtyping rich numpy typing_extensions
           $UV pip install -q -p "$VPY" -e ".[dev]"
           echo "VPY=$VPY" >> "$GITHUB_ENV"
       - name: gsplat sees the GPU
-        run: '"$VPY" -c "import torch, gsplat; from splatchar.appearance import gsplat_backend as G; assert torch.cuda.is_available() and G.available(); print(torch.__version__, torch.version.cuda, gsplat.__version__, torch.cuda.get_device_name(0))"'
+        run: '"$VPY" -c "import torch, gsplat; from splatchar.appearance import gsplat_backend as G; from gsplat.cuda._backend import _C; assert _C is not None, \"gsplat CUDA kernels missing\"; assert torch.cuda.is_available() and G.available(); print(torch.__version__, torch.version.cuda, gsplat.__version__, torch.cuda.get_device_name(0))"'
       - name: gsplat matches the numpy reference
         run: '"$VPY" -m pytest -q tests/gpu/test_gsplat_appearance.py -k numpy_reference -rs'
