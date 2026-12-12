@@ -43,6 +43,11 @@ class SheetMaterial:
     # warp, as multiples of ``bend``: a twill, a canvas or a quilted shell folds more easily one way
     bend_weft_scale: float = 1.0
     bend_warp_scale: float = 1.0
+    # buckling (Marvelous Designer's buckling ratio): once the cloth bends past ``buckle_curvature`` [1/m]
+    # it bends on at ``buckle_ratio`` of its stiffness, so a fold that has started gives way into fine
+    # wrinkles. 1.0 is off. ZOZO only (Orrun FX's ZOZO build).
+    buckle_ratio: float = 1.0
+    buckle_curvature: float = 0.0
 
 
 @dataclass(frozen=True)

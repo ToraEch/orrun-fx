@@ -30,7 +30,7 @@ jobs:
     name: plan (docs-only? Windows runner)
     runs-on: ubuntu-latest
     outputs:
-      windows: ${{ steps.pick.outputs.windows }}
+      windows: ${{ steps.pick.outputs.windows || '"windows-latest"' }}
       code: ${{ steps.files.outputs.code }}
     steps:
       - id: files
@@ -48,6 +48,8 @@ jobs:
           fi
       - uses: actions/checkout@v4
       - id: pick
+        # Fork PRs never get the PC runner (the PC's job guard refuses them too; see packaging/runners).
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
         env:
           GH_RUNNER_PAT: ${{ secrets.GH_RUNNER_PAT }}  # empty on fork PRs, which then stay on GitHub's runners
           GH_ACTIONS_TOKEN: ${{ github.token }}
@@ -123,6 +125,8 @@ jobs:
     # Same check names as before ("windows-latest / Python 3.x"): main's branch protection requires them.
     name: windows-latest / Python ${{ matrix.python }}
     needs: where
+    # a full Windows run takes about 25 minutes; a hung test must not hold the PC's runner for GitHub's 6 hours
+    timeout-minutes: 60
     # Docs-only PRs: the steps are skipped, so a cheap Linux runner reports the required check names.
     runs-on: ${{ needs.where.outputs.code == 'true' && fromJSON(needs.where.outputs.windows) || 'ubuntu-latest' }}
     strategy:
@@ -190,7 +194,7 @@ jobs:
     if: needs.where.outputs.code == 'true'
     runs-on: ubuntu-latest
     env:
-      ZOZO_COMMIT: 950c2ff28af056ed07ce277ff2f9f6e071d9de15
+      ZOZO_COMMIT: 950c2ff28af056ed07ce277ff2f9f6e071d9de15  # keep in step with zozo-release.yml
       ORRUNFX_ZOZO_ROOT: ${{ github.workspace }}/zozo
       CARGO_TARGET_DIR: ${{ github.workspace }}/zozo/target/cpu
       QT_QPA_PLATFORM: offscreen
@@ -205,6 +209,8 @@ jobs:
           git init -q zozo
           git -C zozo fetch -q --depth 1 https://github.com/st-tech/ppf-contact-solver.git "$ZOZO_COMMIT"
           git -C zozo checkout -q FETCH_HEAD
+          # Orrun FX's own ZOZO build: upstream plus our patches (zozo-release.yml ships the same)
+          for p in packaging/zozo/*.patch; do git -C zozo apply --whitespace=nowarn "$GITHUB_WORKSPACE/$p"; done
       - name: Cache ZOZO build
         uses: actions/cache@v4
         with:
@@ -212,7 +218,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             zozo/target
-          key: zozo-cpu-${{ env.ZOZO_COMMIT }}
+          key: zozo-cpu-${{ env.ZOZO_COMMIT }}-${{ hashFiles('packaging/zozo/*.patch') }}
       - name: Build ZOZO (CPU backend)
         run: cd zozo && cargo build --release --features cpu
       - name: Install

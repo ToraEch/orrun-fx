@@ -74,6 +74,13 @@ script lives in `C:\Program Files\orrun-fx-runners`, which only administrators c
 Both run as Windows services (`packaging/runners/setup-runner-services.ps1`, started by
 double-clicking `Set up PC runners.cmd` and accepting the admin prompt). They:
 
+**Fork pull requests never run on the PC.** orrun-fx is public, and a fork's pull request brings its own
+workflow files, so it could ask for the PC's runner labels. Three layers stop it: the repository requires
+approval before any outside contributor's workflow runs; workflows only route same-repo work to the PC; and,
+the one no pull request can change, each runner's job hook (`packaging/runners/job-guard.ps1`, installed in
+the admin-only `C:\Program Files\orrun-fx-runners` and set in each runner's `.env`) fails any job that is not a
+push, schedule, manual run or same-repo pull request of ToraEch/orrun-fx, before its first step.
+
 - start at boot, before anyone signs in;
 - restart after a crash (service recovery: 30 s, 1 min, 2 min);
 - are restarted by the `GitHubRunners-watchdog` task (SYSTEM, every 5 minutes) if they stop cleanly.

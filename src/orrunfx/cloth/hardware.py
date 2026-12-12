@@ -5,7 +5,7 @@ A frame is a rectangular ring in its local xy plane with its opening along local
 with two slots a centre bar runs along x between them (a slide). The ZOZO backend meshes it as one
 solid (``cloth_zozo.frame_mesh``); VBD builds it from its bars as boxes on one rigid body.
 
-A mesh piece is read from an OBJ or USD file, or given inline, and must be a closed surface: every
+A mesh piece is read from an OBJ, USD or glTF/GLB file, or given inline, and must be a closed surface: every
 edge shared by exactly two triangles that run opposite ways along it. Its winding is turned outward if
 it was authored inside out. The ZOZO backend fills it with tetrahedra (fTetWild); VBD collides with the
 surface as a solid mesh.
@@ -22,7 +22,7 @@ import numpy as np
 from ..scene.scene import Hardware
 
 SHAPES = ("box", "frame", "mesh")
-MESH_SUFFIXES = (".obj", ".usd", ".usda", ".usdc", ".usdz")
+MESH_SUFFIXES = (".obj", ".usd", ".usda", ".usdc", ".usdz", ".gltf", ".glb")
 
 
 def _read_obj(path: str) -> tuple[np.ndarray, np.ndarray]:
@@ -77,16 +77,143 @@ def _read_usd(path: str, prim: str) -> tuple[np.ndarray, np.ndarray]:
 def _check_source(source: str) -> str:
     ext = os.path.splitext(source)[1].lower()
     if ext not in MESH_SUFFIXES:
-        raise ValueError(f"{source}: read OBJ or USD files ({', '.join(MESH_SUFFIXES)})")
+        raise ValueError(f"{source}: read OBJ, USD or glTF files ({', '.join(MESH_SUFFIXES)})")
     if not os.path.isfile(source):
         raise ValueError(f"{source}: no such file")
     return ext
 
 
+def _gltf_parts(path: str) -> tuple[dict, list[bytes]]:
+    """A glTF file's JSON and its buffers (.glb, or .gltf with .bin files or data: URIs beside it)."""
+    import base64
+    import json
+    import struct
+
+    raw = open(path, "rb").read()
+    blob = b""
+    if raw[:4] == b"glTF":
+        if len(raw) < 20:
+            raise ValueError(f"{path}: truncated glTF binary")
+        doc, at = None, 12
+        while at + 8 <= len(raw):
+            size, kind = struct.unpack_from("<II", raw, at)
+            chunk = raw[at + 8 : at + 8 + size]
+            if kind == 0x4E4F534A:  # JSON
+                doc = json.loads(chunk.decode("utf-8"))
+            elif kind == 0x004E4942:  # BIN
+                blob = chunk
+            at += 8 + size
+        if doc is None:
+            raise ValueError(f"{path}: glTF binary without its JSON")
+    else:
+        doc = json.loads(raw.decode("utf-8"))
+    buffers = []
+    for b in doc.get("buffers", []):
+        uri = b.get("uri")
+        if uri is None:
+            buffers.append(blob)
+        elif uri.startswith("data:"):
+            buffers.append(base64.b64decode(uri.split(",", 1)[1]))
+        else:
+            from urllib.parse import unquote
+
+            file = os.path.join(os.path.dirname(path), unquote(uri))
+            if not os.path.isfile(file):
+                raise ValueError(f"{path}: its buffer {uri} is missing")
+            buffers.append(open(file, "rb").read())
+    return doc, buffers
+
+
+_GLTF_TYPES = {5121: np.uint8, 5123: np.uint16, 5125: np.uint32, 5126: np.float32}
+_GLTF_WIDTH = {"SCALAR": 1, "VEC3": 3}
+
+
+def _gltf_accessor(doc: dict, buffers: list[bytes], i: int) -> np.ndarray:
+    a = doc["accessors"][i]
+    if "sparse" in a or "bufferView" not in a:
+        raise ValueError("glTF: sparse or empty accessors are not read; export the mesh plainly")
+    view = doc["bufferViews"][a["bufferView"]]
+    dtype = np.dtype(_GLTF_TYPES[a["componentType"]])
+    width = _GLTF_WIDTH[a["type"]]
+    start = view.get("byteOffset", 0) + a.get("byteOffset", 0)
+    stride = view.get("byteStride") or dtype.itemsize * width
+    data = buffers[view["buffer"]]
+    rows = [np.frombuffer(data, dtype, width, start + k * stride) for k in range(a["count"])]
+    return np.array(rows).reshape(a["count"], width)
+
+
+def _gltf_matrix(node: dict) -> np.ndarray:
+    """A node's local transform (column vectors, 4x4)."""
+    if "matrix" in node:
+        return np.array(node["matrix"], float).reshape(4, 4).T  # stored column by column
+    x, y, z, w = node.get("rotation", (0.0, 0.0, 0.0, 1.0))
+    r = np.array([
+        [1 - 2 * (y * y + z * z), 2 * (x * y - z * w), 2 * (x * z + y * w)],
+        [2 * (x * y + z * w), 1 - 2 * (x * x + z * z), 2 * (y * z - x * w)],
+        [2 * (x * z - y * w), 2 * (y * z + x * w), 1 - 2 * (x * x + y * y)],
+    ])  # fmt: skip
+    m = np.eye(4)
+    m[:3, :3] = r * np.asarray(node.get("scale", (1.0, 1.0, 1.0)), float)
+    m[:3, 3] = node.get("translation", (0.0, 0.0, 0.0))
+    return m
+
+
+def _read_gltf(path: str, prim: str) -> tuple[np.ndarray, np.ndarray]:
+    """Triangles of a glTF scene in metres, each mesh placed by its node's transform, turned Z up.
+
+    glTF is Y up by definition; Orrun FX is Z up, so the scene is turned a quarter about X ((x, y, z) to
+    (x, -z, y)).
+
+    ``prim`` names one node or mesh; empty takes every mesh in the scene.
+    """
+    doc, buffers = _gltf_parts(path)
+    nodes = doc.get("nodes", [])
+    scenes = doc.get("scenes", [])
+    roots = scenes[doc.get("scene", 0)]["nodes"] if scenes else range(len(nodes))
+    verts, faces, found = [], [], False
+
+    def visit(i: int, parent: np.ndarray, wanted: bool) -> None:
+        nonlocal found
+        node = nodes[i]
+        m = parent @ _gltf_matrix(node)
+        mesh = node.get("mesh")
+        here = wanted or not prim or node.get("name") == prim or (
+            mesh is not None and doc["meshes"][mesh].get("name") == prim)  # fmt: skip
+        if mesh is not None and here:
+            found = True
+            for p in doc["meshes"][mesh]["primitives"]:
+                if p.get("mode", 4) != 4:
+                    continue  # points and lines carry no surface
+                pos = _gltf_accessor(doc, buffers, p["attributes"]["POSITION"]).astype(float)
+                idx = (_gltf_accessor(doc, buffers, p["indices"]).ravel().astype(np.int64)
+                       if "indices" in p else np.arange(len(pos)))  # fmt: skip
+                base = sum(len(v) for v in verts)
+                verts.append(pos @ m[:3, :3].T + m[:3, 3])
+                faces.append(idx.reshape(-1, 3) + base)
+        for c in node.get("children", []):
+            visit(c, m, here and bool(prim))
+
+    for r in roots:
+        visit(r, np.eye(4), False)
+    if not found:
+        raise ValueError(f"{path} has no mesh named {prim!r}" if prim else f"{path} holds no mesh")
+    if not faces:
+        raise ValueError(f"{path}: its meshes have no triangles")
+    v = np.concatenate(verts)
+    return np.column_stack([v[:, 0], -v[:, 2], v[:, 1]]), np.concatenate(faces)
+
+
 def read_mesh(source: str, prim: str = "") -> tuple[np.ndarray, np.ndarray]:
-    """Vertices and triangles of a mesh file (OBJ or USD); polygons are split into fans."""
+    """Vertices and triangles of a mesh file (OBJ, USD or glTF); polygons are split into fans.
+
+    ``prim`` picks one mesh: a USD prim path, or a glTF node or mesh name.
+    """
     ext = _check_source(source)
-    return _read_obj(source) if ext == ".obj" else _read_usd(source, prim)
+    if ext == ".obj":
+        return _read_obj(source)
+    if ext in (".gltf", ".glb"):
+        return _read_gltf(source, prim)
+    return _read_usd(source, prim)
 
 
 def closed_surface(verts, tris, name: str = "mesh") -> tuple[np.ndarray, np.ndarray]:

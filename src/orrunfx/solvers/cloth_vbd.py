@@ -46,6 +46,8 @@ BACKENDS = ("vbd", "zozo", "nedo")
 SEW_DAMPING = 20.0  # 1/s, velocity damping while sewing, so closing seams do not fling fabric
 
 
+DART_STIFFNESS = 2.0e3  # N/m per dart point while sewing (as a seam's default)
+
 class BackendUnavailable(RuntimeError):
     pass
 
@@ -419,7 +421,8 @@ class ClothSolver:
         start = self._add_sheet(b, g.name, "garment", gm.rest, flat, gm.positions, gm.triangles, tri_mat, ranges, edges)
         for (a, c), si in zip(gm.seam_pairs, gm.seam_of_pair, strict=True):
             # critically damped seam springs: seams close without snapping the panels around
-            k = float((g.seams + g.tacks)[si].stiffness)
+            joins = g.seams + g.tacks
+            k = float(joins[si].stiffness) if si < len(joins) else DART_STIFFNESS  # darts come after the tacks
             m_pair = 0.5 * (b.particle_mass[int(a) + start] + b.particle_mass[int(c) + start])
             b.add_spring(int(a) + start, int(c) + start, k, 2.0 * math.sqrt(k * max(m_pair, 1e-9)), 0.0)
             b.spring_rest_length[-1] = 0.0

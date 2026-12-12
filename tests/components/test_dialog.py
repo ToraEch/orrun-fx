@@ -151,6 +151,25 @@ def test_users_own_blender_shows_as_found(app, home, tmp_path, monkeypatch):
     d.close()
 
 
+def test_check_for_updates_ticks_the_rows(app, home, server, monkeypatch):
+    c = model_component(server)
+    store.install(c)
+    m = manifest.Manifest((c,), {})
+    monkeypatch.setattr(store, "check_updates", lambda manifest=None, online=True: {"model": "2.0"})
+    d = ComponentsDialog(manifest=m)
+    r = d.rows["model"]
+    assert not r.check.isEnabled()
+    d.check_updates()
+    wait(app, lambda: d.update_thread is None)
+    assert r.check.isChecked() and r.wanted and "→ 2.0" in r.state.text()
+    assert d.go.isEnabled() and "1 update" in d.total_label.text()
+    monkeypatch.setattr(store, "check_updates", lambda manifest=None, online=True: {})
+    d.check_updates()
+    wait(app, lambda: d.update_thread is None)
+    assert "up to date" in d.total_label.text()
+    d.close()
+
+
 def test_help_menu_opens_it(app, home):
     from orrunfx.app.main_window import MainWindow
 

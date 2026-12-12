@@ -213,6 +213,16 @@ class Row(QFrame):
             self.set_state("not installed", "")
             self.bar.setValue(0)
 
+    def show_update(self, version: str) -> None:
+        """A newer version than the installed one: offer it (ticked) without losing the installed one."""
+        self.update_to = version
+        self.check.setEnabled(True)
+        self.check.setChecked(True)
+        self.check.setAccessibleName(f"Update {self.c.name}")
+        self.set_state(f"update: {self.status.version} → {version}", "busy")
+        self.bar.setValue(0)
+        self.done = 0
+
     def set_state(self, text: str, kind: str) -> None:
         self.state.setText(text)
         self.state.setToolTip(text)
@@ -273,6 +283,21 @@ class Worker(QObject):
     def run(self) -> None:
         res = store.install_many(self.comps, self.event.emit, self.cancel)
         self.finished.emit(res)
+
+
+class UpdateWorker(QObject):
+    finished = Signal(object)
+
+    def __init__(self, manifest: Manifest):
+        super().__init__()
+        self.manifest = manifest
+
+    def run(self) -> None:
+        try:
+            found = store.check_updates(self.manifest)
+        except Exception:  # noqa: BLE001 - a check must never take the window down
+            found = {}
+        self.finished.emit(found)
 
 
 class ComponentsDialog(QDialog):
@@ -357,7 +382,13 @@ class ComponentsDialog(QDialog):
         self.stop_button.clicked.connect(self.stop)
         self.stop_button.setVisible(False)
         foot.addWidget(self.stop_button)
+        self.updates_button = QPushButton("Check for updates")
+        self.updates_button.setToolTip("Look for newer versions of the tools setup installed")
+        self.updates_button.clicked.connect(self.check_updates)
+        foot.addWidget(self.updates_button)
+        self.update_thread: QThread | None = None
         self.close_button = QPushButton("Later" if first_run else "Close")
+
         self.close_button.clicked.connect(self.close)
         foot.addWidget(self.close_button)
         self.go = QPushButton()
@@ -367,6 +398,30 @@ class ComponentsDialog(QDialog):
         foot.addWidget(self.go)
         outer.addLayout(foot)
         self.refresh()
+
+    def check_updates(self) -> None:
+        """Look up newer versions on a worker thread; rows with one get ticked."""
+        if self.busy or self.update_thread is not None:
+            return
+        self.updates_button.setEnabled(False)
+        self.total_label.setText("Checking for updates…")
+        self.update_thread = QThread(self)
+        self.update_worker = UpdateWorker(self.manifest)
+        self.update_worker.moveToThread(self.update_thread)
+        self.update_thread.started.connect(self.update_worker.run)
+        self.update_worker.finished.connect(self.on_updates)
+        self.update_worker.finished.connect(self.update_thread.quit, Qt.DirectConnection)  # quit from the worker
+        self.update_thread.start()
+
+    def on_updates(self, found: dict) -> None:
+        self.update_thread = None
+        self.updates_button.setEnabled(True)
+        for cid, version in found.items():
+            if cid in self.rows:
+                self.rows[cid].show_update(version)
+        self.refresh()
+        self.total_label.setText(f"{len(found)} update{'s' if len(found) != 1 else ''} ready to download"
+                                 if found else "Everything is up to date")
 
     def _token_row(self) -> QHBoxLayout:
         from PySide6.QtWidgets import QLineEdit
@@ -538,6 +593,8 @@ class ComponentsDialog(QDialog):
             if self.thread is not None:
                 self.thread.quit()
                 self.thread.wait(15000)
+        if self.update_thread is not None:  # a lookup is a few small requests; let it finish
+            self.update_thread.wait(30000)
         super().closeEvent(event)
 
 
