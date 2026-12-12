@@ -309,6 +309,23 @@ class AudioCommands:
         return {"out": out, "seconds": y.shape[1] / sr, "presets": sorted(fx.PRESETS)}
 
     @_guard
+    def voice_clean(self, take: str, out: str, highpass: float = 70.0, denoise_db: float = 12.0, deess: float = 0.4,
+                    room_tone: str | None = None) -> dict:
+        """Clean a home-recorded dialogue take: high-pass for rumble (0 = off), steady noise lowered by up to
+        ``denoise_db`` (measured from the take's quiet parts or a ``room_tone`` recording), and harsh esses tamed
+        (``deess`` 0 to 1). Timing never changes. Returns the noise floor and signal-to-noise before and after."""
+        from .acoustics.pipeline import read_wav, write_wav
+        from .voice import cleanup
+
+        if not Path(take).is_file():
+            raise FileNotFoundError(f"no such file: {take}")
+        x, sr = read_wav(take)
+        y = cleanup.clean(x, sr, {"highpass": highpass, "denoise_db": denoise_db, "deess": deess,
+                                  "room_tone": room_tone})
+        write_wav(Path(out), y.astype("float32"), sr)
+        return {"out": out, "before": cleanup.measure(x, sr), "after": cleanup.measure(y, sr)}
+
+    @_guard
     def voice_profiles(self, folder: str) -> list[dict]:
         """Check every voice profile (*.json) in a folder and list them (name, kind, reference, fx)."""
         from .voice.lines import VoiceProfile
@@ -457,5 +474,5 @@ ACOUSTICS_COMMANDS = (
     "acoustics_estimate", "acoustics_bake", "acoustics_convolve",
 )  # fmt: skip
 FOLEY_COMMANDS = ("foley_spot", "foley_render", "foley_build_dataset", "foley_train_plan")
-VOICE_COMMANDS = ("voice_fx", "voice_profiles", "voice_lines", "voice_design_reference", "voice_a2f_importer")
+VOICE_COMMANDS = ("voice_fx", "voice_clean", "voice_profiles", "voice_lines", "voice_design_reference", "voice_a2f_importer")
 ASSEMBLY_COMMANDS = ("assembly_new", "assembly_elements", "assembly_render", "assembly_change", "assembly_edit", "assembly_undo")
