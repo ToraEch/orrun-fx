@@ -67,6 +67,20 @@ def test_one_slider_moves_alone(sliders, sid):
     assert moved.max() < 0.2, sliders.ids[int(moved.argmax())]
 
 
+@pytest.mark.parametrize("sid", ["height", "hand_size"])
+def test_sliders_that_free_their_followers(sliders, sid):
+    """Height may move leg and arm length (taller people have longer legs); everything else holds."""
+    spec = sliders.specs[sliders.ids.index(sid)]
+    start = sliders.values(None)
+    r = sliders.solve(None, {sid: 1.5})
+    assert r["error"] < 0.05
+    got = np.array([r["achieved"][k] for k in sliders.ids])
+    moved = np.abs(got - start)
+    for k in (sid, *spec["frees"]):
+        moved[sliders.ids.index(k)] = 0
+    assert moved.max() < 0.2, sliders.ids[int(moved.argmax())]
+
+
 def test_face_sliders_never_touch_the_body(sliders):
     b = sliders.basis
     r = sliders.solve(None, {"nose_length": 2.0, "jaw_width": -1.5})
@@ -176,7 +190,8 @@ def test_batch_reroll_promote(sliders, tmp_path):
         B.make_batch(tmp_path / "x", sliders, 2, ranges={"height": [1.0, -1.0]})
 
 
-def test_commands_round_trip(tmp_path):
+def test_commands_round_trip(tmp_path, monkeypatch):
+    monkeypatch.delenv("MHR_ASSETS", raising=False)  # the bundled basis, also on pods with the MHR assets
     names = set(C.COMMANDS)
     assert {
         "create_sliders",

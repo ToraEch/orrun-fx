@@ -135,6 +135,10 @@ def slider_specs(path: str | Path | None = None) -> list[dict]:
     ids = [s["id"] for s in specs]
     if len(set(ids)) != len(ids):
         raise ValueError("slider ids must be unique")
+    for s in specs:
+        bad = set(s.get("frees", ())) - set(ids)
+        if bad:
+            raise ValueError(f"slider {s['id']} frees unknown sliders {sorted(bad)}")
     return specs
 
 
@@ -220,6 +224,7 @@ class SliderSet:
         Returns ``identity`` (full list), ``achieved`` (every slider's value) and ``error`` (largest miss
         among the targets, sigmas)."""
         unknown = set(targets) - set(self.ids)
+        targets = dict(targets)
         if unknown:
             raise ValueError(f"unknown sliders {sorted(unknown)}; known: {self.ids}")
         c = self.basis.coefficients(identity)
@@ -233,6 +238,10 @@ class SliderSet:
                 raise ValueError(f"slider {sid}: value must be finite")
             want[k] = float(np.clip(v, lo, hi))
             weight[k] = 10.0
+        for sid in targets:  # sliders that naturally follow a moved one are left free
+            for f in self.specs[self.ids.index(sid)].get("frees", ()):
+                if f in self.ids and f not in targets:
+                    weight[self.ids.index(f)] = 0.0
         if targets:
             cols = np.unique(np.concatenate([self._blocks[self.ids.index(s)] for s in targets]))
         else:

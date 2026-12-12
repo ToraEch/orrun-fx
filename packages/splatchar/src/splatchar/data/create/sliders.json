@@ -1,7 +1,7 @@
 {
-  "about": "Body and face sliders for new characters. Each slider is a measurement of the rest body; setting it solves the identity coefficients (only in its blocks) so that measurement hits the target while every other slider holds still. Values are in population sigmas (0 = average, +-3 = rare). Selectors: group = body part (skin weights), region = face region (family species masks), band = [lo, hi] fraction of height, side = l | r | c.",
+  "about": "Body and face sliders for new characters. Each slider is a measurement of the rest body; setting it solves the identity coefficients (only in its blocks) so that measurement hits the target while every other slider holds still. A slider's frees lists sliders that naturally move with it (taller people have longer legs), so they are not held when it moves. Values are in population sigmas (0 = average, +-3 = rare). Selectors: group = body part (skin weights), region = face region (family species masks), band = [lo, hi] fraction of height, side = l | r | c.",
   "sliders": [
-    {"id": "height", "label": "Height", "panel": "body", "blocks": ["body"], "measure": {"type": "height"}},
+    {"id": "height", "label": "Height", "panel": "body", "blocks": ["body"], "frees": ["leg_length", "arm_length", "neck"], "measure": {"type": "height"}},
     {"id": "shoulder_width", "label": "Shoulder width", "panel": "body", "blocks": ["body"],
      "measure": {"type": "extent", "axis": 0, "of": {"group": ["torso", "l_arm", "r_arm"], "band": [0.79, 0.83]}}},
     {"id": "chest", "label": "Chest", "panel": "body", "blocks": ["body"],
@@ -22,7 +22,7 @@
      "measure": {"type": "girth", "axis": "z", "of": {"group": "l_leg", "band": [0.40, 0.44], "min": 0.9}}},
     {"id": "neck", "label": "Neck", "panel": "body", "blocks": ["body"],
      "measure": {"type": "girth", "axis": "z", "of": {"group": "neck", "min": 0.9}}},
-    {"id": "hand_size", "label": "Hand size", "panel": "body", "blocks": ["hands"],
+    {"id": "hand_size", "label": "Hand size", "panel": "body", "blocks": ["hands"], "frees": ["arm_length"],
      "measure": {"type": "extent", "axis": 2, "of": {"group": "l_hand", "min": 0.5}}},
 
     {"id": "face_width", "label": "Face width", "panel": "face", "blocks": ["head"],
