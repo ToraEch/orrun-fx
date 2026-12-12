@@ -11,6 +11,8 @@ copied or re-imported, because there is only one character.
 
 ![Poly workspace](screenshots/app-workspace-poly.png)
 
+![Compare: posed mesh and posed surfels side by side](screenshots/app-workspace-compare.png)
+
 ## Principles
 
 1. **One character, two views.** The character is one object. A workspace changes what you look at and
@@ -65,21 +67,125 @@ workspace with its hint.
 - **Final output:** which output a shot renders for finals stays a per-character setting (default: mesh, per
   the go/no-go), set in the Character area once the character object lands (phase 2).
 
+## Creating characters in the app
+
+*Added 12 December 2026 (Tora asked). Characters are created in Orrun FX, not in a Blender add-on. Blender keeps
+only the bridge (P4: animate there, simulate here).*
+
+### Where creation lives: a Character workspace
+
+The character group of tabs becomes **Character · Poly · Splat**:
+
+- **Character** (new): everything both pipelines share. Make a character, shape the body and face, set its
+  family, pick its tier, test it in motion. The viewport Show switch still works here (Mesh, Surfels, Compare),
+  so you see both outputs while you shape.
+- **Poly** and **Splat** stay as built in W1 and W2: the work that only one output has (mesh shading, UDIM,
+  colliders; surfel density, painting, field modeling).
+
+So a character is created once, in one place, and both outputs follow it. Nothing is created per pipeline.
+
+### New character flow
+
+File > New Character (Ctrl+Shift+N), the Character area's **+**, or the empty-state card. A three-step sheet
+over the viewport, every step with a live preview:
+
+1. **Start from**
+   - *Base body*: the MHR body (Apache-2.0, A-pose, metres) with its anatomy (Z-Anatomy field, CC BY-SA subset).
+     A few starting points (neutral, broad, slight, older) are just shape presets.
+   - *A family*: a child of two characters already in a family file (blend and variation, below).
+   - *A sculpt or scan*: an OBJ (from Blender or anything else) that the body is fitted to (`fit_body_shape`,
+     P3), so polygon modelers keep their tools.
+   - *An existing package*: an Orrun or InsideOut package, as today's Import.
+2. **Outputs and tier**: Poly, Splat or both (default both), and **Hero** or **Background**. Background asks
+   "one, or a batch of N?" (below).
+3. **Name and place**: the package folder in the project. Publishing makes the package (`create_mhr_character`)
+   and adds a `character` object to the scene (`create_object("character", package=…, tier=…, output=…)`).
+
+### Body, face and family controls
+
+All three are panels of the Character area in the Character workspace. Every control is an engine command, so an
+agent can do over MCP exactly what a person does in the UI, and every change is one undo step.
+
+| Panel | Controls | Engine |
+| --- | --- | --- |
+| **Body** | Plain sliders: height, weight, muscle, body fat, age, shoulder, waist, hip, leg length. Under *Advanced*, the 45 raw MHR shape components. *Anatomy*: fat thickness by region, muscle size, implants. *Flesh*: jiggle, skin slide, preset (the core's `flesh` settings) | Needs a **live shape setting** on the character (see "Asked of the core" below). Anatomy edits use `set_muscle`, `add_organ`, `fit_body_shape` |
+| **Face** | Region sliders: brow, eyes, nose, cheeks, jaw, chin, ears, lips, all driven by the face part of the MHR shape space. An *Expressions* strip (MHR's 72 expression shapes) to check the face moves well. Fine detail goes through **Pull** on the surface, the same tool in both pipelines | Live shape setting (face part); `model_pull` for detail |
+| **Family** | A small tree: parents, children, siblings. Per child: *resemblance* (overall and per parent), *variation*, *seed*. Per trait: inherit, pin, freeze or override, with a badge on every control that is inherited (click it to see from whom). Editing a parent updates its children live and flashes the ones that changed | `family_*` commands (PR 67): `family_add_child`, `family_set_member`, `family_set_trait`, `family_resolve` |
+| **Motion test** | A range-of-motion clip and a walk on the timeline, so the flesh sim, skin slide and jiggle can be judged before the character goes into a shot | the character's pose `keys` |
+| **Look** | Skin tone, a concept image to fit to, smart materials. Splat look work continues in the Splat workspace (Splat Painter), Poly look work in the Poly workspace (UDIM, Substance) | `make_concept_kit`, `fit_appearance`, `paint_*` |
+
+### Hero and background
+
+The tier is set when the character is made and can be changed later; each output reads it.
+
+| | Hero | Background |
+| --- | --- | --- |
+| Skin and fat sim (core tiers) | `hero`: 200k-particle skin sheet, full anatomy, jiggle (about 30 ms a frame on a 4090) | `background`: 20k particles on the light anatomy (about 6 ms). Far away it drops to `crowd` (skinned field) or `far` (plain skinning), chosen by distance to the camera |
+| Poly output | MHR LOD 1 mesh carried by the skin sheet, 4K UDIM bake, Cycles skin shader with SSS | a lower LOD mesh, 1K textures, a shared skin material per family or crowd |
+| Splat output | about 200k surfels on the skin sheet (sheet binding), film-look shading (S1) | about 20k–40k surfels, triangle binding, simpler shading |
+| Look | its own concept fit and hand painting | variations of a family or crowd look (smart materials, tone and detail varied by seed) |
+| Made | one at a time, by hand | one, or **in batches** |
+
+**Batches (background only).** "Make N" from a family (N children of the chosen parents) or from ranges (for
+example height 160–190 cm, ages 20–60, three skin-tone groups), with a seed. The batch shows as one group in the
+outliner ("Villagers, 24"), with a contact sheet in the Character area: click one to tweak it, **Reroll** to
+replace it, **Promote to hero** to give it the hero tier and its own look. A batch shares one look set and one
+anatomy, so 24 characters cost far less than 24 heroes.
+
+### Asked of the core
+
+To build this, the character core needs, beyond the contract above:
+
+1. A **live shape setting** on the character object (the MHR shape coefficients, plus a mapping from the plain
+   body and face sliders to them), applied without republishing the package on every slider move. Republishing
+   happens once, when you press Publish or save the scene.
+2. Shape presets and the slider mapping as data (fitted from the MHR shape space), so the UI and agents use the
+   same ones.
+3. A **batch** command: N characters from a family or from ranges plus a seed, returning their names.
+4. Per-tier output settings (mesh LOD, surfel count, binding), read from the character's tier.
+
+### Where it sits in the phases
+
+| Phase | What |
+| --- | --- |
+| W1 | Workspaces (PR 66) |
+| W2 | One character, two views (done, its PR follows W1) |
+| **W3. Create** (new) | Character workspace; New Character flow; Body, Face and Motion test panels; hero and background tiers for one character. Needs the core's adapter (M2) and the live shape setting |
+| **W4. Families and batches** (new) | Family panel on the `family_*` commands; background batches, contact sheet, reroll, promote |
+| W5. Workspace tools | was W3: Poly and Splat tools (needs P1 and S2) |
+| W6. Polish | was W4: transitions, first-run choice of pipeline, remappable keys |
+
 ## Phases
 
 Each phase is one PR, merged on green, with UI tests, the UI monkey test and screenshots.
 
 | Phase | What | Depends on |
 | --- | --- | --- |
-| **W1. Workspaces** (this PR) | Workspace table; Poly and Splat tabs with identity colour; Character area with both output cards and an empty state; characters in the outliner with both outputs; Show switch; viewport hint in an empty character workspace; Ctrl+1..5, Ctrl+PgUp/PgDn, palette entries; layouts saved between sessions; Import Character (Ctrl+I) from File, the area and the palette | nothing (imports InsideOut packages through `import_character`) |
-| W2. One character, two views | Viewport draws character meshes (shaded, posed per frame) and surfels (disc impostors); Compare split with a linked camera; per-character final output | the shared character core (`Character` object, posed mesh and surfels from `splatchar`) for surfels; meshes work on imported packages first |
-| W3. Workspace tools | Poly: shading modes, UDIM and collider overlays, bake and export actions. Splat: density and opacity views, painter brushes, field-modeling cages, through the `char_look` and `char_model` commands | S2 (painter and field modeling commands), P1 (mesh export) |
-| W4. Polish | Smooth transition when switching (cross-fade under 150 ms), first-run choice "I work with polygons / splats / both" that sets the default workspace, remappable workspace keys, family tree tab | W2 |
+| **W1. Workspaces** (PR 66) | Workspace table; Poly and Splat tabs with identity colour; Character area with both output cards and an empty state; characters in the outliner with both outputs; Show switch; viewport hint in an empty character workspace; Ctrl+1..5, Ctrl+PgUp/PgDn, palette entries; layouts saved between sessions; Import Character (Ctrl+I) from File, the area and the palette | nothing (imports InsideOut packages through `import_character`) |
+| **W2. One character, two views** | Viewport draws character meshes (clay shaded, posed per frame) and surfels (round splats on the skin's tangent plane), in the GPU and the software viewport; Compare splits the view in two with one camera and labels each half with its output and count; Final Render switch per character in the Character area; frame-all includes characters | the shared character core (`Character` object, posed mesh and surfels from `splatchar`) for surfels; meshes work on imported packages first |
+| W3. Create | See "Creating characters in the app" above | M2 adapter, live shape setting |
+| W4. Families and batches | See above | family commands (PR 67), batch command |
+| W5. Workspace tools (was W3) | Poly: shading modes, UDIM and collider overlays, bake and export actions. Splat: density and opacity views, painter brushes, field-modeling cages, through the `char_look` and `char_model` commands | S2 (painter and field modeling commands), P1 (mesh export) |
+| W6. Polish (was W4) | Smooth transition when switching (cross-fade under 150 ms), first-run choice "I work with polygons / splats / both" that sets the default workspace, remappable workspace keys | W2 |
+
+### Where the geometry comes from (W2)
+
+`src/orrunfx/app/character_view.py` gathers it on the worker thread into each frame's snapshot:
+
+- a core character (`scene.characters`): `sim.solvers["character"].skin(name)` and `skin_faces(name)` give the
+  posed mesh, `surfels(name)` gives `centres`, `normals`, `radii`, `albedo`. Its `output` field
+  (`"mesh"` or `"surfels"`) is the Final Render setting.
+- a character package imported as a body (`mesh_collider` with a USD source): its collision mesh, posed with
+  UsdSkel at the nearest time code. It has no surfels, so Compare says so on the right half.
 
 ## Tests
 
 - `tests/app/test_workspaces.py`: table consistency, identity per workspace, switching keeps scene,
   selection and frame, show-mode rules, shortcuts, palette, empty state, importing the real InsideOut test
   package (outliner rows, output cards, undo), layouts kept between sessions, old layouts ignored.
+- `tests/app/test_character_view.py`: gathering from a package (posed through a shot) and from a core
+  character's solver (a failing solver never breaks the viewport), the Compare split (each half draws its own
+  output, clicks map to the right half), hidden characters, the Final Render switch, a character drawn in the
+  window. `tests/app/test_gl_viewport.py` checks the GPU drawing of both outputs where OpenGL 3.3 exists.
 - `tests/stress/test_ui_monkey.py`: workspace keys, the Show switch, importing and picking characters join
   the random sessions.
