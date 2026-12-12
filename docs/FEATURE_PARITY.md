@@ -69,7 +69,7 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Grains | Particle sand and gravel with friction | **Covered** by MPM Lite (better for large volumes) | 4 |
 | Vellum fluids | Small-scale PBD liquids | **Skip**; FLIP and MPM cover it | n/a |
 | Rest-shape blending and target animation | Blend cloth toward animated shapes | **Add**: soft targets on cloth and soft bodies | 2 |
-| ML deformer (trained on sims) | Fast learned deformation for many shots | **Better**: NeDO is already learned cloth; add a "train a fast model from my sims" node later | 5 |
+| ML deformer (trained on sims) | Fast learned deformation for many shots | **In progress**: Orrun Drape, our own small drape network trained on our ZOZO sims (instant garment preview, ZOZO for finals; [NEURAL_CLOTH.md](NEURAL_CLOTH.md)). Training on your own sims comes in phase N4 | 5 |
 
 ## 4. Houdini: RBD and destruction
 
@@ -150,7 +150,7 @@ Versions checked: Houdini 22 (July 2026) and 21, Nuke 17.1 (August 2026), Blende
 | Solaris / LOPs (USD stage editing) | Layout, lighting and look dev in USD | **Blender** for layout and lighting. Orrun FX writes clean USD layers that Blender or any USD tool opens | 1 to 3 |
 | Karma renderer | Production renderer | **Blender** (Cycles) | n/a |
 | Copernicus (GPU image and texture nodes) | 2D GPU compositing and texture work | **Skip** as a full system; a few 2D nodes for masks and flipbook overlays | later |
-| ML training nodes (ML Deformer, Neural Point Surface) | Train models inside the app | **Add**: "train from my sims" nodes using Warp and PyTorch | 5 |
+| ML training nodes (ML Deformer, Neural Point Surface) | Train models inside the app | **In progress**: `orrunfx-drape gen/train` trains the drape network from our sims (PyTorch for training only, numpy at run time); in-app "train from my sims" in phase N4 | 5 |
 | APEX / KineFX rigging | Procedural rigging | **Blender** | n/a |
 | Theme editor, searchable preferences, rich tooltips (H22) | UI polish | **Covered** in [UI_DESIGN.md](UI_DESIGN.md); **Add** user themes and searchable prefs | 2 |
 | Visual ramp and colour picker editing (H22) | Edit ramps in place | **Add**: ramp widget used by every node with a ramp | 2 |

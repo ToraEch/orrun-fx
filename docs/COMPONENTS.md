@@ -37,6 +37,11 @@ Already inside the app or the add-on, so not in the list: Python, NVIDIA Warp, N
 fTetWild (`pytetwild`, MPL-2.0, fills modeled cloth hardware with tetrahedra; frozen into `orrunfx.exe`), and InsideOut's Anny body data (Apache-2.0 code, CC0 data; it is baked
 into the InsideOut extension zip).
 
+Only for training, so not in the list: PyTorch (BSD-3-Clause), which `orrunfx-drape train` uses to train
+Orrun Drape, our own drape network (`pip install -e .[train]`, see [NEURAL_CLOTH.md](NEURAL_CLOTH.md)). The app
+runs the trained network with numpy, so users never download PyTorch for it. The weights are ours; they get
+an entry here (shipped inside the installer) in the change that first ships them.
+
 Not yet in the list, because no code uses them yet: Audio2Face-3D and the other models in the film audio
 plan. Each gets an entry in the same change that starts using it.
 
