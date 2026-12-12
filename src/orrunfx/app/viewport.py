@@ -433,6 +433,13 @@ class Viewport(ViewportControls, QWidget):
             sp = snap.speeds if snap.speeds is not None else np.zeros(len(pts))
             for i in range(len(pts)):
                 items.append((z[i], 0, (pts[i], z[i], sp[i])))
+        gas_hidden = self.scene is not None and any(d.name in self.hidden for d in self.scene.gas_domains)
+        if self.show_particles and not gas_hidden and snap is not None and snap.gas_points is not None \
+                and len(snap.gas_points):
+            stride = -(-len(snap.gas_points) // 6000)  # QPainter dots are slow: a thinner preview here
+            gp, gz = self.camera.project(snap.gas_points, w, h)
+            for i in range(0, len(gp), stride):
+                items.append((gz[i], 4, (gp[i], gz[i], snap.gas_density[i], snap.gas_heat[i])))
         if not self.show_bodies:
             pass
         elif snap is not None and snap.bodies is not None and self.scene is not None:
@@ -489,6 +496,15 @@ class Viewport(ViewportControls, QWidget):
                     continue
                 r = max(0.8, radius3 * s / z)
                 p.setBrush(QColor.fromRgbF(*np.clip(rgb[:3], 0, 1), 0.9))
+                p.drawEllipse(QPointF(*xy), r, r)
+            elif kind == 4:  # smoke and fire: grey puffs, warming to flame orange
+                xy, z, dens, heat = payload
+                if z <= 0.01:
+                    continue
+                r = max(1.0, 0.45 * snap.gas_voxel * s / z)
+                col = QColor.fromRgbF(0.45 + 0.55 * heat, 0.45 + 0.1 * heat, 0.47 - 0.32 * heat,
+                                      min(0.6, 0.1 + 0.25 * dens + 0.5 * heat))
+                p.setBrush(col)
                 p.drawEllipse(QPointF(*xy), r, r)
             else:
                 self._draw_box(p, w, h, *payload)

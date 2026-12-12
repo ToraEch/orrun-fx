@@ -1727,12 +1727,12 @@ class MainWindow(QMainWindow):
         self.pending = max(0, self.pending - 1)
         if name in ("new_scene", "load_scene", "create_object", "delete_object", "set_param", "set_tank",
                     "set_coupling", "set_settings", "undo", "redo", "translate_object", "remove_coupling",
-                    "create_node", "delete_node", "connect", "disconnect", "set_node_param"):
+                    "create_node", "delete_node", "connect", "disconnect", "set_node_param", "create_pyro"):
             self._refresh_scene()
         if name in ("new_scene", "load_scene", "add_marker", "remove_marker", "undo", "redo", "set_param",
                     "set_settings", "create_object", "delete_object", "set_coupling", "set_tank", "translate_object",
                     "remove_coupling", "set_node_layout", "create_node", "delete_node", "connect", "disconnect",
-                    "set_node_param"):
+                    "set_node_param", "create_pyro"):
             self._refresh_markers()
             self._update_undo_buttons()
         if name in ("undo", "redo"):

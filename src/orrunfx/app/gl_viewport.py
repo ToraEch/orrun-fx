@@ -468,6 +468,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
             self._draw_boxes(vp, eye, light)
         if self.show_particles:
             self._draw_particles(view, proj, light)
+            self._draw_gas(view, proj, light)
         self._draw_characters(vp, eye, light, what)
 
         GL.glEnable(GL.GL_BLEND)
@@ -647,6 +648,29 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         GL.glUniform3f(self._u(self.p_sphere, "lightView"), *lv)
         GL.glBindVertexArray(self.vao_parts)
         GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, count)
+
+    def _draw_gas(self, view, proj, light):
+        """Smoke and fire preview: smoky voxels as small grey spheres, hot ones shading to flame orange."""
+        snap = self.snapshot
+        if snap is None or snap.gas_points is None or not len(snap.gas_points):
+            return
+        if self.scene is not None and any(d.name in self.hidden for d in self.scene.gas_domains):
+            return
+        pos = np.ascontiguousarray(snap.gas_points, np.float32)
+        heat = np.ascontiguousarray(snap.gas_heat * 1.5 / 0.85, np.float32)  # the shader maps 1.5 to full mix
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_pos)
+        GL.glBufferData(GL.GL_ARRAY_BUFFER, pos.nbytes, pos, GL.GL_STREAM_DRAW)
+        GL.glBindBuffer(GL.GL_ARRAY_BUFFER, self.buf_speed)
+        GL.glBufferData(GL.GL_ARRAY_BUFFER, heat.nbytes, heat, GL.GL_STREAM_DRAW)
+        GL.glUseProgram(self.p_sphere)
+        self._mat(self.p_sphere, "view", view)
+        self._mat(self.p_sphere, "proj", proj)
+        GL.glUniform1f(self._u(self.p_sphere, "radius"), 0.35 * snap.gas_voxel)
+        GL.glUniform3f(self._u(self.p_sphere, "deep"), 0.42, 0.42, 0.44)
+        GL.glUniform3f(self._u(self.p_sphere, "foam"), 1.0, 0.55, 0.15)
+        GL.glUniform3f(self._u(self.p_sphere, "lightView"), *(view[:3, :3] @ light))
+        GL.glBindVertexArray(self.vao_parts)
+        GL.glDrawArraysInstanced(GL.GL_TRIANGLE_STRIP, 0, 4, len(pos))
 
     # -- interaction (same controls as the software viewport) ------------------------------
     def wheelEvent(self, e):

@@ -287,6 +287,8 @@ def test_pyro_preset_from_the_window(app, window):
     """A smoke preset lands in the outliner, its panels show, and the ride-on name is a text field."""
     from PySide6.QtWidgets import QLineEdit
 
+    window.new_scene()  # nothing else in the scene may refresh the views for it
+    wait(app, lambda: not window.busy)
     window.add_pyro("smoke_column", scale=0.25, detail=0.5)
     wait(app, lambda: not window.busy and window.engine.sim is not None)
     top = [window.outliner.topLevelItem(i).text(0) for i in range(window.outliner.topLevelItemCount())]

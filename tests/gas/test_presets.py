@@ -142,3 +142,13 @@ def test_without_gas_export_is_refused(engine):
     engine.create_object(kind="rigid_box", name="b", position=[0, 0, 0.5], half_extents=[0.05, 0.05, 0.05])
     with pytest.raises(CommandError, match="no gas domain"):
         engine.export_gas_vdb(path="x.vdb")
+
+
+def test_viewport_preview_shows_smoky_and_hot_voxels(engine):
+    engine.create_pyro(preset="campfire", name="fire", scale=0.5, detail=0.5)
+    engine.step(frames=4)
+    pts, dens, heat = engine.sim.solvers["gas"].preview(max_points=500)
+    assert 0 < len(pts) <= 500 and len(pts) == len(dens) == len(heat)
+    assert heat.max() > 0.1 and 0.0 <= heat.min() and heat.max() <= 1.0
+    lo, hi = engine.scene.gas_domains[0].lo, engine.scene.gas_domains[0].hi
+    assert (pts >= lo).all() and (pts <= hi).all()
