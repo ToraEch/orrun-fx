@@ -654,7 +654,7 @@ class GLViewport(ViewportControls, QOpenGLWidget):
         snap = self.snapshot
         if snap is None or snap.gas_points is None or not len(snap.gas_points):
             return
-        if self.scene is not None and any(d.name in self.hidden for d in self.scene.gas_domains):
+        if self.scene is not None and any(d.name in self.hidden for d in getattr(self.scene, "gas_domains", ())):
             return
         pos = np.ascontiguousarray(snap.gas_points, np.float32)
         heat = np.ascontiguousarray(snap.gas_heat * 1.5 / 0.85, np.float32)  # the shader maps 1.5 to full mix

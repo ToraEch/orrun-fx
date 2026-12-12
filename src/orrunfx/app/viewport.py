@@ -433,7 +433,7 @@ class Viewport(ViewportControls, QWidget):
             sp = snap.speeds if snap.speeds is not None else np.zeros(len(pts))
             for i in range(len(pts)):
                 items.append((z[i], 0, (pts[i], z[i], sp[i])))
-        gas_hidden = self.scene is not None and any(d.name in self.hidden for d in self.scene.gas_domains)
+        gas_hidden = self.scene is not None and any(d.name in self.hidden for d in getattr(self.scene, "gas_domains", ()))
         if self.show_particles and not gas_hidden and snap is not None and snap.gas_points is not None \
                 and len(snap.gas_points):
             stride = -(-len(snap.gas_points) // 6000)  # QPainter dots are slow: a thinner preview here
