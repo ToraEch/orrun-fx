@@ -145,6 +145,9 @@ class BubbleRecorder:
     def scores(self) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """(trapped-air score, kinetic-energy score, is-surface) per particle, scores in [0, 1]."""
         f, c = self.fluid, self.cfg
+        if self._pot.shape[0] != f.n:  # particle counts can change (baked liquids from other solvers)
+            self._pot = wp.zeros(f.n, dtype=float, device=f.device)
+            self._neigh = wp.zeros(f.n, dtype=float, device=f.device)
         f.grid.build(f.x, f.h)
         wp.launch(_air_potential, f.n, [f.grid.id, f.x, f.v, f.h, c.surface_fraction, self._pot, self._neigh], device=f.device)
         pot, neigh = self._pot.numpy(), self._neigh.numpy()

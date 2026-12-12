@@ -21,6 +21,11 @@ The bake file is a plain ``.npz`` so the Blender add-on can write it with only n
   scale applied, ``f{i}`` triangles (m, 3), ``m{i}`` matrices (frames, 4, 4) rotation and translation
   only, and ``meta`` a JSON list of ``{"name", "dynamic", "mass", "material", "form", "thickness"}``.
 
+A bake can also hold one liquid as particles per frame (Mantaflow FLIP particles, or any particle
+system): ``liquid_name``, ``lq_n`` (frames,) particle counts, ``lq_x`` and ``lq_v`` (sum, 3) world
+positions and velocities, ``lq_spacing`` (0: measured). Splashing particles trap air bubbles
+(:mod:`.bubbles`, the same scoring as Orrun FX's own fluids) and objects plunging in make a plop.
+
 ``python -m orrunfx.audio.modal.bridge BAKE.npz --out DIR`` renders a bake.
 """
 
@@ -99,27 +104,71 @@ class BakedObject:
 
 
 @dataclass
+class LiquidBake:
+    """A liquid as particles, frame by frame (the count may change as it pours in or drains)."""
+
+    name: str
+    counts: np.ndarray  # (frames,) particles in each frame
+    x: np.ndarray  # (sum of counts, 3) world positions, m
+    v: np.ndarray  # (sum of counts, 3) world velocities, m/s
+    spacing: float = 0.0  # m between neighbouring particles; 0 = measure it
+
+    def __post_init__(self):
+        self.counts = np.asarray(self.counts, dtype=np.int64).reshape(-1)
+        self.x = np.ascontiguousarray(self.x, dtype=np.float64).reshape(-1, 3)
+        self.v = np.ascontiguousarray(self.v, dtype=np.float64).reshape(-1, 3)
+        if len(self.counts) < 2:
+            raise ValueError(f"{self.name}: a liquid needs at least two frames")
+        if self.counts.min(initial=0) < 0 or self.counts.sum() != len(self.x) or len(self.x) != len(self.v):
+            raise ValueError(f"{self.name}: particle counts do not add up to the positions and velocities given")
+        if not (np.isfinite(self.x).all() and np.isfinite(self.v).all()):
+            raise ValueError(f"{self.name}: particle positions and velocities must be finite")
+        if self.spacing < 0 or not np.isfinite(self.spacing):
+            raise ValueError(f"{self.name}: spacing must be 0 (measure) or positive")
+        self._start = np.concatenate([[0], np.cumsum(self.counts)])
+
+    def frame(self, k: int) -> tuple[np.ndarray, np.ndarray]:
+        a, b = self._start[k], self._start[k + 1]
+        return self.x[a:b], self.v[a:b]
+
+    def measured_spacing(self) -> float:
+        """Median distance to the nearest neighbour, in the frame with the most particles."""
+        if self.spacing > 0:
+            return float(self.spacing)
+        from scipy.spatial import cKDTree
+
+        x, _ = self.frame(int(np.argmax(self.counts)))
+        if len(x) < 2:
+            return 0.04
+        d, _ = cKDTree(x).query(x, k=2)
+        return float(max(np.median(d[:, 1]), 1e-4))
+
+
+@dataclass
 class BakedScene:
     objects: list[BakedObject]
     fps: float = 24.0
     frame_start: int = 1
     gravity: tuple[float, float, float] = (0.0, 0.0, -9.81)
+    liquid: LiquidBake | None = None
 
     def __post_init__(self):
         if not self.fps > 0:
             raise ValueError("fps must be positive")
-        if not self.objects:
+        if not self.objects and self.liquid is None:
             raise ValueError("the bake has no objects")
-        frames = {len(o.matrices) for o in self.objects}
+        frames = {len(o.matrices) for o in self.objects} | ({len(self.liquid.counts)} if self.liquid else set())
         if len(frames) != 1:
-            raise ValueError(f"every object needs the same number of frames; got {sorted(frames)}")
+            raise ValueError(f"every object (and the liquid) needs the same number of frames; got {sorted(frames)}")
         names = [o.name for o in self.objects]
         if len(set(names)) != len(names):
             raise ValueError("object names must be unique")
+        if self.liquid is not None and self.liquid.name in names:
+            raise ValueError(f"the liquid's name {self.liquid.name!r} is also an object's")
 
     @property
     def frames(self) -> int:
-        return len(self.objects[0].matrices)
+        return len(self.objects[0].matrices) if self.objects else len(self.liquid.counts)
 
     @property
     def seconds(self) -> float:
@@ -133,6 +182,9 @@ class BakedScene:
                                                                             "thickness")} for o in self.objects]))}  # fmt: skip
         for i, o in enumerate(self.objects):
             arrays[f"v{i}"], arrays[f"f{i}"], arrays[f"m{i}"] = o.vertices, o.faces, o.matrices
+        if self.liquid is not None:
+            q = self.liquid
+            arrays.update(liquid_name=np.array(q.name), lq_n=q.counts, lq_x=q.x, lq_v=q.v, lq_spacing=np.array(q.spacing))
         path = Path(path)
         np.savez_compressed(path, **arrays)
         return path
@@ -149,8 +201,12 @@ class BakedScene:
             objs = [BakedObject(m["name"], d[f"v{i}"], d[f"f{i}"], d[f"m{i}"], bool(m.get("dynamic", True)),
                                 float(m.get("mass", 0.0)), str(m.get("material", "auto")), str(m.get("form", "solid")),
                                 float(m.get("thickness", 0.0))) for i, m in enumerate(meta)]  # fmt: skip
+            liquid = None
+            if "lq_n" in d.files:
+                liquid = LiquidBake(str(d["liquid_name"]) if "liquid_name" in d.files else "liquid", d["lq_n"],
+                                    d["lq_x"], d["lq_v"], float(d["lq_spacing"]) if "lq_spacing" in d.files else 0.0)  # fmt: skip
             return cls(objs, float(d["fps"]), int(d["frame_start"]) if "frame_start" in d.files else 1,
-                       tuple(float(g) for g in d["gravity"]) if "gravity" in d.files else (0.0, 0.0, -9.81))  # fmt: skip
+                       tuple(float(g) for g in d["gravity"]) if "gravity" in d.files else (0.0, 0.0, -9.81), liquid)  # fmt: skip
 
 
 # ---------------------------------------------------------------------------------------------
@@ -488,6 +544,97 @@ def events_from_motion(scene: BakedScene, cfg: MotionSettings | None = None) -> 
 
 
 # ---------------------------------------------------------------------------------------------
+# liquids
+# ---------------------------------------------------------------------------------------------
+
+REFERENCE_SPACING = 0.04  # m: the particle spacing the bubble rate is set for (Orrun FX's own fluid default)
+
+
+class _Particles:
+    """One frame of baked liquid, shaped like the SPH solver as far as :class:`.bubbles.BubbleRecorder` reads it."""
+
+    def __init__(self, spacing: float, extent: np.ndarray, device: str):
+        import warp as wp
+
+        wp.init()
+        self.h, self.device = 2.0 * spacing, device
+        dims = [int(np.clip(np.ceil(e / self.h), 8, 128)) for e in extent]
+        self.grid = wp.HashGrid(*dims, device=device)
+        self.n, self.x, self.v = 0, None, None
+
+    def set(self, x: np.ndarray, v: np.ndarray):
+        import warp as wp
+
+        self.n = len(x)
+        self.x = wp.array(x.astype(np.float32), dtype=wp.vec3, device=self.device)
+        self.v = wp.array(v.astype(np.float32), dtype=wp.vec3, device=self.device)
+
+
+def _liquid_top(x: np.ndarray, lo: np.ndarray, hi: np.ndarray, spacing: float) -> float | None:
+    """Height of the liquid under an object's footprint (None if there is hardly any there)."""
+    m = (x[:, 0] >= lo[0]) & (x[:, 0] <= hi[0]) & (x[:, 1] >= lo[1]) & (x[:, 1] <= hi[1])
+    if m.sum() < 5:
+        return None
+    return float(np.percentile(x[m, 2], 95)) + 0.5 * spacing
+
+
+def liquid_sound(scene: BakedScene, seed: int = 0, device: str = "cpu", splash_speed: float = 0.2):
+    """Bubbles of the baked liquid, plus a plop and a splash event for each object plunging in.
+
+    Returns ``(bubbles, splash events)``. Times are seconds from the bake's first frame.
+    """
+    from .bubbles import BubbleRecorder, Bubbles, EntrainmentSettings, entry_bubbles
+
+    q = scene.liquid
+    if q is None or q.counts.max(initial=0) == 0:
+        return Bubbles(), []
+    sp = q.measured_spacing()
+    cfg = EntrainmentSettings(seed=seed)
+    # air is caught at the surface, in a layer about one particle deep: keep bubbles per unit of surface the same
+    # whatever the particle size (rate per particle ~ spacing^2). Finer liquids still resolve more folding.
+    cfg.rate *= (sp / REFERENCE_SPACING) ** 2
+    ext = np.ptp(q.x, axis=0) + 4 * sp
+    parts = _Particles(sp, ext, device)
+    rec = None
+    dt = 1.0 / scene.fps
+    for k in range(1, scene.frames):
+        x, v = q.frame(k)
+        if len(x) < 8:
+            continue
+        parts.set(x, v)
+        if rec is None:
+            rec = BubbleRecorder(parts, cfg)
+        rec._interior = None  # the interior neighbour count of this frame (liquids pour in and drain)
+        rec.record(k * dt, dt)
+    water = rec.bubbles if rec is not None else Bubbles()
+    rng = np.random.default_rng(seed + 1)
+    splashes = []
+    for o in scene.objects:
+        if not o.dynamic:
+            continue
+        was_in = None
+        for k in range(scene.frames):
+            w = o.world(k)
+            lo, hi = w.min(0), w.max(0)
+            top = _liquid_top(q.frame(k)[0], lo, hi, sp)
+            inside = bool(top is not None and lo[2] < top)
+            if was_in is False and inside:
+                w0 = o.world(k - 1)
+                vz = (lo[2] - w0.min(0)[2]) / dt
+                if vz < -splash_speed:
+                    # when the bottom crossed the surface within the frame
+                    frac = float(np.clip((w0.min(0)[2] - top) / max(w0.min(0)[2] - lo[2], 1e-9), 0.0, 1.0))
+                    t = (k - 1 + frac) * dt
+                    pos = (0.5 * (lo[0] + hi[0]), 0.5 * (lo[1] + hi[1]), top)
+                    speed, mass = float(-vz), mass_of(o)
+                    water = water.extend(entry_bubbles(t, pos, speed, mass, float(np.ptp(o.vertices, axis=0).min()), rng))
+                    splashes.append(SoundEvent(t, "splash", o.name, q.name, material_name(o), "water", pos, (0.0, 0.0, 1.0),
+                                               mass * speed, speed, 0.0))  # fmt: skip
+            was_in = inside
+    return water, splashes
+
+
+# ---------------------------------------------------------------------------------------------
 # modes and rendering
 # ---------------------------------------------------------------------------------------------
 
@@ -560,6 +707,15 @@ def render_bake(scene: BakedScene, out_dir: str | Path, s=None, cfg: BridgeSetti
     t2 = time.perf_counter()
     duration = scene.seconds + s.tail
     stems = render(events_for, models, masses, s, duration, device) if models else {}
+    water, splashes = liquid_sound(scene, device=device) if scene.liquid is not None and s.liquid else (None, [])
+    if water is not None and len(water):
+        from .bubbles import render_bubbles
+
+        n = max([len(x) for x in stems.values()] + [int(np.ceil(duration * s.rate)),
+                                                     int(np.ceil((water.time.max(initial=0.0) + 0.5) * s.rate))])  # fmt: skip
+        stems = {k: np.pad(v, (0, n - len(v))) for k, v in stems.items()}
+        stems[scene.liquid.name] = render_bubbles(water, n, s.rate, s.distance, s.water_to_air, device=device)
+    events.events = sorted(list(events.events) + splashes, key=lambda e: e.time)
     t3 = time.perf_counter()
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
@@ -572,12 +728,15 @@ def render_bake(scene: BakedScene, out_dir: str | Path, s=None, cfg: BridgeSetti
         files["mix_room"] = str(wav.write(out / "mix_room.wav", wet * gain, s.rate, s.bits))
     events.to_json(out / "events.json")
     events.to_csv(out / "events.csv")
+    if water is not None:
+        (out / "bubbles.json").write_text(json.dumps(water.to_dict()), encoding="utf-8")
     report = {
         "files": sorted(Path(p).name for p in files.values()), "gain": gain, "seconds": duration,
         "fps": scene.fps, "frame_start": scene.frame_start,
         "stems": {n: Path(p).name for n, p in files.items() if n not in ("mix", "mix_room")},
         "events": len(events), "impacts": len(events.of_kind("impact")), "slides": len(events.of_kind("slide")),
-        "rolls": len(events.of_kind("roll")), "materials": {o.name: material_name(o) for o in scene.objects},
+        "rolls": len(events.of_kind("roll")), "splashes": len(splashes), "bubbles": len(water) if water is not None else 0,
+        "materials": {o.name: material_name(o) for o in scene.objects},
         "silent": skipped, "modes": {n: m.count for n, m in models.items()},
         "peak_pa": {n: float(np.abs(x).max(initial=0.0)) for n, x in stems.items()},
         "timing": {"events": t1 - t0, "modes": t2 - t1, "render": t3 - t2}, "device": device,

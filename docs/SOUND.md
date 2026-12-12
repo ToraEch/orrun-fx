@@ -164,8 +164,16 @@ The same engine makes sound for Blender rigid-body simulations.
   them. The film sound assembly reads the same `report.json`.
 
 The engine side runs without Blender too: `python -m orrunfx.audio.modal.bridge BAKE --out DIR
-[--room workshop|IR.wav] [--max-modes N] [--device cuda]`. Liquid caches (Mantaflow) are not read
-yet; liquid sound comes from Orrun FX's own fluid sims (phase 3).
+[--room workshop|IR.wav] [--max-modes N] [--device cuda]`.
+
+**Liquids.** A Mantaflow liquid domain keeps its FLIP particles in a particle system of type FLIP;
+the add-on bakes those (or any particle system on an object tagged `orrun:liquid`) frame by frame.
+The engine scores them for trapped air exactly like Orrun FX's own fluids (phase 3) and gives the
+liquid its own stem, named after the domain. The bubble rate is set per unit of water surface, so
+coarse and fine liquids make a similar amount of sound (within 2x in the tests; finer liquids
+resolve more folding). Rigid bodies plunging in make a plop (a cavity bubble a third of their size
+plus small ones by energy) and a `splash` event. The particle spacing is measured (median nearest
+neighbour) unless the liquid object sets `orrun:particle_spacing`.
 
 ## Next phases
 

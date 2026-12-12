@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Orrun FX Sound: physically based impact, slide and roll sound for Blender rigid-body simulations.
+"""Orrun FX Sound: physically based sound for Blender rigid-body and liquid simulations.
 
 Install this file as a Blender add-on (Edit > Preferences > Add-ons > Install from Disk). It needs
 Orrun FX installed in a normal Python (set its path in the add-on preferences, or ORRUNFX_PYTHON):
@@ -12,6 +12,9 @@ In the 3D view's sidebar (N) under **Orrun Sound**:
 2. **Bake Sound** steps the rigid-body simulation over the frame range, writes a sound bake (meshes and
    motion), runs the Orrun FX engine on it, and places one speaker per sounding object, parented to it,
    with its stem starting at the first frame. Or it puts the mix in the Video Sequencer.
+3. Liquids: a Mantaflow liquid domain that keeps its FLIP particles (the domain's use_flip_particles),
+   or any object with a particle system tagged ``orrun:liquid``, is read as water: splashing
+   particles trap air bubbles, and rigid bodies plunging in make a plop.
 
 Only bpy and numpy are imported here, so the add-on works in any Blender 4.2 or later.
 """
@@ -34,7 +37,7 @@ bl_info = {
     "version": (0, 1, 0),
     "blender": (4, 2, 0),
     "location": "View3D > Sidebar > Orrun Sound",
-    "description": "Physically based sound for rigid-body simulations (modal synthesis)",
+    "description": "Physically based sound for rigid-body and liquid simulations (modal synthesis, bubbles)",
     "category": "Physics",
 }
 
@@ -76,11 +79,55 @@ def form_and_thickness(obj) -> tuple[str, float]:
     return form, thickness
 
 
+def _is_fluid_part(obj) -> bool:
+    return any(m.type == "FLUID" and m.fluid_type in ("DOMAIN", "FLOW") for m in obj.modifiers)
+
+
+def liquid_source(scene):
+    """The object whose particles are the liquid: a Mantaflow domain with FLIP particles, or an object
+    tagged ``orrun:liquid`` that has a particle system. None if the scene has no liquid."""
+    for obj in scene.objects:
+        if obj.type == "MESH" and obj.particle_systems and (obj.get("orrun:liquid") or _is_domain_with_flip(obj)):
+            return obj
+    return None
+
+
+def _is_domain_with_flip(obj) -> bool:
+    liquid = any(m.type == "FLUID" and m.fluid_type == "DOMAIN" and m.domain_settings.domain_type == "LIQUID"
+                 for m in obj.modifiers)  # fmt: skip
+    return liquid and any(p.settings.type == "FLIP" for p in obj.particle_systems)
+
+
+def _particles(obj, depsgraph) -> tuple[np.ndarray, np.ndarray]:
+    """World positions and velocities of the live particles of the object's liquid particle system."""
+    ev = obj.evaluated_get(depsgraph)
+    systems = [p for p in ev.particle_systems if p.settings.type == "FLIP"] or list(ev.particle_systems)
+    xs, vs = [], []
+    for ps in systems:
+        pa = ps.particles
+        n = len(pa)
+        if n == 0:
+            continue
+        x, v, alive = np.zeros(n * 3), np.zeros(n * 3), np.zeros(n, dtype=np.int32)
+        pa.foreach_get("location", x)
+        pa.foreach_get("velocity", v)
+        try:
+            pa.foreach_get("alive_state", alive)
+            keep = alive == bpy.types.Particle.bl_rna.properties["alive_state"].enum_items["ALIVE"].value
+        except (TypeError, RuntimeError):
+            keep = np.ones(n, dtype=bool)
+        xs.append(x.reshape(-1, 3)[keep])
+        vs.append(v.reshape(-1, 3)[keep])
+    if not xs:
+        return np.zeros((0, 3)), np.zeros((0, 3))
+    return np.concatenate(xs), np.concatenate(vs)
+
+
 def sounding_objects(scene, only_selected: bool = False) -> list:
     """Mesh objects that take part in the rigid-body world, plus any tagged with a sound material."""
     out = []
     for obj in scene.objects:
-        if obj.type != "MESH" or obj.hide_render:
+        if obj.type != "MESH" or obj.hide_render or _is_fluid_part(obj) or obj.get("orrun:liquid"):
             continue
         if only_selected and not obj.select_get():
             continue
@@ -116,7 +163,8 @@ def bake(scene, path: str | os.PathLike, frame_start: int | None = None, frame_e
          objects=None) -> dict:  # fmt: skip
     """Step the scene through its frames and write a sound bake ``.npz``. Returns a summary."""
     objects = list(objects if objects is not None else sounding_objects(scene))
-    if not objects:
+    liquid = liquid_source(scene)
+    if not objects and liquid is None:
         raise ValueError("no sounding objects: add rigid bodies, or give meshes a sound material")
     names = [o.name for o in objects]
     if len(set(names)) != len(names):
@@ -141,10 +189,16 @@ def bake(scene, path: str | os.PathLike, frame_start: int | None = None, frame_e
         scales.append(scale)
         meshes.append(_mesh(o, depsgraph, scale))
     mats = np.zeros((len(objects), f1 - f0 + 1, 4, 4))
+    lx, lv, ln = [], [], []
     for k, f in enumerate(range(f0, f1 + 1)):
         scene.frame_set(f)
         for i, o in enumerate(objects):
             mats[i, k], _ = _decompose(o.matrix_world)
+        if liquid is not None:
+            x, v = _particles(liquid, bpy.context.evaluated_depsgraph_get())
+            lx.append(x)
+            lv.append(v)
+            ln.append(len(x))
     scene.frame_set(keep)
     meta = []
     for o in objects:
@@ -158,10 +212,14 @@ def bake(scene, path: str | os.PathLike, frame_start: int | None = None, frame_e
               "gravity": np.array(scene.gravity if scene.use_gravity else (0.0, 0.0, 0.0), dtype=np.float64)}  # fmt: skip
     for i, (v, t) in enumerate(meshes):
         arrays[f"v{i}"], arrays[f"f{i}"], arrays[f"m{i}"] = v, t, mats[i]
+    if liquid is not None:
+        arrays.update(liquid_name=np.array(liquid.name), lq_n=np.array(ln, dtype=np.int64), lq_x=np.concatenate(lx),
+                      lq_v=np.concatenate(lv), lq_spacing=np.array(float(liquid.get("orrun:particle_spacing", 0.0))))  # fmt: skip
     path = Path(bpy.path.abspath(str(path)))
     path.parent.mkdir(parents=True, exist_ok=True)
     np.savez_compressed(path, **arrays)
-    return {"path": str(path), "objects": names, "frames": f1 - f0 + 1, "dynamic": [m["name"] for m in meta if m["dynamic"]]}
+    return {"path": str(path), "objects": names, "frames": f1 - f0 + 1, "dynamic": [m["name"] for m in meta if m["dynamic"]],
+            "liquid": liquid.name if liquid is not None else None, "particles": max(ln, default=0)}  # fmt: skip
 
 
 # -- running the engine ------------------------------------------------------------------------
@@ -301,7 +359,7 @@ class ORRUNFX_OT_bake_sound(bpy.types.Operator):
         except (ValueError, RuntimeError, OSError, subprocess.TimeoutExpired) as e:
             self.report({"ERROR"}, str(e))
             return {"CANCELLED"}
-        self.report({"INFO"}, f"{report.get('impacts', 0)} impacts, {report.get('slides', 0)} slides; "
+        self.report({"INFO"}, f"{report.get('impacts', 0)} impacts, {report.get('slides', 0)} slides, {report.get('bubbles', 0)} bubbles; "
                               f"{len(made)} sound{'s' if len(made) != 1 else ''} placed")  # fmt: skip
         return {"FINISHED"}
 

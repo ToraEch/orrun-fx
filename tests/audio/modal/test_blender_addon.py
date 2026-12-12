@@ -173,7 +173,7 @@ def test_sequencer_placement(tmp_path):
     made = addon.place(sc, tmp_path, "sequencer")
     assert len(made) == 1
     strip = sc.sequence_editor.strips[made[0]]
-    assert strip.type == "SOUND" and strip.frame_final_start == 1
+    assert strip.type == "SOUND" and (strip.left_handle if hasattr(strip, "left_handle") else strip.frame_final_start) == 1
     assert addon.clear(sc) == 1 and not len(sc.sequence_editor.strips)
 
 
@@ -200,3 +200,53 @@ def test_operator_reports_failure_without_crashing(tmp_path, monkeypatch):
     sc.orrun_sound_dir = str(tmp_path)
     with pytest.raises(RuntimeError, match="no sounding objects"):  # bpy raises the operator's ERROR report
         bpy.ops.orrunfx.bake_sound()
+
+
+def emitter(name="spout", count=400):
+    """A tagged particle emitter: a stream poured from 1 m (the stand-in for a liquid's FLIP particles)."""
+    bpy.ops.mesh.primitive_plane_add(size=0.3, location=(0, 0, 1.0))
+    em = bpy.context.active_object
+    em.name = name
+    em.modifiers.new("liquid", "PARTICLE_SYSTEM")
+    ps = em.particle_systems[0].settings
+    ps.count, ps.frame_start, ps.frame_end, ps.lifetime, ps.normal_factor = count, 1, 10, 200, 0.0
+    em["orrun:liquid"] = True
+    return em
+
+
+def test_mantaflow_domain_with_flip_particles_is_the_liquid():
+    new_scene()
+    dom = cube("tank", (1, 1, 1), (0, 0, 0.5))
+    m = dom.modifiers.new("Fluid", "FLUID")
+    m.fluid_type = "DOMAIN"
+    m.domain_settings.domain_type = "LIQUID"
+    # a liquid domain keeps its FLIP particles in a particle system of type FLIP
+    assert [p.settings.type for p in dom.particle_systems] == ["FLIP"]
+    assert addon._is_domain_with_flip(dom) and addon.liquid_source(bpy.context.scene) == dom
+    m.domain_settings.domain_type = "GAS"
+    assert not addon._is_domain_with_flip(dom)
+    assert dom not in addon.sounding_objects(bpy.context.scene)  # fluid parts never ring as solids
+
+
+def test_bake_records_liquid_particles(tmp_path):
+    sc = drop_scene(frames=24)
+    em = emitter()
+    assert addon.liquid_source(sc) == em and em not in addon.sounding_objects(sc)
+    info = addon.bake(sc, tmp_path / "b.npz")
+    assert info["liquid"] == "spout" and 390 <= info["particles"] <= 400
+    s = bridge.BakedScene.load(tmp_path / "b.npz")
+    q = s.liquid
+    assert q.name == "spout" and len(q.counts) == 24 and q.counts[0] < q.counts[-1] == info["particles"]
+    x, v = q.frame(23)
+    assert np.isfinite(x).all() and x[:, 2].max() < 1.0  # falling
+    assert v[:, 2].mean() < -5.0  # about g t after a second
+    assert {o.name for o in s.objects} == {"slab", "box"}
+
+
+def test_liquid_only_scene_bakes_and_renders(tmp_path):
+    sc = new_scene(frames=20)
+    emitter()
+    info = addon.bake(sc, tmp_path / "b.npz")
+    assert info["objects"] == [] and info["liquid"] == "spout"
+    report = addon.render(info["path"], tmp_path, python=sys.executable)
+    assert report["impacts"] == 0 and "bubbles" in report

@@ -311,3 +311,112 @@ def test_voxel_size_keeps_solids_small_but_never_thicker_than_they_are(ext, most
     cells = np.prod(np.maximum(np.round(np.array(ext) / h), 1))
     assert cells <= most * 1.6
     assert h >= min(max(ext) / cfg.voxels, min(ext)) - 1e-12
+
+
+# -- liquids ------------------------------------------------------------------------------------
+
+SP = 0.02
+
+
+def pool(frames=30, fold=(10, 16), seed=0):
+    """A calm 0.4 x 0.4 x 0.2 m pool of particles whose top folds over itself during ``fold`` frames."""
+    g = np.mgrid[0:20, 0:20, 0:10].reshape(3, -1).T * SP + SP / 2
+    rng = np.random.default_rng(seed)
+    xs, vs = [], []
+    for k in range(frames):
+        x, v = g.copy(), np.zeros_like(g)
+        if fold[0] <= k < fold[1]:
+            top = x[:, 2] > 0.12
+            v[top, 0] = np.where(x[top, 0] < 0.2, 4.0, -4.0)
+            v[top, 2] = -3.0
+            x[top] += rng.normal(0, 0.004, (top.sum(), 3))
+        xs.append(x)
+        vs.append(v)
+    return bridge.LiquidBake("water", [len(x) for x in xs], np.concatenate(xs), np.concatenate(vs))
+
+
+def test_liquid_bake_round_trips_and_measures_its_spacing(tmp_path):
+    q = pool()
+    assert q.measured_spacing() == pytest.approx(SP, rel=1e-6)
+    s = bridge.BakedScene([], FPS, 1, (0, 0, -9.81), q)
+    s.save(tmp_path / "w.npz")
+    back = bridge.BakedScene.load(tmp_path / "w.npz")
+    assert back.objects == [] and back.liquid.name == "water" and back.frames == 30
+    x, v = back.liquid.frame(12)
+    np.testing.assert_allclose(x, q.frame(12)[0])
+    np.testing.assert_allclose(v, q.frame(12)[1])
+
+
+def test_liquid_bake_refuses_bad_input():
+    with pytest.raises(ValueError, match="add up"):
+        bridge.LiquidBake("w", [3, 3], np.zeros((5, 3)), np.zeros((5, 3)))
+    with pytest.raises(ValueError, match="finite"):
+        bridge.LiquidBake("w", [1, 1], [[0, 0, np.nan], [0, 0, 0]], np.zeros((2, 3)))
+    with pytest.raises(ValueError, match="two frames"):
+        bridge.LiquidBake("w", [1], np.zeros((1, 3)), np.zeros((1, 3)))
+    with pytest.raises(ValueError, match="same number of frames"):
+        bridge.BakedScene([ground(10)], FPS, liquid=pool(frames=12))
+    with pytest.raises(ValueError, match="also an object"):
+        bridge.BakedScene([ground(30)], FPS, liquid=bridge.LiquidBake("ground", *[a for a in (pool().counts, pool().x, pool().v)]))
+
+
+def test_calm_liquid_is_silent_and_folding_water_bubbles_only_while_it_folds():
+    calm = bridge.liquid_sound(bridge.BakedScene([], FPS, liquid=pool(fold=(0, 0))))[0]
+    assert len(calm) == 0
+    w, splashes = bridge.liquid_sound(bridge.BakedScene([], FPS, liquid=pool()))
+    assert len(w) > 100 and not splashes
+    assert w.time.min() >= 9 / FPS - 1e-9 and w.time.max() <= 16 / FPS + 1e-9
+    # radii follow the measured breaking-wave spread: mostly sub-millimetre to a few mm
+    assert 1e-4 < np.median(w.radius) < 3e-3
+
+
+def test_bubble_count_follows_water_volume_not_particle_count():
+    """The same fold sampled with 8x the particles traps about as much air (within 2x: finer liquids resolve more)."""
+    coarse = len(bridge.liquid_sound(bridge.BakedScene([], FPS, liquid=pool()))[0])
+    g = np.mgrid[0:40, 0:40, 0:20].reshape(3, -1).T * SP / 2 + SP / 4
+    rng = np.random.default_rng(0)
+    xs, vs = [], []
+    for k in range(30):
+        x, v = g.copy(), np.zeros_like(g)
+        if 10 <= k < 16:
+            top = x[:, 2] > 0.12
+            v[top, 0] = np.where(x[top, 0] < 0.2, 4.0, -4.0)
+            v[top, 2] = -3.0
+            x[top] += rng.normal(0, 0.002, (top.sum(), 3))
+        xs.append(x)
+        vs.append(v)
+    fine = bridge.LiquidBake("water", [len(x) for x in xs], np.concatenate(xs), np.concatenate(vs))
+    assert fine.measured_spacing() == pytest.approx(SP / 2, rel=1e-6)
+    n_fine = len(bridge.liquid_sound(bridge.BakedScene([], FPS, liquid=fine))[0])
+    assert 0.5 < n_fine / coarse < 2.0
+
+
+def test_box_plunging_into_the_pool_makes_a_splash_and_a_plop(tmp_path):
+    q = pool(frames=24, fold=(0, 0))
+    n = 24
+    # a 10 cm box falls from 0.6 m above the pool's surface (0.2 m) at 3 m/s and enters at frame 10
+    z = 0.2 + 0.05 + 0.6 - 3.0 * np.arange(n) / FPS * 1.0
+    z = np.maximum(z, 0.06)
+    pos = np.stack([np.full(n, 0.2), np.full(n, 0.2), z], 1)
+    v, f = box_mesh((0.05, 0.05, 0.05))
+    box = bridge.BakedObject("stone", v, f, matrices(pos), True, 2.0, "stone")
+    scene = bridge.BakedScene([box], FPS, 1, (0, 0, 0), q)
+    w, splashes = bridge.liquid_sound(scene)
+    assert len(splashes) == 1
+    sp = splashes[0]
+    top = 0.2 + 0.5 * SP  # surface the bridge reads: top particle centres plus half a spacing
+    assert sp.a == "stone" and sp.b == "water" and sp.material_b == "water"
+    assert sp.time == pytest.approx((0.25 + 0.6 - top - 0.05 + 0.05) / 3.0, abs=1 / FPS)
+    assert sp.normal_speed == pytest.approx(3.0, rel=0.05)
+    assert w.radius.max() >= 0.01  # the cavity bubble, a third of the box
+    r = bridge.render_bake(scene, tmp_path, cfg=bridge.BridgeSettings(max_modes=12, static_sound=False))
+    assert r["splashes"] == 1 and r["bubbles"] == len(w) and "water" in r["stems"]
+    x, rate = wav.read(tmp_path / r["stems"]["water"])
+    assert np.abs(x).max() > 0 and (tmp_path / "bubbles.json").is_file()
+    ev = json.loads((tmp_path / "events.json").read_text())
+    assert any(e["kind"] == "splash" for e in ev["events"])
+
+
+def test_liquid_only_bake_renders(tmp_path):
+    r = bridge.render_bake(bridge.BakedScene([], FPS, liquid=pool()), tmp_path)
+    assert list(r["stems"]) == ["water"] and r["impacts"] == 0 and r["bubbles"] > 0
