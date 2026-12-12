@@ -121,4 +121,59 @@ def hybrid(width: int = 128, height: int = 128, max_bounces: int = 8, opacity: f
     return s
 
 
-SCENES = {"cornell": cornell, "furnace": furnace, "hybrid": hybrid}
+# ColorChecker Classic patch colours (8-bit sRGB, the widely published BabelColor averages), row by row
+COLORCHECKER_SRGB8 = [
+    (115, 82, 68), (194, 150, 130), (98, 122, 157), (87, 108, 67), (133, 128, 177), (103, 189, 170),
+    (214, 126, 44), (80, 91, 166), (193, 90, 99), (94, 60, 108), (157, 188, 64), (224, 163, 46),
+    (56, 61, 150), (70, 148, 73), (175, 54, 60), (231, 199, 31), (187, 86, 149), (8, 133, 161),
+    (243, 243, 242), (200, 200, 200), (160, 160, 160), (122, 122, 121), (85, 85, 85), (52, 52, 52),
+]
+
+
+def srgb8_to_linear(c) -> np.ndarray:
+    x = np.asarray(c, dtype=np.float64) / 255.0
+    return np.where(x <= 0.04045, x / 12.92, ((x + 0.055) / 1.055) ** 2.4)
+
+
+def chart(width: int = 192, height: int = 128, light: str = "d65", max_bounces: int = 4) -> Scene:
+    """B2: a 6 x 4 colour chart on a dark board, lit by one large light behind the camera. ``light`` is
+    ``d65`` (daylight white) or ``a`` (tungsten: a 2856 K blackbody, CIE illuminant A). Spectral renders
+    differ from RGB ones here: the light's spectrum times each patch's spectrum is not RGB times RGB."""
+    s = Scene(camera=Camera(position=(0.0, -2.2, 0.0), target=(0.0, 0.0, 0.0), fov_deg=34.0,
+                            width=width, height=height), max_bounces=max_bounces)
+    board = s.add_material((0.03, 0.03, 0.03))
+    s.add_mesh("board", *quad((-0.8, 0.01, -0.55), (1.6, 0, 0), (0, 0, 1.1)), board)
+    size, gap = 0.2, 0.04
+    for i, rgb8 in enumerate(COLORCHECKER_SRGB8):
+        r, c = divmod(i, 6)
+        x0 = -3 * (size + gap) + gap / 2 + c * (size + gap)
+        z0 = 2 * (size + gap) - gap / 2 - (r + 1) * (size + gap) + gap
+        m = s.add_material(tuple(srgb8_to_linear(rgb8)))
+        s.add_mesh(f"patch{i}", *quad((x0, 0.0, z0), (size, 0, 0), (0, 0, size)), m)
+    if light == "d65":
+        lm = s.add_material((0, 0, 0), emission=(6.0, 6.0, 6.0))
+    elif light == "a":
+        lm = s.add_material((0, 0, 0), emission=(6.0, 6.0, 6.0), blackbody_k=2856.0)
+    else:
+        raise ValueError(f"unknown light {light!r}")
+    s.add_mesh("light", *quad((-1.0, -2.6, -0.8), (2.0, 0, 0), (0, 0, 1.6)), lm)
+    return s
+
+
+def chart_patch_centres(scene: Scene) -> list[tuple[int, int]]:
+    """Pixel (row, column) of each patch centre in the chart scene's image."""
+    cam = scene.camera
+    pos, right, up, fwd = cam.basis()
+    tan_half = math.tan(math.radians(cam.fov_deg) / 2)
+    out = []
+    for mesh in scene.meshes:
+        if not mesh.name.startswith("patch"):
+            continue
+        c = mesh.vertices.mean(axis=0) - pos
+        x = np.dot(c, right) / np.dot(c, fwd) / tan_half
+        y = np.dot(c, up) / np.dot(c, fwd) / (tan_half * cam.height / cam.width)
+        out.append((int((1 - y) / 2 * cam.height), int((x + 1) / 2 * cam.width)))
+    return out
+
+
+SCENES = {"cornell": cornell, "furnace": furnace, "hybrid": hybrid, "chart": chart}
