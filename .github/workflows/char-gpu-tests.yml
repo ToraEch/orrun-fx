@@ -37,6 +37,9 @@ on:
       minutes:
         description: Hard pod deadline in minutes
         default: "60"
+      image:
+        description: Pod image to try (empty = ghcr.io/toraech/splatchar-gpu-runner:latest; a PR's gpu-image build pushes :pr-<number>)
+        default: ""
 
 permissions:
   contents: read
@@ -90,6 +93,7 @@ jobs:
           TIER: ${{ inputs.tier || 'light' }}
           APPROVED: ${{ inputs.approved || false }}
           MINUTES: ${{ inputs.minutes || '60' }}
+          IMAGE_INPUT: ${{ inputs.image || 'ghcr.io/toraech/splatchar-gpu-runner:latest' }}
           PYTHONPATH: src
         run: |
           resp=$(curl -sS -w '\n%{http_code}' -X POST \
@@ -103,7 +107,7 @@ jobs:
           GH_RUNNER_TOKEN=$(echo "$resp" | sed '$d' | python -c 'import json,sys; print(json.load(sys.stdin)["token"])')
           echo "::add-mask::$GH_RUNNER_TOKEN"
           export GH_RUNNER_TOKEN
-          IMAGE=$(python -m orrunfx.cloud.runpod pick-image --image ghcr.io/toraech/splatchar-gpu-runner:latest)
+          IMAGE=$(python -m orrunfx.cloud.runpod pick-image --image "$IMAGE_INPUT")
           if [ -n "$GPU_INPUT" ]; then GPU="$GPU_INPUT"
           else GPU=$(python -m orrunfx.cloud.runpod pick-gpu --tier "$TIER" --est-minutes "$EST" $([ "$APPROVED" = "true" ] && echo --approved)); fi
           POD_ID=$(python -m orrunfx.cloud.runpod start-runner \
@@ -131,7 +135,7 @@ jobs:
       - name: Install
         run: |
           if [ -x /opt/venv/bin/python ]; then
-            # prebuilt pod image (docker/gpu-runner): dependencies are already in /opt/venv;
+            # prebuilt pod image (docker/gpu-runner, target splatchar): dependencies are already in /opt/venv;
             # install anything pyproject gained since the image was built, then splatchar itself
             VPY=/opt/venv/bin/python
             "$VPY" -m pip install -q -e ".[dev,gpu]"
