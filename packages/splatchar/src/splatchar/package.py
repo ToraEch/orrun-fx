@@ -442,6 +442,16 @@ def read_splats(stage: Usd.Stage, name: str = C.SKIN_SPLATS) -> tuple[SplatSet, 
         return None if v is None else np.asarray(v)
 
     rough, spec, nrm = get(C.ROUGHNESS), get(C.SPECULAR), get(C.NORMAL)
+    known = {C.ROUGHNESS, C.SPECULAR, C.NORMAL, C.ALBEDO}
+    extra = {
+        a.GetName().removeprefix(f"primvars:{C.NS}:"): np.asarray(a.Get(), np.float64)
+        for a in prim.GetAttributes()
+        if a.GetName().startswith(f"primvars:{C.NS}:")
+        and ":bind:" not in a.GetName()
+        and a.GetName() not in known
+        and a.GetTypeName() == Sdf.ValueTypeNames.FloatArray
+        and a.HasValue()
+    }
     kernel = prim.GetAttribute(f"{C.NS}:kernel").Get() or C.KERNEL_GAUSSIAN
     s = SplatSet(
         triangle=get(C.BIND_TRIANGLE).astype(np.int64),
@@ -455,6 +465,7 @@ def read_splats(stage: Usd.Stage, name: str = C.SKIN_SPLATS) -> tuple[SplatSet, 
         specular=None if spec is None else spec.astype(np.float64),
         normal=None if nrm is None else nrm.astype(np.float64),
         kernel=str(kernel),
+        extra=extra,
     )
     return s, np.asarray(body.GetPointsAttr().Get(), np.float64)
 

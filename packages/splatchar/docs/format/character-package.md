@@ -123,7 +123,7 @@ GPU and torch implementations (Warp, gsplat) must match `splatchar.splats.pose` 
 
 ## Not in v0.1 yet
 
-- `looks.usda` with appearance sources (UDIM textures, painted rest-space fields, AI-made views).
+- `looks.usda` with appearance sources (UDIM textures, painted rest-space fields, AI-made views). Fitted material already lives on the splats (`splatchar:albedo`, `roughness`, `specular`, `normal`); capture folders are described in docs/appearance.md.
 - The MHR loader and its joint list; conversion from MHR's centimetres and Y up on load.
 - Import and export of PLY and SPZ splats, and static glTF `KHR_gaussian_splatting`.
 - Animation layers and simulation caches (fat and skin results), and their hand-off to Orrun FX.

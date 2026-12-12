@@ -11,6 +11,23 @@ import sys
 from .commands import COMMANDS, run
 
 
+def _bool(text: str) -> bool:
+    t = str(text).strip().lower()
+    if t in ("1", "true", "yes", "on"):
+        return True
+    if t in ("0", "false", "no", "off"):
+        return False
+    raise argparse.ArgumentTypeError(f"expected true or false, got {text!r}")
+
+
+def _arg_type(default):
+    if isinstance(default, bool):
+        return _bool
+    if isinstance(default, int | float):
+        return type(default)
+    return str
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(prog="splatchar", description="Anatomical splat character tools")
     sub = ap.add_subparsers(dest="command", required=True)
@@ -21,7 +38,7 @@ def build_parser() -> argparse.ArgumentParser:
             if p.default is inspect.Parameter.empty:
                 sp.add_argument(flag, dest=pname, required=True)
             else:
-                sp.add_argument(flag, dest=pname, default=p.default, type=type(p.default) if p.default else str)
+                sp.add_argument(flag, dest=pname, default=p.default, type=_arg_type(p.default))
     return ap
 
 

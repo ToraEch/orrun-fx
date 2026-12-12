@@ -329,3 +329,6 @@ def run(command_name: str, /, **kwargs) -> dict:
     if command_name not in COMMANDS:
         raise KeyError(f"unknown command {command_name!r}; known: {', '.join(sorted(COMMANDS))}")
     return COMMANDS[command_name](**kwargs)
+
+
+from .appearance import commands as _appearance_commands  # noqa: E402,F401  registers appearance commands

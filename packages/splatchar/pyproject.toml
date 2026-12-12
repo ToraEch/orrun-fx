@@ -12,11 +12,13 @@ requires-python = ">=3.11"
 dependencies = [
     "numpy>=1.26",
     "usd-core>=26.3",  # 26.03 added the ParticleField3DGaussianSplat schema
+    "pillow>=10",  # image files for captures, renders and condition maps
 ]
 
 [project.optional-dependencies]
 mcp = ["mcp>=2.0,<3"]
 gpu = ["warp-lang>=1.10"]
+splat = ["torch>=2.4", "gsplat>=1.5"]  # appearance fitting on the GPU; the RunPod image has both
 dev = ["pytest>=8", "ruff>=0.6", "mcp>=2.0,<3"]
 
 [project.scripts]
