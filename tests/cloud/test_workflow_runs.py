@@ -43,3 +43,20 @@ def test_only_main_publishes_the_pod_image():
 def test_other_labels_do_not_start_a_run(name, label):
     text = next(p for p in WORKFLOWS if p.name == name).read_text(encoding="utf-8")
     assert f"github.event.label.name == '{label}'" in text
+
+
+def test_pod_install_picks_up_new_dev_dependencies():
+    # The prebuilt image lags behind pyproject.toml until gpu-image rebuilds it; --no-deps made
+    # pods fail on a dependency added in between (pyyaml, December 2026).
+    text = next(p for p in WORKFLOWS if p.name == "gpu-tests.yml").read_text(encoding="utf-8")
+    assert "--no-deps" not in text
+    assert '/opt/venv/bin/python\n            "$VPY" -m pip install -q -e ".[dev]"' in text
+
+
+def test_gpu_tests_on_the_pc_use_python_3_13():
+    """Obelisk's system Python (3.14) lacks wheels for some deps; the PC venv must come from uv's 3.13."""
+    wf = yaml.safe_load((Path(__file__).resolve().parents[2] / ".github/workflows/gpu-tests.yml").read_text(encoding="utf-8"))
+    steps = wf["jobs"]["test"]["steps"]
+    assert any("setup-uv" in str(s.get("uses", "")) for s in steps)
+    install = next(s for s in steps if s.get("name") == "Install")["run"]
+    assert "uv venv --seed --python 3.13" in install

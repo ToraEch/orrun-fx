@@ -36,6 +36,8 @@ def _check_args(fn, a, kw) -> None:
     for k, v in list(bound.arguments.items())[1:]:
         if v is None and sig.parameters[k].default is None:  # an optional argument left out
             continue
+        if sig.parameters[k].annotation in ("str", str) and not isinstance(v, str):
+            raise ValueError(f"{k} must be text")  # e.g. a missing file or folder path
         if k in _VECTORS:
             V.check_vec(v, k, 3)
         elif k in _PATHS:
