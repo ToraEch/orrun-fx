@@ -69,3 +69,18 @@ def test_main_errors(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(blender, "find_blender", lambda explicit=None: (_ for _ in ()).throw(FileNotFoundError("x")))
     assert blender.main([str(cache), "--out", str(tmp_path / "o_####")]) == 2
     assert "orrunfx-blender" in capsys.readouterr().err
+
+
+def test_a_smoke_and_fire_folder_runs_the_pyro_script(tmp_path, monkeypatch):
+    gas = tmp_path / "gas"
+    gas.mkdir()
+    monkeypatch.setattr(blender, "find_blender", lambda explicit=None: "blender")
+    with pytest.raises(SystemExit):  # no pyro.json yet
+        blender.main([str(gas)])
+    (gas / "pyro.json").write_text("{}")
+    monkeypatch.chdir(tmp_path)
+    seen = []
+    assert blender.main([str(gas)], run=lambda cmd: seen.append(cmd) or subprocess.CompletedProcess(cmd, 0)) == 0
+    cmd = seen[0]
+    assert cmd[cmd.index("--python") + 1] == str(blender.PYRO_SCRIPT) and blender.PYRO_SCRIPT.is_file()
+    assert cmd[cmd.index("--dir") + 1] == str(gas.resolve()) and "--cache" not in cmd
