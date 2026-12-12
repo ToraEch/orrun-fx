@@ -75,14 +75,26 @@ def test_gated_repo_explains_what_to_do(hub_env, tmp_path):
 
 
 def test_token_comes_from_env_settings_or_login(monkeypatch, tmp_path):
-    monkeypatch.delenv("HF_TOKEN", raising=False)
-    monkeypatch.setenv("HF_HOME", str(tmp_path))
-    assert hf.token({}) is None
-    (tmp_path / "token").write_text("hf_login\n")
-    assert hf.token({}) == "hf_login"
-    assert hf.token({"hf_token": "hf_settings"}) == "hf_settings"
+    # comparisons are reduced to booleans first, so a failure can never print a token
+    monkeypatch.setenv("HF_HOME", str(tmp_path / "hf"))
+    monkeypatch.setattr(Path, "home", lambda: tmp_path / "nohome")
+    found = hf.token({}) is not None
+    assert not found, "a Hugging Face login leaked into the test"
+    login = tmp_path / "login-token"
+    login.write_text("hf_login\n")
+    monkeypatch.setenv("HF_TOKEN_PATH", str(login))
+    ok = hf.token({}) == "hf_login"
+    assert ok, "HF_TOKEN_PATH not read"
+    monkeypatch.delenv("HF_TOKEN_PATH")
+    (tmp_path / "hf").mkdir()
+    (tmp_path / "hf" / "token").write_text("hf_home_login")
+    ok = hf.token({}) == "hf_home_login"
+    assert ok, "$HF_HOME/token not read"
+    ok = hf.token({"hf_token": "hf_settings"}) == "hf_settings"
+    assert ok, "settings token not preferred"
     monkeypatch.setenv("HF_TOKEN", "hf_env")
-    assert hf.token({"hf_token": "hf_settings"}) == "hf_env"
+    ok = hf.token({"hf_token": "hf_settings"}) == "hf_env"
+    assert ok, "HF_TOKEN not preferred"
 
 
 FAKE_UV = r'''
