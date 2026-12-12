@@ -1,10 +1,10 @@
 {
  "gpu_before": {
-  "time": "06:17:36",
-  "gpu": "NVIDIA GeForce RTX 4090, 0 %, 1 MiB, 24564 MiB, 26, 210 MHz, 3105 MHz, 17.76 W",
+  "time": "08:02:27",
+  "gpu": "NVIDIA GeForce RTX 4090, 0 %, 1 MiB, 24564 MiB, 42, 2700 MHz, 3105 MHz, 73.31 W",
   "compute_apps": []
  },
- "build_s": 5.4,
+ "build_s": 4.7,
  "splats": 600000,
  "sheet_particles": 52653,
  "field_rows_hint": "~11k",
@@ -15,66 +15,66 @@
    {
     "name": "view_00",
     "view": "front view",
-    "s": 2.3,
+    "s": 2.45,
     "flagged": false
    },
    {
     "name": "view_01",
     "view": "three-quarter front view",
-    "s": 1.53,
+    "s": 1.61,
     "flagged": false
    },
    {
     "name": "view_02",
     "view": "three-quarter back view",
-    "s": 1.5,
+    "s": 1.72,
     "flagged": false
    },
    {
     "name": "view_03",
     "view": "back view",
-    "s": 1.49,
+    "s": 1.63,
     "flagged": false
    },
    {
     "name": "view_04",
     "view": "three-quarter back view",
-    "s": 1.51,
+    "s": 1.75,
     "flagged": false
    },
    {
     "name": "view_05",
     "view": "three-quarter front view",
-    "s": 1.5,
+    "s": 1.74,
     "flagged": false
    }
   ],
   "nsfw_flagged": 0
  },
- "generate_s": 29.0,
+ "generate_s": 27.6,
  "masks_eroded": 6,
- "fit_s": 131.6,
+ "fit_s": 107.9,
  "fit": {
   "steps": 3000,
-  "seconds": 71.1,
-  "final_loss": 0.002834161976352334
+  "seconds": 53.8,
+  "final_loss": 0.002822672016918659
  },
  "skin_colour_cleanup": {
   "splats": 600000,
-  "skin_splats": 489178,
-  "chroma_outliers": 0.3237,
+  "skin_splats": 489387,
+  "chroma_outliers": 0.3244,
   "neighbour_chroma_step_before": 0.0424,
-  "neighbour_chroma_step_after": 0.0102,
-  "seconds": 6.8,
+  "neighbour_chroma_step_after": 0.0103,
+  "seconds": 6.5,
   "mean_albedo_before": [
-   0.3503,
-   0.2671,
-   0.2209
+   0.3512,
+   0.268,
+   0.2214
   ],
   "mean_albedo_after": [
-   0.3493,
-   0.2647,
-   0.2166
+   0.3501,
+   0.2656,
+   0.2171
   ]
  },
  "poses": {
@@ -120,800 +120,800 @@
   }
  },
  "gpu_mid": {
-  "time": "06:20:48",
-  "gpu": "NVIDIA GeForce RTX 4090, 0 %, 1964 MiB, 24564 MiB, 39, 2520 MHz, 3105 MHz, 63.62 W",
+  "time": "08:05:11",
+  "gpu": "NVIDIA GeForce RTX 4090, 0 %, 1984 MiB, 24564 MiB, 44, 2520 MHz, 3105 MHz, 64.63 W",
   "compute_apps": [
-   "723, /opt/venv/bin/python, 1954 MiB"
+   "1614, /opt/venv/bin/python, 1974 MiB"
   ]
  },
  "pose_s": {
   "rest": 0.0,
-  "action": 6.46,
-  "neck_extension": 1.09
+  "action": 6.43,
+  "neck_extension": 1.07
  },
  "renders": [
   {
    "shot": "rest_body_studio",
-   "legacy_render_ms": 2745.9,
+   "legacy_render_ms": 2272.3,
    "gpu_before_film": {
-    "time": "06:21:10",
-    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 1964 MiB, 24564 MiB, 37, 2520 MHz, 3105 MHz, 63.69 W",
+    "time": "08:05:32",
+    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 1984 MiB, 24564 MiB, 43, 2520 MHz, 3105 MHz, 64.23 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 1954 MiB"
+     "1614, /opt/venv/bin/python, 1974 MiB"
     ]
    },
-   "film_shadow_maps_ms": 2961.0,
-   "film_render_ms": 1187.9,
+   "film_shadow_maps_ms": 2437.5,
+   "film_render_ms": 1208.8,
    "gpu_after_film": {
-    "time": "06:21:18",
-    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 7340 MiB, 24564 MiB, 47, 2745 MHz, 3105 MHz, 266.39 W",
+    "time": "08:05:39",
+    "gpu": "NVIDIA GeForce RTX 4090, 100 %, 7572 MiB, 24564 MiB, 46, 2700 MHz, 3105 MHz, 262.14 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 7330 MiB"
+     "1614, /opt/venv/bin/python, 7562 MiB"
     ]
    },
    "film_buffers": {
     "coverage": 0.0601,
     "albedo": [
-     0.3415,
-     0.255,
-     0.2094
+     0.341,
+     0.2546,
+     0.209
     ],
     "irradiance": [
-     1.9066,
-     1.7753,
-     1.6633
+     1.9055,
+     1.7743,
+     1.6623
     ],
     "ao": [
-     0.7719,
-     0.7719,
-     0.7719
+     0.7712,
+     0.7712,
+     0.7712
     ],
     "diffuse": [
-     0.2028,
-     0.1407,
-     0.1076
+     0.2024,
+     0.1404,
+     0.1073
     ],
     "specular": [
-     0.011,
-     0.0107,
-     0.0106
+     0.0102,
+     0.0098,
+     0.0096
     ],
     "key_shadow": [
-     0.0433,
-     0.0433,
-     0.0433
+     0.0432,
+     0.0432,
+     0.0432
     ]
    },
    "key_light_shadowed": {
-    "splat": 0.0394,
-    "poly": 0.0366
+    "splat": 0.0393,
+    "poly": 0.0365
    },
-   "poly_film_s": 19.7,
+   "poly_film_s": 17.9,
    "metrics": {
     "legacy": {
      "speckle": 0.0339,
-     "chroma_noise": 1.507,
+     "chroma_noise": 1.519,
      "clipped": 0.0005
     },
     "splat_film": {
-     "speckle": 0.0373,
-     "chroma_noise": 1.093,
+     "speckle": 0.0351,
+     "chroma_noise": 1.001,
      "clipped": 0.0
     },
     "poly_film": {
-     "speckle": 0.0375,
-     "chroma_noise": 1.081,
+     "speckle": 0.0347,
+     "chroma_noise": 1.001,
      "clipped": 0.0
     }
    },
    "see_through": {
     "legacy": {
-     "back_leak": 0.0119,
-     "holes": 0.014
+     "back_leak": 0.0114,
+     "holes": 0.0139
     },
     "film": {
-     "back_leak": 0.003,
-     "holes": 0.0086
+     "back_leak": 0.0029,
+     "holes": 0.0084
     }
    }
   },
   {
    "shot": "rest_face_studio",
-   "legacy_render_ms": 2760.1,
+   "legacy_render_ms": 2250.3,
    "gpu_before_film": {
-    "time": "06:22:02",
-    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 7548 MiB, 24564 MiB, 35, 2520 MHz, 3105 MHz, 63.03 W",
+    "time": "08:06:18",
+    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 7780 MiB, 24564 MiB, 41, 2520 MHz, 3105 MHz, 64.06 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 7538 MiB"
+     "1614, /opt/venv/bin/python, 7770 MiB"
     ]
    },
-   "film_shadow_maps_ms": 2967.1,
-   "film_render_ms": 1104.5,
+   "film_shadow_maps_ms": 2401.8,
+   "film_render_ms": 1125.3,
    "gpu_after_film": {
-    "time": "06:22:10",
-    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9234 MiB, 24564 MiB, 46, 2760 MHz, 3105 MHz, 270.82 W",
+    "time": "08:06:25",
+    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9404 MiB, 24564 MiB, 47, 2700 MHz, 3105 MHz, 267.73 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9224 MiB"
+     "1614, /opt/venv/bin/python, 9394 MiB"
     ]
    },
    "film_buffers": {
-    "coverage": 0.2464,
+    "coverage": 0.2467,
     "albedo": [
-     0.3778,
-     0.3018,
-     0.2554
+     0.3745,
+     0.2995,
+     0.2521
     ],
     "irradiance": [
-     1.9801,
-     1.8456,
-     1.7323
+     1.9734,
+     1.8391,
+     1.7257
     ],
     "ao": [
-     0.7633,
-     0.7633,
-     0.7633
+     0.7579,
+     0.7579,
+     0.7579
     ],
     "diffuse": [
-     0.2282,
-     0.1691,
-     0.1334
+     0.2253,
+     0.167,
+     0.1309
     ],
     "specular": [
-     0.0178,
-     0.0171,
-     0.017
+     0.0137,
+     0.0131,
+     0.0129
     ],
     "key_shadow": [
-     0.0908,
-     0.0908,
-     0.0908
+     0.0917,
+     0.0917,
+     0.0917
     ]
    },
    "key_light_shadowed": {
-    "splat": 0.0905,
-    "poly": 0.0831
+    "splat": 0.0915,
+    "poly": 0.0832
    },
-   "poly_film_s": 20.3,
+   "poly_film_s": 18.9,
    "cycles": {
-    "seconds": 11.1,
-    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 8.4 s"
+    "seconds": 7.3,
+    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 6.0 s"
    },
    "metrics": {
     "legacy": {
-     "speckle": 0.01,
-     "chroma_noise": 0.438,
-     "clipped": 0.0025,
-     "psnr_db": 21.72,
-     "ssim": 0.8328
+     "speckle": 0.011,
+     "chroma_noise": 0.441,
+     "clipped": 0.0024,
+     "psnr_db": 21.84,
+     "ssim": 0.8399
     },
     "splat_film": {
-     "speckle": 0.0113,
-     "chroma_noise": 0.493,
-     "clipped": 0.0002,
-     "psnr_db": 24.83,
-     "ssim": 0.8618
+     "speckle": 0.0092,
+     "chroma_noise": 0.485,
+     "clipped": 0.0,
+     "psnr_db": 25.95,
+     "ssim": 0.8959
     },
     "poly_film": {
-     "speckle": 0.0123,
-     "chroma_noise": 0.671,
-     "clipped": 0.0002,
-     "psnr_db": 26.49,
-     "ssim": 0.8872
+     "speckle": 0.0102,
+     "chroma_noise": 0.621,
+     "clipped": 0.0,
+     "psnr_db": 27.22,
+     "ssim": 0.9098
     },
     "cycles": {
-     "speckle": 0.0067,
-     "chroma_noise": 0.254,
+     "speckle": 0.0065,
+     "chroma_noise": 0.253,
      "clipped": 0.0
     },
     "splat_film_no_pores": {
-     "speckle": 0.0085,
-     "chroma_noise": 0.42,
-     "clipped": 0.0002,
-     "psnr_db": 24.7,
-     "ssim": 0.8812
+     "speckle": 0.0088,
+     "chroma_noise": 0.46,
+     "clipped": 0.0,
+     "psnr_db": 25.99,
+     "ssim": 0.9023
     }
    },
    "see_through": {
     "legacy": {
-     "back_leak": 0.0289,
-     "holes": 0.0093
+     "back_leak": 0.0271,
+     "holes": 0.008
     },
     "film": {
-     "back_leak": 0.003,
-     "holes": 0.0035
+     "back_leak": 0.0033,
+     "holes": 0.0027
     }
    }
   },
   {
    "shot": "rest_face_close_studio",
-   "legacy_render_ms": 2770.2,
+   "legacy_render_ms": 2244.2,
    "gpu_before_film": {
-    "time": "06:23:13",
-    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9314 MiB, 24564 MiB, 34, 2520 MHz, 3105 MHz, 62.81 W",
+    "time": "08:07:20",
+    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9486 MiB, 24564 MiB, 41, 2520 MHz, 3105 MHz, 64.01 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9304 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
-   "film_shadow_maps_ms": 2964.6,
-   "film_render_ms": 1105.1,
+   "film_shadow_maps_ms": 2448.6,
+   "film_render_ms": 1114.5,
    "gpu_after_film": {
-    "time": "06:23:21",
-    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9314 MiB, 24564 MiB, 45, 2760 MHz, 3105 MHz, 274.98 W",
+    "time": "08:07:27",
+    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9486 MiB, 24564 MiB, 46, 2700 MHz, 3105 MHz, 273.24 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9304 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
    "film_buffers": {
-    "coverage": 0.5147,
+    "coverage": 0.5156,
     "albedo": [
-     0.4952,
-     0.418,
-     0.3717
+     0.4884,
+     0.4136,
+     0.365
     ],
     "irradiance": [
-     2.1114,
-     1.9524,
-     1.8082
+     2.0988,
+     1.9399,
+     1.7954
     ],
     "ao": [
-     0.7875,
-     0.7875,
-     0.7875
+     0.7776,
+     0.7776,
+     0.7776
     ],
     "diffuse": [
-     0.3214,
-     0.2506,
-     0.2056
+     0.3146,
+     0.2459,
+     0.2001
     ],
     "specular": [
-     0.0177,
-     0.0165,
-     0.0155
+     0.0135,
+     0.0126,
+     0.0119
     ],
     "key_shadow": [
-     0.0352,
-     0.0352,
-     0.0352
+     0.0365,
+     0.0365,
+     0.0365
     ]
    },
    "key_light_shadowed": {
-    "splat": 0.0349,
-    "poly": 0.0285
+    "splat": 0.0362,
+    "poly": 0.0286
    },
-   "poly_film_s": 24.4,
+   "poly_film_s": 23.3,
    "cycles": {
-    "seconds": 10.2,
-    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 8.9 s"
+    "seconds": 8.8,
+    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 7.5 s"
    },
    "metrics": {
     "legacy": {
-     "speckle": 0.0041,
-     "chroma_noise": 0.208,
-     "clipped": 0.001,
-     "psnr_db": 22.57,
-     "ssim": 0.9045
+     "speckle": 0.0046,
+     "chroma_noise": 0.2,
+     "clipped": 0.0039,
+     "psnr_db": 22.95,
+     "ssim": 0.9109
     },
     "splat_film": {
-     "speckle": 0.0097,
-     "chroma_noise": 0.409,
+     "speckle": 0.0067,
+     "chroma_noise": 0.386,
      "clipped": 0.0,
-     "psnr_db": 24.4,
-     "ssim": 0.8975
+     "psnr_db": 25.81,
+     "ssim": 0.9322
     },
     "poly_film": {
-     "speckle": 0.0095,
-     "chroma_noise": 0.514,
+     "speckle": 0.0074,
+     "chroma_noise": 0.475,
      "clipped": 0.0,
-     "psnr_db": 26.74,
-     "ssim": 0.9128
+     "psnr_db": 27.3,
+     "ssim": 0.938
     },
     "cycles": {
-     "speckle": 0.0048,
-     "chroma_noise": 0.196,
+     "speckle": 0.0045,
+     "chroma_noise": 0.193,
      "clipped": 0.0
     },
     "splat_film_no_pores": {
      "speckle": 0.0061,
-     "chroma_noise": 0.354,
+     "chroma_noise": 0.368,
      "clipped": 0.0,
-     "psnr_db": 24.26,
-     "ssim": 0.9249
+     "psnr_db": 25.86,
+     "ssim": 0.94
     }
    },
    "see_through": {
     "legacy": {
-     "back_leak": 0.0251,
-     "holes": 0.0075
+     "back_leak": 0.0215,
+     "holes": 0.0055
     },
     "film": {
-     "back_leak": 0.0025,
-     "holes": 0.0031
+     "back_leak": 0.0023,
+     "holes": 0.0019
     }
    }
   },
   {
    "shot": "rest_face_close_sunset",
-   "legacy_render_ms": 2760.7,
+   "legacy_render_ms": 2218.4,
    "gpu_before_film": {
-    "time": "06:24:28",
-    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9320 MiB, 24564 MiB, 34, 2520 MHz, 3105 MHz, 63.03 W",
+    "time": "08:08:28",
+    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9486 MiB, 24564 MiB, 41, 2520 MHz, 3105 MHz, 64.33 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
-   "film_shadow_maps_ms": 2920.7,
-   "film_render_ms": 1028.9,
+   "film_shadow_maps_ms": 2437.8,
+   "film_render_ms": 1042.9,
    "gpu_after_film": {
-    "time": "06:24:36",
-    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9320 MiB, 24564 MiB, 45, 2760 MHz, 3105 MHz, 276.83 W",
+    "time": "08:08:35",
+    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9486 MiB, 24564 MiB, 46, 2700 MHz, 3105 MHz, 273.66 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
    "film_buffers": {
-    "coverage": 0.5147,
+    "coverage": 0.5156,
     "albedo": [
-     0.4952,
-     0.418,
-     0.3717
+     0.4884,
+     0.4136,
+     0.365
     ],
     "irradiance": [
-     0.8787,
-     0.6178,
-     0.5479
+     0.8612,
+     0.6069,
+     0.5419
     ],
     "ao": [
-     0.8199,
-     0.8127,
-     0.8009
+     0.8125,
+     0.8047,
+     0.7928
     ],
     "diffuse": [
-     0.1243,
-     0.0734,
-     0.058
+     0.1173,
+     0.0698,
+     0.0555
     ],
     "specular": [
-     0.0148,
-     0.0098,
-     0.0072
+     0.0114,
+     0.0076,
+     0.0058
     ],
     "key_shadow": [
-     0.614,
-     0.614,
-     0.614
+     0.6151,
+     0.6151,
+     0.6151
     ]
    },
    "key_light_shadowed": {
-    "splat": 0.6141,
-    "poly": 0.5903
+    "splat": 0.6152,
+    "poly": 0.5896
    },
-   "poly_film_s": 15.8,
+   "poly_film_s": 15.1,
    "metrics": {
     "legacy": {
-     "speckle": 0.0055,
-     "chroma_noise": 0.301,
-     "clipped": 0.0067
+     "speckle": 0.0054,
+     "chroma_noise": 0.305,
+     "clipped": 0.0061
     },
     "splat_film": {
-     "speckle": 0.0077,
-     "chroma_noise": 0.404,
+     "speckle": 0.0049,
+     "chroma_noise": 0.298,
      "clipped": 0.0
     },
     "poly_film": {
-     "speckle": 0.0077,
-     "chroma_noise": 0.431,
+     "speckle": 0.0058,
+     "chroma_noise": 0.338,
      "clipped": 0.0
     }
    },
    "see_through": {
     "legacy": {
-     "back_leak": 0.0251,
-     "holes": 0.0075
+     "back_leak": 0.0215,
+     "holes": 0.0055
     },
     "film": {
-     "back_leak": 0.0025,
-     "holes": 0.0031
+     "back_leak": 0.0023,
+     "holes": 0.0019
     }
    }
   },
   {
    "shot": "action_body_studio",
-   "legacy_render_ms": 2783.1,
+   "legacy_render_ms": 2283.1,
    "gpu_before_film": {
-    "time": "06:25:17",
-    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9320 MiB, 24564 MiB, 34, 2520 MHz, 3105 MHz, 62.72 W",
+    "time": "08:09:12",
+    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9486 MiB, 24564 MiB, 40, 2520 MHz, 3105 MHz, 64.14 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
-   "film_shadow_maps_ms": 2974.4,
-   "film_render_ms": 1105.5,
+   "film_shadow_maps_ms": 2461.1,
+   "film_render_ms": 1114.7,
    "gpu_after_film": {
-    "time": "06:25:25",
-    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9320 MiB, 24564 MiB, 44, 2760 MHz, 3105 MHz, 264.23 W",
+    "time": "08:09:19",
+    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9486 MiB, 24564 MiB, 45, 2700 MHz, 3105 MHz, 260.92 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
    "film_buffers": {
-    "coverage": 0.0524,
+    "coverage": 0.0525,
     "albedo": [
-     0.3472,
-     0.2591,
-     0.2121
+     0.3468,
+     0.2587,
+     0.2116
     ],
     "irradiance": [
-     1.8373,
-     1.7014,
-     1.5796
+     1.8375,
+     1.7017,
+     1.5799
     ],
     "ao": [
-     0.7149,
-     0.7149,
-     0.7149
+     0.715,
+     0.715,
+     0.715
     ],
     "diffuse": [
-     0.1993,
-     0.1381,
-     0.1048
+     0.1991,
+     0.1379,
+     0.1045
     ],
     "specular": [
-     0.0125,
-     0.0121,
-     0.0121
+     0.0102,
+     0.0098,
+     0.0095
     ],
     "key_shadow": [
-     0.0637,
-     0.0637,
-     0.0637
+     0.0631,
+     0.0631,
+     0.0631
     ]
    },
    "key_light_shadowed": {
-    "splat": 0.0597,
-    "poly": 0.0354
+    "splat": 0.059,
+    "poly": 0.0352
    },
-   "poly_film_s": 19.2,
+   "poly_film_s": 18.0,
    "cycles": {
-    "seconds": 7.7,
-    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 6.3 s"
+    "seconds": 6.4,
+    "log": "cycles_reference: 1920x1080 256 spp on OPTIX in 5.1 s"
    },
    "metrics": {
     "legacy": {
-     "speckle": 0.0344,
-     "chroma_noise": 1.516,
-     "clipped": 0.0031,
-     "psnr_db": 18.23,
-     "ssim": 0.5784
+     "speckle": 0.0353,
+     "chroma_noise": 1.616,
+     "clipped": 0.0041,
+     "psnr_db": 18.31,
+     "ssim": 0.5814
     },
     "splat_film": {
-     "speckle": 0.0349,
-     "chroma_noise": 1.122,
+     "speckle": 0.0356,
+     "chroma_noise": 1.106,
      "clipped": 0.0,
-     "psnr_db": 19.72,
-     "ssim": 0.6097
+     "psnr_db": 20.05,
+     "ssim": 0.6314
     },
     "poly_film": {
-     "speckle": 0.0284,
-     "chroma_noise": 0.844,
+     "speckle": 0.0313,
+     "chroma_noise": 0.932,
      "clipped": 0.0,
-     "psnr_db": 24.98,
-     "ssim": 0.7776
+     "psnr_db": 25.24,
+     "ssim": 0.7838
     },
     "cycles": {
-     "speckle": 0.0159,
-     "chroma_noise": 0.57,
+     "speckle": 0.018,
+     "chroma_noise": 0.673,
      "clipped": 0.0
     },
     "splat_film_no_pores": {
-     "speckle": 0.0349,
-     "chroma_noise": 1.122,
+     "speckle": 0.0356,
+     "chroma_noise": 1.106,
      "clipped": 0.0,
-     "psnr_db": 19.72,
-     "ssim": 0.6097
+     "psnr_db": 20.05,
+     "ssim": 0.6313
     }
    },
    "see_through": {
     "legacy": {
-     "back_leak": 0.0416,
+     "back_leak": 0.041,
      "holes": 0.0141
     },
     "film": {
-     "back_leak": 0.0106,
-     "holes": 0.0234
+     "back_leak": 0.0104,
+     "holes": 0.0231
     }
    }
   },
   {
    "shot": "action_body_sunset",
-   "legacy_render_ms": 2792.2,
+   "legacy_render_ms": 2687.8,
    "gpu_before_film": {
-    "time": "06:26:22",
-    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9320 MiB, 24564 MiB, 34, 2520 MHz, 3105 MHz, 62.68 W",
+    "time": "08:10:10",
+    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9486 MiB, 24564 MiB, 40, 2520 MHz, 3105 MHz, 64.50 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
-   "film_shadow_maps_ms": 2972.6,
-   "film_render_ms": 1038.5,
+   "film_shadow_maps_ms": 2447.5,
+   "film_render_ms": 1041.0,
    "gpu_after_film": {
-    "time": "06:26:30",
-    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9320 MiB, 24564 MiB, 44, 2760 MHz, 3105 MHz, 264.12 W",
+    "time": "08:10:17",
+    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9486 MiB, 24564 MiB, 45, 2700 MHz, 3105 MHz, 262.12 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
    "film_buffers": {
-    "coverage": 0.0524,
+    "coverage": 0.0525,
     "albedo": [
-     0.3472,
-     0.2591,
-     0.2121
+     0.3468,
+     0.2587,
+     0.2116
     ],
     "irradiance": [
-     0.746,
-     0.5281,
+     0.7465,
+     0.5283,
      0.4759
     ],
     "ao": [
-     0.7382,
-     0.7289,
-     0.7133
+     0.7384,
+     0.7291,
+     0.7135
     ],
     "diffuse": [
-     0.0802,
+     0.0801,
      0.0424,
-     0.0315
+     0.0314
     ],
     "specular": [
-     0.0086,
-     0.006,
-     0.0051
+     0.0071,
+     0.0049,
+     0.0042
     ],
     "key_shadow": [
-     0.6399,
-     0.6399,
-     0.6399
+     0.6402,
+     0.6402,
+     0.6402
     ]
    },
    "key_light_shadowed": {
-    "splat": 0.6414,
-    "poly": 0.5924
+    "splat": 0.6418,
+    "poly": 0.5925
    },
-   "poly_film_s": 10.9,
+   "poly_film_s": 10.0,
    "metrics": {
     "legacy": {
-     "speckle": 0.021,
-     "chroma_noise": 1.342,
-     "clipped": 0.0015
+     "speckle": 0.0228,
+     "chroma_noise": 1.443,
+     "clipped": 0.001
     },
     "splat_film": {
-     "speckle": 0.0217,
-     "chroma_noise": 1.309,
+     "speckle": 0.0212,
+     "chroma_noise": 1.33,
      "clipped": 0.0
     },
     "poly_film": {
-     "speckle": 0.0207,
-     "chroma_noise": 1.162,
+     "speckle": 0.0214,
+     "chroma_noise": 1.088,
      "clipped": 0.0
     }
    },
    "see_through": {
     "legacy": {
-     "back_leak": 0.0416,
+     "back_leak": 0.041,
      "holes": 0.0141
     },
     "film": {
-     "back_leak": 0.0106,
-     "holes": 0.0234
+     "back_leak": 0.0104,
+     "holes": 0.0231
     }
    }
   },
   {
    "shot": "action_body_overcast",
-   "legacy_render_ms": 2810.5,
+   "legacy_render_ms": 2240.5,
    "gpu_before_film": {
-    "time": "06:27:04",
-    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9320 MiB, 24564 MiB, 34, 2520 MHz, 3105 MHz, 62.78 W",
+    "time": "08:10:47",
+    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9486 MiB, 24564 MiB, 40, 2520 MHz, 3105 MHz, 64.20 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
-   "film_shadow_maps_ms": 2990.2,
-   "film_render_ms": 993.9,
+   "film_shadow_maps_ms": 2412.6,
+   "film_render_ms": 1004.6,
    "gpu_after_film": {
-    "time": "06:27:12",
-    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9320 MiB, 24564 MiB, 44, 2760 MHz, 3105 MHz, 263.68 W",
+    "time": "08:10:54",
+    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9486 MiB, 24564 MiB, 46, 2700 MHz, 3105 MHz, 262.30 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
    "film_buffers": {
-    "coverage": 0.0524,
+    "coverage": 0.0525,
     "albedo": [
-     0.3472,
-     0.2591,
-     0.2121
+     0.3468,
+     0.2587,
+     0.2116
     ],
     "irradiance": [
-     0.6117,
-     0.6457,
-     0.6797
+     0.6114,
+     0.6454,
+     0.6794
     ],
     "ao": [
-     0.6927,
-     0.6927,
-     0.6927
+     0.6928,
+     0.6928,
+     0.6928
     ],
     "diffuse": [
-     0.0662,
-     0.0523,
-     0.0451
+     0.066,
+     0.0521,
+     0.0449
     ],
     "specular": [
-     0.0064,
-     0.0068,
-     0.0072
+     0.0052,
+     0.0055,
+     0.0057
     ]
    },
-   "poly_film_s": 6.7,
+   "poly_film_s": 6.3,
    "metrics": {
     "legacy": {
-     "speckle": 0.0225,
-     "chroma_noise": 1.027,
+     "speckle": 0.0232,
+     "chroma_noise": 1.091,
      "clipped": 0.0
     },
     "splat_film": {
-     "speckle": 0.0201,
-     "chroma_noise": 0.529,
+     "speckle": 0.0212,
+     "chroma_noise": 0.577,
      "clipped": 0.0
     },
     "poly_film": {
-     "speckle": 0.0188,
-     "chroma_noise": 0.493,
+     "speckle": 0.0211,
+     "chroma_noise": 0.549,
      "clipped": 0.0
     }
    },
    "see_through": {
     "legacy": {
-     "back_leak": 0.0416,
+     "back_leak": 0.041,
      "holes": 0.0141
     },
     "film": {
-     "back_leak": 0.0106,
-     "holes": 0.0234
+     "back_leak": 0.0104,
+     "holes": 0.0231
     }
    }
   },
   {
    "shot": "neck_extension_neck_back_studio",
-   "legacy_render_ms": 2810.4,
+   "legacy_render_ms": 2264.1,
    "gpu_before_film": {
-    "time": "06:27:42",
-    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9320 MiB, 24564 MiB, 34, 2520 MHz, 3105 MHz, 62.72 W",
+    "time": "08:11:21",
+    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9486 MiB, 24564 MiB, 40, 2520 MHz, 3105 MHz, 64.06 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
-   "film_shadow_maps_ms": 2959.4,
-   "film_render_ms": 1101.3,
+   "film_shadow_maps_ms": 2434.3,
+   "film_render_ms": 1112.3,
    "gpu_after_film": {
-    "time": "06:27:50",
-    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9320 MiB, 24564 MiB, 45, 2760 MHz, 3105 MHz, 278.79 W",
+    "time": "08:11:28",
+    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9486 MiB, 24564 MiB, 46, 2700 MHz, 3105 MHz, 275.60 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
    "film_buffers": {
-    "coverage": 0.6178,
+    "coverage": 0.619,
     "albedo": [
-     0.4157,
-     0.3283,
-     0.2582
+     0.4151,
+     0.328,
+     0.2573
     ],
     "irradiance": [
-     1.2304,
-     1.2315,
-     1.3119
+     1.2321,
+     1.2331,
+     1.3134
     ],
     "ao": [
-     0.7023,
-     0.7023,
-     0.7023
+     0.703,
+     0.703,
+     0.703
     ],
     "diffuse": [
-     0.1646,
+     0.1644,
      0.1306,
-     0.1096
+     0.1092
     ],
     "specular": [
-     0.0147,
-     0.0141,
-     0.0141
+     0.0106,
+     0.0103,
+     0.0105
     ],
     "key_shadow": [
-     0.9477,
-     0.9477,
-     0.9477
+     0.9476,
+     0.9476,
+     0.9476
     ]
    },
    "key_light_shadowed": {
-    "splat": 0.9519,
-    "poly": 0.9194
+    "splat": 0.9516,
+    "poly": 0.9198
    },
-   "poly_film_s": 26.1,
+   "poly_film_s": 24.8,
    "metrics": {
     "legacy": {
      "speckle": 0.005,
-     "chroma_noise": 0.234,
-     "clipped": 0.0032
+     "chroma_noise": 0.224,
+     "clipped": 0.0031
     },
     "splat_film": {
-     "speckle": 0.0074,
-     "chroma_noise": 0.294,
-     "clipped": 0.0001
+     "speckle": 0.0047,
+     "chroma_noise": 0.212,
+     "clipped": 0.0
     },
     "poly_film": {
-     "speckle": 0.0072,
-     "chroma_noise": 0.269,
-     "clipped": 0.0003
+     "speckle": 0.0061,
+     "chroma_noise": 0.244,
+     "clipped": 0.0
     }
    },
    "see_through": {
     "legacy": {
-     "back_leak": 0.0988,
-     "holes": 0.0908
+     "back_leak": 0.0983,
+     "holes": 0.0897
     },
     "film": {
-     "back_leak": 0.0057,
-     "holes": 0.0393
+     "back_leak": 0.0049,
+     "holes": 0.0376
     }
    }
   },
   {
    "shot": "rest_neck_back_studio",
-   "legacy_render_ms": 2766.2,
+   "legacy_render_ms": 2230.2,
    "gpu_before_film": {
-    "time": "06:28:42",
-    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9320 MiB, 24564 MiB, 34, 2520 MHz, 3105 MHz, 62.60 W",
+    "time": "08:12:16",
+    "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9486 MiB, 24564 MiB, 40, 2520 MHz, 3105 MHz, 63.69 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
-   "film_shadow_maps_ms": 2925.5,
-   "film_render_ms": 1103.3,
+   "film_shadow_maps_ms": 2426.7,
+   "film_render_ms": 1112.3,
    "gpu_after_film": {
-    "time": "06:28:50",
-    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9320 MiB, 24564 MiB, 45, 2760 MHz, 3105 MHz, 275.41 W",
+    "time": "08:12:23",
+    "gpu": "NVIDIA GeForce RTX 4090, 99 %, 9486 MiB, 24564 MiB, 46, 2700 MHz, 3105 MHz, 273.17 W",
     "compute_apps": [
-     "723, /opt/venv/bin/python, 9310 MiB"
+     "1614, /opt/venv/bin/python, 9476 MiB"
     ]
    },
    "film_buffers": {
     "coverage": 0.5163,
     "albedo": [
-     0.4063,
-     0.3208,
-     0.2498
+     0.4057,
+     0.3205,
+     0.2491
     ],
     "irradiance": [
-     1.3671,
-     1.368,
-     1.4569
+     1.3677,
+     1.3686,
+     1.4578
     ],
     "ao": [
-     0.8044,
-     0.8044,
-     0.8044
+     0.8035,
+     0.8035,
+     0.8035
     ],
     "diffuse": [
-     0.1729,
-     0.1368,
-     0.1136
+     0.1728,
+     0.1369,
+     0.1133
     ],
     "specular": [
-     0.014,
-     0.0135,
-     0.0137
+     0.0138,
+     0.0134,
+     0.0135
     ],
     "key_shadow": [
      0.8962,
@@ -922,35 +922,35 @@
     ]
    },
    "key_light_shadowed": {
-    "splat": 0.8964,
-    "poly": 0.8747
+    "splat": 0.8963,
+    "poly": 0.8748
    },
-   "poly_film_s": 24.4,
+   "poly_film_s": 23.0,
    "metrics": {
     "legacy": {
-     "speckle": 0.0055,
-     "chroma_noise": 0.267,
-     "clipped": 0.0013
+     "speckle": 0.0054,
+     "chroma_noise": 0.255,
+     "clipped": 0.0016
     },
     "splat_film": {
-     "speckle": 0.0085,
-     "chroma_noise": 0.284,
+     "speckle": 0.0067,
+     "chroma_noise": 0.226,
      "clipped": 0.0
     },
     "poly_film": {
-     "speckle": 0.0084,
-     "chroma_noise": 0.293,
+     "speckle": 0.0068,
+     "chroma_noise": 0.244,
      "clipped": 0.0001
     }
    },
    "see_through": {
     "legacy": {
-     "back_leak": 0.032,
-     "holes": 0.0103
+     "back_leak": 0.031,
+     "holes": 0.0088
     },
     "film": {
      "back_leak": 0.0007,
-     "holes": 0.0054
+     "holes": 0.0046
     }
    }
   }
@@ -983,19 +983,21 @@
   "sss_scale": 1.0,
   "sss_taps": 17,
   "dual_lobe": [
-   0.75,
-   1.3,
-   0.85
+   0.85,
+   1.25,
+   0.7
   ],
   "skin_roughness": [
-   0.42,
-   0.75
+   0.5,
+   0.8
   ],
+  "specular_aa": true,
+  "specular_aa_max": 0.18,
   "pores": true,
   "pore_cell_m": 0.0007,
   "pore_depth_m": 4e-05,
   "wrinkle_m": 0.0025,
-  "wrinkle_depth_m": 3e-05,
+  "wrinkle_depth_m": 2e-05,
   "cull_backfaces": true,
   "depth_cull_m": 0.015,
   "exposure": 1.6,
@@ -1006,10 +1008,10 @@
   ]
  },
  "gpu_after": {
-  "time": "06:29:26",
-  "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9320 MiB, 24564 MiB, 35, 2520 MHz, 3105 MHz, 65.57 W",
+  "time": "08:12:56",
+  "gpu": "NVIDIA GeForce RTX 4090, 0 %, 9486 MiB, 24564 MiB, 40, 2520 MHz, 3105 MHz, 68.59 W",
   "compute_apps": [
-   "723, /opt/venv/bin/python, 9310 MiB"
+   "1614, /opt/venv/bin/python, 9476 MiB"
   ]
  }
 }
