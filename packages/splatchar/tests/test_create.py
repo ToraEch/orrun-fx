@@ -264,3 +264,11 @@ def test_family_batch_members_keep_exact_bodies(sliders, tmp_path):
     before = spec["identity"]
     B.reroll(spec_path, sliders)
     assert json.loads(spec_path.read_text())["identity"] != before
+
+
+def test_far_targets_relax_the_holds(sliders):
+    """At the edge of the range, other sliders give way before the target is missed."""
+    for sid in ("chest", "belly", "nose_length"):
+        r = sliders.solve(None, {sid: 3.0})
+        assert r["error"] < 0.05, (sid, r["error"])
+        assert np.abs(np.asarray(r["identity"])).max() <= 3.5 + 1e-9

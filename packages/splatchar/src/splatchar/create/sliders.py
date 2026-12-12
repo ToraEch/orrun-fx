@@ -267,15 +267,27 @@ class SliderSet:
         else:
             cols = np.zeros(0, np.int64)
         tidx = np.array([self.ids.index(t) for t in targets], np.int64)
-        if len(cols):
+        c0, best = c, None
+        # Holding every other slider still can ask for a body outside the shape space (a much bigger
+        # chest with the same waist and hips). Then the holds give way, step by step, until the target
+        # is reached inside the coefficient limits; the closest attempt wins if none reaches it.
+        for relax in (1.0, 0.5, 0.25, 0.1, 0.0) if len(cols) else (1.0,):
+            c = c0.copy()
+            w = weight * relax
+            w[tidx] = weight[tidx]
             for _ in range(iterations):
                 J = self._jacobian(c, cols)
                 r = want - self.values(c)
-                if np.abs(r * (weight > 0)).max() < 1e-5:
+                if np.abs(r * (w > 0)).max() < 1e-5:
                     break
-                c[cols] = np.clip(c[cols] + self._step(J, r, weight, tidx, c[cols]), -CLAMP, CLAMP)
-        got = self.values(c)
-        err = max((abs(got[self.ids.index(s)] - want[self.ids.index(s)]) for s in targets), default=0.0)
+                c[cols] = np.clip(c[cols] + self._step(J, r, w, tidx, c[cols]), -CLAMP, CLAMP)
+            got = self.values(c)
+            err = max((abs(got[k] - want[k]) for k in tidx), default=0.0)
+            if best is None or err < best[0] - 1e-6:
+                best = (err, c, got)
+            if err < 0.02:
+                break
+        err, c, got = best
         return {
             "identity": [round(float(x), 6) for x in c],
             "achieved": {i: round(float(v), 4) for i, v in zip(self.ids, got, strict=True)},
