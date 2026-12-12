@@ -107,7 +107,7 @@ jobs:
     needs: start
     if: needs.start.outputs.target == 'local' || needs.start.outputs.target == 'cloud'
     runs-on: [self-hosted, "${{ needs.start.outputs.label }}"]
-    timeout-minutes: 45
+    timeout-minutes: 60
     defaults:
       run:
         shell: bash

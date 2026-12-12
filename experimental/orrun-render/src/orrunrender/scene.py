@@ -9,7 +9,10 @@ Units and conventions
 - Colours are linear Rec.709 (Blender's default scene-linear space).
 - Emission is radiance: a surface with ``emission=(1, 1, 1)`` seen directly gives a pixel value of 1,
   like a Cycles Emission shader with strength 1. Emitters shine from both sides, like Cycles meshes.
-- Every surface is two-sided Lambertian in R1.
+- Every surface is two-sided Lambertian in R1. From R3 a material (or a Gaussian) can instead be
+  subsurface scattering, like Cycles' "Subsurface Scattering" node with the Random Walk method:
+  ``subsurface`` is the weight (0 = Lambertian, 1 = all subsurface), ``subsurface_radius`` the mean free
+  path per RGB channel in metres (Cycles' Radius x Scale), plus the entry IOR and roughness.
 - Gaussians: centre, three axis scales (standard deviations), a rotation (unit quaternion w, x, y, z),
   an opacity in [0, 1] and an albedo. A Gaussian whose third scale is 0 is a flat 2D surfel (a disc in
   its local XY plane), which is what the splat skin is made of. Both are cut off at 3 standard
@@ -36,6 +39,11 @@ class Material:
     # illuminant A, tungsten), normalised to luminance max(emission). 0 = the RGB emission as a spectrum
     # (D65 white). RGB renders (and Cycles) use the RGB of that blackbody instead.
     blackbody_k: float = 0.0
+    # R3 subsurface scattering (random walk). The colour of the subsurface part is ``albedo``.
+    subsurface: float = 0.0
+    subsurface_radius: tuple[float, float, float] = (1.0, 0.2, 0.1)
+    subsurface_ior: float = 1.4
+    subsurface_roughness: float = 1.0
 
     @property
     def is_emissive(self) -> bool:
@@ -77,6 +85,13 @@ class Gaussians:
     rotations: np.ndarray  # (n, 4) unit quaternions (w, x, y, z)
     opacities: np.ndarray  # (n,)
     albedos: np.ndarray  # (n, 3)
+    # R3: per-Gaussian subsurface weight (n,) and mean free path (n, 3) in metres; None = no subsurface.
+    # The splat skin is a closed shell of surfels: a ray that enters one walks inside the shell until it
+    # crosses the shell again (each surfel it meets stops it with probability alpha).
+    subsurface: np.ndarray | None = None
+    subsurface_radius: np.ndarray | None = None
+    subsurface_ior: float = 1.4
+    subsurface_roughness: float = 1.0
 
     def __post_init__(self) -> None:
         self.positions = np.asarray(self.positions, dtype=np.float64).reshape(-1, 3)
@@ -85,6 +100,14 @@ class Gaussians:
         self.rotations = np.asarray(self.rotations, dtype=np.float64).reshape(n, 4)
         self.opacities = np.asarray(self.opacities, dtype=np.float64).reshape(n)
         self.albedos = np.asarray(self.albedos, dtype=np.float64).reshape(n, 3)
+        self.subsurface = (np.zeros(n) if self.subsurface is None
+                           else np.broadcast_to(np.asarray(self.subsurface, dtype=np.float64), (n,)).copy())
+        self.subsurface_radius = (np.ones((n, 3)) if self.subsurface_radius is None
+                                  else np.broadcast_to(np.asarray(self.subsurface_radius, dtype=np.float64), (n, 3)).copy())
+        if np.any((self.subsurface < 0) | (self.subsurface > 1)):
+            raise ValueError("Gaussian subsurface weights must be in [0, 1]")
+        if np.any(self.subsurface_radius <= 0):
+            raise ValueError("Gaussian subsurface radii must be positive")
         norms = np.linalg.norm(self.rotations, axis=1, keepdims=True)
         if np.any(norms == 0):
             raise ValueError("Gaussian rotation quaternions must be non-zero")
@@ -119,6 +142,10 @@ class Gaussians:
             np.concatenate([p.rotations for p in parts]),
             np.concatenate([p.opacities for p in parts]),
             np.concatenate([p.albedos for p in parts]),
+            np.concatenate([p.subsurface for p in parts]),
+            np.concatenate([p.subsurface_radius for p in parts]),
+            parts[0].subsurface_ior,
+            parts[0].subsurface_roughness,
         )
 
 
@@ -154,9 +181,18 @@ class Scene:
     environment: tuple[float, float, float] = (0.0, 0.0, 0.0)  # constant background radiance
     max_bounces: int = 8
 
-    def add_material(self, albedo=(0.8, 0.8, 0.8), emission=(0.0, 0.0, 0.0), blackbody_k: float = 0.0) -> int:
-        """A blackbody emitter: ``emission=(L, L, L)`` sets its luminance, ``blackbody_k`` its temperature."""
-        self.materials.append(Material(tuple(map(float, albedo)), tuple(map(float, emission)), float(blackbody_k)))
+    def add_material(self, albedo=(0.8, 0.8, 0.8), emission=(0.0, 0.0, 0.0), blackbody_k: float = 0.0,
+                     subsurface: float = 0.0, subsurface_radius=(1.0, 0.2, 0.1), subsurface_ior: float = 1.4,
+                     subsurface_roughness: float = 1.0) -> int:
+        """A blackbody emitter: ``emission=(L, L, L)`` sets its luminance, ``blackbody_k`` its temperature.
+        ``subsurface`` > 0 makes (that share of) the surface a random-walk subsurface material."""
+        if not 0.0 <= subsurface <= 1.0:
+            raise ValueError("subsurface must be in [0, 1]")
+        if min(subsurface_radius) <= 0:
+            raise ValueError("subsurface_radius must be positive")
+        self.materials.append(Material(tuple(map(float, albedo)), tuple(map(float, emission)), float(blackbody_k),
+                                       float(subsurface), tuple(map(float, subsurface_radius)),
+                                       float(subsurface_ior), float(subsurface_roughness)))
         return len(self.materials) - 1
 
     def add_mesh(self, name: str, vertices, triangles, material: int = 0) -> Mesh:
@@ -202,7 +238,9 @@ class Scene:
             meta["meshes"].append({"name": m.name, "material": m.material})
         if self.gaussians is not None:
             g = self.gaussians
-            arrays.update(g_pos=g.positions, g_scale=g.scales, g_rot=g.rotations, g_op=g.opacities, g_alb=g.albedos)
+            arrays.update(g_pos=g.positions, g_scale=g.scales, g_rot=g.rotations, g_op=g.opacities, g_alb=g.albedos,
+                          g_sss=g.subsurface, g_sss_r=g.subsurface_radius)
+            meta["gaussian_sss"] = [g.subsurface_ior, g.subsurface_roughness]
         np.savez_compressed(path.with_suffix(".npz"), **arrays)
         path.with_suffix(".json").write_text(json.dumps(meta, indent=1))
 
@@ -214,7 +252,9 @@ class Scene:
         cam = meta["camera"]
         scene = Scene(
             camera=Camera(**{k: tuple(v) if isinstance(v, list) else v for k, v in cam.items()}),
-            materials=[Material(tuple(m["albedo"]), tuple(m["emission"]), float(m.get("blackbody_k", 0.0)))
+            materials=[Material(tuple(m["albedo"]), tuple(m["emission"]), float(m.get("blackbody_k", 0.0)),
+                                float(m.get("subsurface", 0.0)), tuple(m.get("subsurface_radius", (1.0, 0.2, 0.1))),
+                                float(m.get("subsurface_ior", 1.4)), float(m.get("subsurface_roughness", 1.0)))
                        for m in meta["materials"]],
             environment=tuple(meta["environment"]),
             max_bounces=int(meta["max_bounces"]),
@@ -222,7 +262,10 @@ class Scene:
         for i, m in enumerate(meta["meshes"]):
             scene.add_mesh(m["name"], arrays[f"mesh{i}_v"], arrays[f"mesh{i}_t"], m["material"])
         if meta["gaussians"]:
-            scene.gaussians = Gaussians(arrays["g_pos"], arrays["g_scale"], arrays["g_rot"], arrays["g_op"], arrays["g_alb"])
+            ior, rough = meta.get("gaussian_sss", [1.4, 1.0])
+            scene.gaussians = Gaussians(arrays["g_pos"], arrays["g_scale"], arrays["g_rot"], arrays["g_op"], arrays["g_alb"],
+                                        arrays["g_sss"] if "g_sss" in arrays else None,
+                                        arrays["g_sss_r"] if "g_sss_r" in arrays else None, float(ior), float(rough))
         return scene
 
 
