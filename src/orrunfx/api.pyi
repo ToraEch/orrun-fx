@@ -94,7 +94,7 @@ def create_object(kind: str, name: str, **params) -> dict:
     gas_source (center, size, shape sphere|box, density, temperature in K above the air, fuel, velocity,
     mode max|add, noise, start, end, attach_to: a rigid or animated box it rides on).
     mpm_domain (lo, hi, cell in m, ground on|off, friction): the box sand, snow and mud stay in;
-    mpm_body (material sand|snow|mud|jelly, shape box|sphere, lo, hi, velocity; 0 = the material's own:
+    mpm_body (material sand|powder_snow|packed_snow|mud|jelly, shape box|sphere, lo, hi, velocity; 0 = its own:
     density, stiffness, poisson, friction_angle, yield_stress, viscosity, flow_index, hardening; seed).
     For a ready-made fire or smoke setup use create_pyro. Materials: see list_materials. Pin parts with attach.
 

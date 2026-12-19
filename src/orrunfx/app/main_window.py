@@ -753,10 +753,11 @@ class MainWindow(QMainWindow):
         self.add_mpm_menu = QMenu("Sand, Snow and Mud")
         self.add_mpm_menu.setIcon(icon("particles"))
         for key, tip in (("sand", "Dry sand that piles, pours and takes prints"),
-                         ("snow", "Packing snow: holds prints, breaks in clumps"),
+                         ("powder_snow", "Fresh powder: boots sink in, it puffs apart"),
+                         ("packed_snow", "Packed snow: snowballs and trodden snow; holds prints, breaks in clumps"),
                          ("mud", "Mud that flows once pushed past its yield stress"),
                          ("jelly", "A soft elastic body that springs back")):
-            a = self.add_mpm_menu.addAction(key.capitalize(), lambda k=key: self.add_mpm(k))
+            a = self.add_mpm_menu.addAction(key.replace("_", " ").capitalize(), lambda k=key: self.add_mpm(k))
             a.setToolTip(tip)
         if importlib.util.find_spec("slangpy") is None:  # MPM runs on the sims' Vulkan kit (SlangPy)
             self.add_mpm_menu.setEnabled(False)

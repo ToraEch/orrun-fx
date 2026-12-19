@@ -82,6 +82,10 @@ def tank_boxes(scene: Scene, mu: float) -> np.ndarray:
 
 GRAIN_SPREAD = 0.6  # particle spacings: the ball round each particle its render grains stay in
 GRAIN_RADIUS = 0.15  # particle spacings: a drawn grain (Newton's look: about an eighth; finer reads as sand)
+OPENED = 0.03  # ln J_p a crumb's particle has dilated by: broken and come apart, not only cracked in place
+BROKEN_ON = 0.15  # cohesion below which a snow particle that has come apart shows as crumbs (until it closes up)
+SNOW_SURFACE = 1.0  # spacings: snow's skin reaches over the gaps of dilated, broken snow (0.7 left it
+# pitted like pumice on the 4090: snow that came apart and sintered back sits ~1.3 spacings apart)
 GRAINED_SURFACE = 0.2  # particle spacings: a grained body's surface sits this far out, under its outer grains
 
 
@@ -132,12 +136,12 @@ class MpmSolver:
             slot = len(recs)
             recs.append(M.record(m, spacing ** 3))
             waves.append(M.wave_speed(m))
-            hard.append(m.kind == "snow")
+            hard.append(m.kind in M.SNOW_KINDS)
             mats.append(m)
             xs.append(x)
             vs.append(np.broadcast_to(np.asarray(b.velocity, np.float64), x.shape))
             slots.append(np.full(len(x), slot, np.uint32))
-            plast.append(np.broadcast_to(np.asarray(M.plastic_start(m), np.float32), (len(x), 2)))
+            plast.append(M.plastic_starts(m, x, int(b.seed)))
             self.ranges[b.name] = (n0, n0 + len(x))
             n0 += len(x)
         self.materials = mats
@@ -145,6 +149,7 @@ class MpmSolver:
         x, v = cat(xs, 3, np.float32), cat(vs, 3, np.float32)
         ground = 0.0 if (dom.ground and scene.tank is None and lo[2] <= 0.0) else None
         mu = float(dom.friction)
+        self.start_lnjp = cat(plast, 2, np.float32).reshape(-1, 2)[:, 0].copy()  # (crumbs: where it opened up)
         self.core = MpmCore(origin, dx, nb, np.stack(recs) if recs else np.zeros((1, 16), np.float32), x, v,
                             np.concatenate(slots) if slots else np.zeros(0, np.uint32),
                             cat(plast, 2, np.float32).reshape(-1, 2), waves or [1.0], hard or [False],
@@ -318,10 +323,13 @@ class MpmSolver:
             t.surface_makers = {}
             for b, m in zip(self.bodies, self.materials, strict=True):
                 a, e = self.ranges[b.name]
+                grained = m.grains and not m.grains_broken  # (crumbs over a whole skin: the skin keeps its place)
                 t.surface_makers[b.name] = ParticleSurface(self.c, d.lo, d.hi, 0.5 * self.c.dx, first=a, count=e - a,
-                                                           radius=GRAINED_SURFACE if m.grains else None)
+                                                           radius=m.skin_radius or (GRAINED_SURFACE if grained else
+                                                           SNOW_SURFACE if m.kind == "cam_clay" else None),
+                                                           kernel=m.skin_kernel or None)
         if getattr(t, "surface_key", None) != self.frame_calls:
-            t.surface_stores = {name: mk.store(name) for name, mk in t.surface_makers.items()}
+            t.surface_stores = {name: mk.store(name, rest=True) for name, mk in t.surface_makers.items()}
             t.surface_key = self.frame_calls
         return t.surface_stores
 
@@ -341,7 +349,25 @@ class MpmSolver:
         total = sum(g.n * g.k for g in t.grains.values())
         step = max(1, -(-total // cap)) if cap else 1
         sp = 0.5 * self.c.dx
-        return {name: (*g.read(step), GRAIN_RADIUS * sp * step ** (1.0 / 3.0)) for name, g in t.grains.items()}
+        out = {}
+        for name, g in t.grains.items():
+            pos, shade = g.read(step)
+            m = self.materials[[b.name for b in self.bodies].index(name)]
+            if m.grains_broken:  # crumbs: only the grains of particles that broke (hysteresis: no flicker)
+                a, e = self.ranges[name]
+                pl = self.c.read("plast")[a:e]
+                coh, opened = pl[:, 1], pl[:, 0] - self.start_lnjp[a:e]  # (ln J_p up: it has dilated, opened up)
+                shown = getattr(t, "broken", {}).get(name)
+                if shown is None:
+                    shown = np.zeros(e - a, bool)
+                # once broken apart a crumb stays a crumb while it stays apart: healing (sintering at rest)
+                # glues crumbs where they lie, it does not close the gaps between them into a skin
+                shown = np.where(shown, opened > 0.5 * OPENED, (coh < BROKEN_ON) & (opened > OPENED))
+                t.broken = {**getattr(t, "broken", {}), name: shown}
+                keep = np.repeat(shown, g.k)[::step]
+                pos, shade = pos[keep], shade[keep]
+            out[name] = (pos, shade, (m.grain_size or GRAIN_RADIUS) * sp * step ** (1.0 / 3.0))
+        return out
 
     def particle_radius(self) -> float:
         return 0.25 * self.c.dx

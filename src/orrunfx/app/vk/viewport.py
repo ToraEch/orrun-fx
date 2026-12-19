@@ -684,22 +684,33 @@ class VulkanViewport(ViewportControls, VkSurfaceWidget):
             return (0.7, 0.6, 0.45), (0.5, 0.4, 0.3), 0.5
         return tuple(float(c) for c in rec[2]), tuple(float(c) for c in rec[3]), float(rec[4])
 
+    def _mpm_extra(self, name: str) -> dict:
+        """The rest of an MPM body's Lit look (materials.Material: mottle, and snow's F0, micro relief, glints,
+        wrap); defaults where the snapshot has none."""
+        rec = getattr(self.snapshot, "mpm", {}).get(name)
+        extra = rec[5] if rec is not None and len(rec) > 5 and isinstance(rec[5], dict) else {}
+        return {"mottle": (MOTTLE_SCALE, MOTTLE_AMOUNT), "f0": 0.0, "micro": (0.0, 0.0), "glints": 0.0,
+                "wrap": (0.0, 0.0, 0.0), **extra}
+
     def _draw_mpm_surfaces(self) -> None:
         """Sand, snow and mud as their surfaces' bricks, each body in its material's colour; Lit adds the
         material's roughness and mottles it towards its second colour. Then sand's render grains over them."""
         for live, (rgb, rgb2, rough) in self.mpm_lives():  # (the shaders take display colours: gamma 2.2)
             c1, c2 = _gamma(rgb), _gamma(rgb2)
-            self._trace(live, c1, "mpm", look=(rough, MOTTLE_SCALE, MOTTLE_AMOUNT, c2) if self._film is not None else None)
+            ex = self._mpm_extra(live.node)
+            look = (rough, *ex["mottle"][:2], c2, (ex["f0"], ex["micro"][0], ex["glints"], ex["micro"][1]), ex["wrap"])
+            self._trace(live, c1, "mpm", look=look if self._film is not None else None)
         if self._film is None:
             return
         prog = self._film[0]
-        for pos, radius, rgb, shade, rgb2, rough in self.sand_grains():
+        for pos, radius, rgb, shade, rgb2, rough, f0 in self.sand_grains():
             if prog == "depth":
                 self.raster.spheres(pos, None, radius, (0, 0, 0), (0, 0, 0), (0, 0, 1), prog="sphere_shadow",
                                     state=State(bias=2.0))
-            else:  # the roughness in the rng slot: sphere_lit_fs reads extra.z; the shade picks each grain's colour
-                self.raster.spheres(pos, shade, radius, _gamma(rgb), _gamma(rgb2), (0, 0, 1), rng=(rough, 1.0), prog="sphere_lit",
-                                    state=State(normals=False))
+            else:  # the roughness in the rng slot: sphere_lit_fs reads extra.z (and extra.w: an ice grain's F0,
+                # 1 for an opaque one); the shade picks each grain's colour
+                self.raster.spheres(pos, shade, radius, _gamma(rgb), _gamma(rgb2), (0, 0, 1), rng=(rough, f0 or 1.0),
+                                    prog="sphere_lit", state=State(normals=False))
 
     def sand_grains(self) -> list:
         """[(points, radius, colour, shades, second colour, roughness)] of each shown body's render grains (sand)."""
@@ -712,7 +723,8 @@ class VulkanViewport(ViewportControls, VkSurfaceWidget):
             if name in self.hidden or not len(pos):
                 continue
             rgb, rgb2, rough = self._mpm_look(name)
-            out.append((np.asarray(pos, np.float32), float(radius), rgb, np.asarray(shade, np.float32), rgb2, rough))
+            out.append((np.asarray(pos, np.float32), float(radius), rgb, np.asarray(shade, np.float32), rgb2, rough,
+                        float(self._mpm_extra(name)["f0"])))
         return out
 
     def _draw_template_fields(self) -> None:
@@ -870,6 +882,17 @@ class VulkanViewport(ViewportControls, VkSurfaceWidget):
             self._look = studio_look()
         return self._look
 
+    def set_look(self, look) -> None:
+        """Light Lit and Rendered with ``look`` (a Look; None = the studio)."""
+        if look is None:
+            from ...look import studio_look
+
+            look = studio_look()
+        self._look = look
+        if self._film_pass is not None:
+            self._film_pass.look = look
+        self.update()
+
     def cancel_rendered(self) -> bool:
         """Esc while Rendered prepares its scene: back to Solid (the window's buttons follow); the job is dropped."""
         r = self._rendered
@@ -983,6 +1006,8 @@ class VulkanViewport(ViewportControls, VkSurfaceWidget):
 
         if self._film_pass is None:
             self._film_pass = FilmPass(self.raster)
+            if self._look is not None:
+                self._film_pass.look = self._look
         self._film_pass.render(enc, self, x0, w, h, what)
         R = self.raster
         eye, view, proj, _, _ = self._camera(w, h)
@@ -1045,7 +1070,7 @@ class VulkanViewport(ViewportControls, VkSurfaceWidget):
 
     def _draw_sand_grains(self, view, light):
         """Sand's render grains in the flat views, each between the material's two colours (display gamma)."""
-        for pos, radius, rgb, shade, rgb2, _ in self.sand_grains():
+        for pos, radius, rgb, shade, rgb2, _, _ in self.sand_grains():
             c1, c2 = _gamma(rgb), _gamma(rgb2)
             self._sprites(pos, shade, radius, self._colour(c1, "mpm"), self._colour(c2, "mpm"), "mpm", "grains",
                           view, light)

@@ -698,7 +698,7 @@ class GasSource:
     solver: str = "gas"
 
 
-MPM_MATERIALS = ("sand", "snow", "mud", "jelly")
+MPM_MATERIALS = ("sand", "powder_snow", "packed_snow", "mud", "jelly", "snow")  # snow: the first (2013) snow
 MPM_SHAPES = ("box", "sphere")
 
 
@@ -720,11 +720,12 @@ class MpmDomain:
 
 @dataclass
 class MpmBody:
-    """A body of sand, snow, mud or jelly (MPM Lite, docs/MPM.md) filling a box or the ball inside it. The
+    """A body of sand, snow (powder_snow, packed_snow; "snow" is the first, Stomakhin 2013), mud or jelly (MPM
+    Lite, docs/MPM.md) filling a box or the ball inside it. The
     material's preset gives every value; one set here (not 0) overrides it: ``density`` [kg/m^3],
     ``stiffness`` (Young's modulus) [Pa], ``poisson``, ``friction_angle`` (sand) [degrees], ``yield_stress``
     (mud: shear yield stress) [Pa], ``viscosity`` (mud past yield) [Pa s^n], ``flow_index`` (mud: 1 Bingham,
-    < 1 thins as it flows), ``hardening`` (snow: how much stiffer packed snow gets). ``seed`` jitters the
+    < 1 thins as it flows), ``hardening`` (snow: how fast it hardens as it packs). ``seed`` jitters the
     particles' places so the grains do not line up."""
 
     name: str

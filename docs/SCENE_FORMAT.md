@@ -57,3 +57,6 @@ version's code even after a newer one ships, so an old shot looks the same when 
   socket, or a new parameter missing from `ADDED_PARAMS` fails. After adding a type, a version or an
   `ADDED_PARAMS` entry, record it with `ORRUNFX_UPDATE_NODE_CONTRACT=1 pytest tests/core/test_node_contract.py`
   (it writes new entries only; a changed shipped entry still fails).
+- Node version changes that are not format steps: **MPM Body 2** (Dec 2026) offers `powder_snow` and
+  `packed_snow` (cohesive Cam-Clay, docs/MPM.md "Snow") in place of `snow`. Version 1 keeps cooking Stomakhin's
+  snow; upgrading turns `snow` into `packed_snow` and resets Hardening to the preset (its meaning changed).

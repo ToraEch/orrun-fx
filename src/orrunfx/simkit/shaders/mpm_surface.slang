@@ -26,6 +26,9 @@ struct SurfArgs
     float* G;           // per particle 3x3 (row major) kernel transform, or the address of x with aniso 0
     int aniso;          // 1: weights through G (x = the smoothed centres), 0: isotropic radius R
     float reach;        // neighbour search radius: R, or the longest stretched kernel
+    float* xp;          // surf_rest: the particles' own places (x is the smoothed centres with aniso)
+    float* x0;          // surf_rest: their places at rest (where each started)
+    float* rest;        // surf_rest out: per point, float3 packed, the offset to its place at rest
 };
 
 struct AnisoArgs
@@ -253,6 +256,67 @@ void surf_eval(uint3 t: SV_DispatchThreadID)
     int i = int(t.x) + bp.off;
     if (i >= a.n) return;
     a.out[i] = surf_phi(a, float3(a.points[3 * i], a.points[3 * i + 1], a.points[3 * i + 2]));
+}
+
+// The offset from a point to where its material was at rest (docs/MPM.md "Look": textures that move with the
+// material): a weighted least-squares affine map from the particles' places to their places at rest (moving least
+// squares, the round kernel's weights out to R; the nearest particle's offset where none is that close), so a
+// turned or bent piece maps right at its surface too, which sits a particle radius out from the centres. A texture
+// read at p + offset sticks to the snow as it moves, bends and breaks; one read at p slides through it.
+[shader("compute")][numthreads(64, 1, 1)]
+void surf_rest(uint3 t: SV_DispatchThreadID)
+{
+    SurfArgs a = *bp.a;
+    int i = int(t.x) + bp.off;
+    if (i >= a.n) return;
+    float3 p = float3(a.points[3 * i], a.points[3 * i + 1], a.points[3 * i + 2]);
+    // (with aniso the grid holds the smoothed centres, a spacing or less from the particles' own places, which
+    // the weights use: asking out to far, 8 spacings, finds every particle within R = 2 of p either way)
+    HashGridQuery q = hash_grid_query(*a.grid, p, a.far);
+    float ws = 0.0, best = 1e30;
+    float3 xs = float3(0.0), Xs = float3(0.0), ub = float3(0.0);
+    float3x3 Cxx = float3x3(0, 0, 0, 0, 0, 0, 0, 0, 0), CXx = Cxx;
+    float inv = 1.0 / a.R;
+    int j;
+    while (q.next(j))  // (offsets from p keep the sums small: float32)
+    {
+        float3 xj = float3(a.xp[3 * j], a.xp[3 * j + 1], a.xp[3 * j + 2]) - p;
+        float3 Xj = float3(a.x0[3 * j], a.x0[3 * j + 1], a.x0[3 * j + 2]) - p;
+        float d = length(xj);
+        float s2 = d * d * inv * inv;
+        if (s2 < 1.0)
+        {
+            float w = (1.0 - s2) * (1.0 - s2) * (1.0 - s2);
+            ws += w;
+            xs += w * xj;
+            Xs += w * Xj;
+            Cxx += w * float3x3(xj.x * xj, xj.y * xj, xj.z * xj);
+            CXx += w * float3x3(Xj.x * xj, Xj.y * xj, Xj.z * xj);
+        }
+        if (d < best) { best = d; ub = Xj - xj; }
+    }
+    float3 u = ub;
+    if (ws > 0.0)
+    {
+        float3 xm = xs / ws, Xm = Xs / ws;
+        float3x3 C = Cxx / ws - float3x3(xm.x * xm, xm.y * xm, xm.z * xm);
+        float3x3 D = CXx / ws - float3x3(Xm.x * xm, Xm.y * xm, Xm.z * xm);
+        // A = I + Cov(X - x, x) (Cov(x, x) + e I)^-1: regularised towards no deformation, so a thin sheet's
+        // flat direction (and noise in a few neighbours) maps as a plain shift
+        float e = 0.01 * a.R * a.R;
+        float3x3 Cr = C + float3x3(e, 0, 0, 0, e, 0, 0, 0, e);
+        float det = determinant(Cr);
+        float3x3 A = float3x3(1, 0, 0, 0, 1, 0, 0, 0, 1);
+        if (abs(det) > 1e-30)
+        {
+            float3 c0 = cross(Cr[1], Cr[2]), c1 = cross(Cr[2], Cr[0]), c2 = cross(Cr[0], Cr[1]);
+            A += mul(D - C, transpose(float3x3(c0, c1, c2)) / det);
+        }
+        u = Xm + mul(A, -xm);  // the rest place of p (p is 0 here) less p
+    }
+    a.rest[3 * i] = u.x;
+    a.rest[3 * i + 1] = u.y;
+    a.rest[3 * i + 2] = u.z;
 }
 
 // --- Yu-Turk smoothing and kernels, one thread per particle -----------------------------------------------------

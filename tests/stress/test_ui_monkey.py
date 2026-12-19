@@ -954,7 +954,7 @@ def a_mpm(r, w):
 
     if importlib.util.find_spec("slangpy") is None:
         return
-    w.add_mpm(r.choice(["sand", "snow", "mud", "jelly"]))
+    w.add_mpm(r.choice(["sand", "powder_snow", "packed_snow", "mud", "jelly"]))
 
 
 def a_flags(r, w):

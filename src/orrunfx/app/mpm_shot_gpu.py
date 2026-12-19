@@ -3,7 +3,7 @@
 cmd=src/orrunfx/app/mpm_shot_gpu.py; app side, as it opens the main window): installs the app and Qt's system libraries on the pod, opens the app offscreen, adds an MPM Domain with a fine
 cell and a body, cooks it and grabs the viewport in Lit and Solid, near and far. The pictures go to the log as
 base64 JPEG lines ("MPM_SHOT <name> <part>/<parts> <data>": artifact downloads are blocked where the threads read
-the result). ``ORRUNFX_SHOT`` = "material,cell,frames[;...]" (default: sand, then mud, at 1 cm, about 500k
+the result). ``ORRUNFX_SHOT`` = "material,cell,frames[;...]" (default: sand, snow, then mud, at 1 cm, about 500k
 particles each, then "newton": Newton's implicit MPM sand with its own render grains, the same block and time,
 drawn by this app's viewport in place of ours, for a side-by-side of the method)."""
 
@@ -45,7 +45,7 @@ def _wait(app, seconds: float, until=None) -> None:
         time.sleep(0.02)
 
 
-DEFAULT = "sand,0.01,24;mud,0.01,24;newton,0.01,24"
+DEFAULT = "powder_snow,0.01,72;packed_snow,0.01,24"  # (powder: 3 s, settled)
 
 
 def newton_grains(frames: int, cell: float, fps: float = 24.0):
@@ -99,6 +99,11 @@ def shot() -> int:
            cell=cell_f)
     _wait(app, 3.0)
     w.add_mpm(material)
+    look = os.environ.get("ORRUNFX_SHOT_LOOK") or ("snow_day" if "snow" in material else "studio")
+    from orrunfx.look import LOOKS
+
+    if hasattr(w.viewport, "set_look"):  # (the Vulkan viewport)
+        w.viewport.set_look(LOOKS[look]())
     _wait(app, 5.0)
     t0 = time.time()
     if newton:

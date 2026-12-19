@@ -24,7 +24,7 @@ from .core import CHUNK
 KERNEL_RADIUS = 2.0  # spacings
 PARTICLE_RADIUS = 0.6  # spacings: the surface sits this far out from the outer particles' centres
 LIPSCHITZ = 1.5
-ENTRIES = ("surf_eval", "surf_aniso", "bb_top", "bb_cull", "bb_compact", "bb_corners", "bb_keep", "bb_gather", "bb_last",
+ENTRIES = ("surf_eval", "surf_rest", "surf_aniso", "bb_top", "bb_cull", "bb_compact", "bb_corners", "bb_keep", "bb_gather", "bb_last",
            "bb_kids")
 BUILD_FMT = "<9Q7f8i"  # shaders/mpm_surface.slang BuildArgs
 BUILD_BYTES = 144
@@ -33,16 +33,19 @@ PARTICLE_RADIUS_ANISO = 0.7  # spacings: the smoothed centres sit inside the out
 SMOOTH = 0.5  # Yu-Turk lambda: how far each centre steps towards its neighbours' mean
 STRETCH = 3.0  # most kernel stretch (largest / smallest spread); kernels reach STRETCH^(2/3) R at most
 NEIGHBOURS = 12  # fewer within R (about 33 inside): a round kernel
+REST_CHANNEL = "rest_offset"  # a store's level-0 voxel channel: offset to the material's place at rest [m]
+REST_RATE = 2  # cells per sample (4^3 per brick)
 FAR = 8.0  # spacings out to which the nearest particle is looked for (past R)  # the particle distance is not exactly 1-Lipschitz: tracers step this much shorter
 
 
 class ParticleSurface:
     """The surface of one MpmCore's particles ``first`` .. ``first + count`` (default all: one body is one range).
     ``cell``: the store's finest cell (default half a particle spacing). ``radius`` (spacings): how far out of the
-    smoothed centres the surface sits (default PARTICLE_RADIUS_ANISO; less under render grains, which then show)."""
+    smoothed centres the surface sits (default PARTICLE_RADIUS_ANISO; less under render grains, which then show).
+    ``kernel`` (spacings): how far the smoothing reaches (default KERNEL_RADIUS; wider closes small pits)."""
 
     def __init__(self, core, domain_lo, domain_hi, spacing: float, cell: float | None = None, first: int = 0,
-                 count: int | None = None, aniso: bool = True, radius: float | None = None):
+                 count: int | None = None, aniso: bool = True, radius: float | None = None, kernel: float | None = None):
         from ..unified.bricks import BAND, BRICK
 
         self.core = core
@@ -51,7 +54,7 @@ class ParticleSurface:
         self.x_addr = core.bufs["x"].device_address + 12 * self.first
         self.spacing = float(spacing)
         self.cell = float(cell) if cell else 0.5 * self.spacing
-        self.R = KERNEL_RADIUS * self.spacing
+        self.R = (kernel or KERNEL_RADIUS) * self.spacing
         self.r = (radius if radius is not None else PARTICLE_RADIUS_ANISO if aniso else PARTICLE_RADIUS) * self.spacing
         self.rho0 = 4.0 * math.pi * self.R ** 3 * 16.0 / 315.0 / self.spacing ** 3
         lo, hi = np.asarray(domain_lo, np.float64), np.asarray(domain_hi, np.float64)
@@ -70,9 +73,10 @@ class ParticleSurface:
         self.G = buffer(core.dev, 36 * max(self.n, 1))
         self.aargs = buffer(core.dev, 64)
         self.k = Kernels.get(core.rp, "mpm_surface.slang", ENTRIES)
-        self.args = buffer(core.dev, 80)
+        self.args = buffer(core.dev, 128)
         self._pts = None
         self._out = None
+        self._rest = None
         self.evaluated = 0
         self._cap = 0  # candidates the build buffers hold
         self._bargs = [buffer(core.dev, BUILD_BYTES) for _ in range(4)]
@@ -104,11 +108,35 @@ class ParticleSurface:
         self.evaluated += m
         return out.to_numpy().view(np.float32)[:m].astype(np.float64)
 
-    def _surf_args(self, m: int = 0, pts=None, out=None) -> None:
-        raw = struct.pack("<4Q i 5f Q i f", self.xbar.device_address if self.aniso else self.x_addr,
+    def rest_offsets(self, p: np.ndarray) -> np.ndarray:
+        """Per point (m, 3) the offset to where its material was at rest (surf_rest; build_grid first)."""
+        p = np.ascontiguousarray(p, np.float32).reshape(-1, 3)
+        m = len(p)
+        if not m:
+            return np.zeros((0, 3), np.float32)
+        self._ensure(m)
+        if self._rest is None or self._rest.size < 12 * m:
+            self._rest = buffer(self.core.dev, 12 * max(m, 1 << 16))
+        pts = self._pts
+        assert pts is not None
+        pts.copy_from_numpy(p.view(np.uint8).ravel())
+        self._surf_args(m, pts, self._out, self._rest)
+        rec = self.core.rp.record()
+        for off in range(0, m, CHUNK):
+            rec.dispatch(self.k["surf_rest"], min(CHUNK, m - off), struct.pack("<3Q2i", *[self.args.device_address] * 3, off, 0))
+        rec.end()
+        rec.submit()
+        rec.free()
+        self._surf_args()
+        return self._rest.to_numpy().view(np.float32)[:3 * m].reshape(m, 3).copy()
+
+    def _surf_args(self, m: int = 0, pts=None, out=None, rest=None) -> None:
+        x0 = self.core.bufs["x0"].device_address + 12 * self.first
+        raw = struct.pack("<4Q i 5f Q i f 3Q", self.xbar.device_address if self.aniso else self.x_addr,
                           self.grid.info.device_address, (self.core.bufs["x"] if pts is None else pts).device_address,
                           (self._count if out is None else out).device_address, m, self.R, self.r, self.rho0,
-                          self.deep, self.far, self.G.device_address, int(self.aniso), self.reach)
+                          self.deep, self.far, self.G.device_address, int(self.aniso), self.reach, self.x_addr, x0,
+                          (self._count if rest is None else rest).device_address)
         self.args.copy_from_numpy(np.frombuffer(raw, np.uint8).copy())
 
     def build_grid(self) -> None:
@@ -185,9 +213,11 @@ class ParticleSurface:
         rec.free()
         return int(self._count.to_numpy().view(np.uint32)[0])
 
-    def store(self, name: str = "", x: np.ndarray | None = None):
-        """The particles' surface now, as a sparse brick store built on the GPU (None when there are no particles)."""
-        from ..unified.bricks import BAND, BRICK, KEEP, BrickStore, Level, morton
+    def store(self, name: str = "", x: np.ndarray | None = None, rest: bool = False):
+        """The particles' surface now, as a sparse brick store built on the GPU (None when there are no particles).
+        ``rest``: with the voxel channel REST_CHANNEL on level 0 (offsets to the material's places at rest, every
+        REST_RATE cells), which the Lit view reads its textures through."""
+        from ..unified.bricks import BAND, BRICK, KEEP, BrickStore, Level, VoxelChannel, morton
 
         if self.n == 0:
             return None
@@ -234,6 +264,12 @@ class ParticleSurface:
                 self._run([("bb_kids", 8 * k, a)])
                 self._ca, self._cb = self._cb, self._ca
         store.levels = built[::-1]
+        if rest and len(store.levels) and len(store.levels[0]):
+            ch = VoxelChannel(REST_CHANNEL, "f32", 3, rate=REST_RATE)
+            store.add_channel(ch, 0.0)  # every level holds the channel (saving and resampling read them all);
+            pts = store.sample_points(ch, 0).reshape(-1, 3)  # only level 0 is textured, so only it is measured
+            store.levels[0].voxels[ch.name] = ch.encode(self.rest_offsets(pts).reshape(len(store.levels[0]),
+                                                                                      ch.side ** 3, 3))
         return store
 
 

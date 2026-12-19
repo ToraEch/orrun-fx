@@ -112,7 +112,18 @@ def pack(store) -> dict:
         recs[:, 3, 1] = pl[:, 0] & 3  # planes used
         recs[:, 3, 2] = (pl[:, 0] >> 2) & 1  # 1: min (concave), 0: max (convex)
         recs[:, 3, 3] = crease_through(pl, CREASE_SLACK)  # 0: a face cell beside a crease (no line for Wire)
-    return {"index": index, "atlas": atlas, "slots": a, "lo": [tuple(int(v) for v in x) for x in los],
+    rest = None  # MPM: level-0 rest offsets (orrunfx.mpm.surface.REST_CHANNEL), 4^3 texels per slot
+    ch = store.voxel_channels.get("rest_offset")
+    if ch is not None and ch.side == 4 and "rest_offset" in L0.voxels:
+        v = ch.decode(np.asarray(L0.voxels["rest_offset"])).reshape(n[0], 4, 4, 4, 3)  # [brick, z, y, x]
+        rest = np.zeros((a[2] * 4, a[1] * 4, a[0] * 4, 4), np.float32)
+        s0 = np.arange(n[0])
+        sx, sy, sz = s0 % a[0], (s0 // a[0]) % a[1], s0 // (a[0] * a[1])
+        k4 = np.arange(4)
+        rest[(sz * 4)[:, None, None, None] + k4[None, :, None, None],
+             (sy * 4)[:, None, None, None] + k4[None, None, :, None],
+             (sx * 4)[:, None, None, None] + k4[None, None, None, :], :3] = v
+    return {"index": index, "atlas": atlas, "slots": a, "rest": rest, "lo": [tuple(int(v) for v in x) for x in los],
             "dims": [tuple(int(v) for v in x) for x in dims], "zoff": zoff, "levels": len(L),
             "origin": tuple(float(v) for v in store.origin), "cell": float(store.cell), "band": float(store.band),
             "lip": float(max(store.lipschitz, 1.0)), "ranges": _rows(ranges.astype(np.float32), 2),

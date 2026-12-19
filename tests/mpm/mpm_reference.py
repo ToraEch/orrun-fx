@@ -26,7 +26,10 @@ def kirchhoff(rec, F, pl):
         b = F @ F.T * max(abs(J), 1e-6) ** (-2.0 / 3.0)
         return 0.5 * rec[8] * (J * J - 1) * eye + mu * (b - np.trace(b) / 3 * eye)
     U, s, V = _svd(F)
-    if kind == 2:
+    if kind == 4:
+        h = cc_stiff(rec, pl[0])
+        mu, lam = mu * h, lam * h
+    if kind in (2, 4):
         e = np.log(np.maximum(np.abs(s), 1e-4))
         return U @ np.diag(2 * mu * e + lam * e.sum()) @ U.T
     if kind == 1:
@@ -37,6 +40,83 @@ def kirchhoff(rec, F, pl):
     return 2 * mu * (F - R) @ F.T + lam * (J - 1) * J * eye
 
 
+def cc_stiff(rec, a):
+    """Cam-Clay snow's stiffening at ln J_p = a: E ~ exp(0.0149 rho) (Scapozza 2004), rho = rho0 exp(a0 - a)."""
+    return min(max(math.exp(min(rec[12] * (math.exp(rec[13] - a) - 1), 20.0)), rec[7]), rec[14])
+
+
+CC_SHEAR_DAMAGE = 0.25
+
+
+def _cc_p0(rec, a):
+    return rec[11] * max(math.sinh(min(rec[10] * max(-a, 0.0), 20.0)), 1e-4)
+
+
+def _cc_y(p, q, p0, b, M):
+    return (1 + 2 * b) * q * q + M * M * (p + b * p0) * (p - p0)
+
+
+def cc_return(rec, e, pl, dt):
+    """Gaume et al. 2018 eq. 3 on Hencky strain, written from the paper (the dense side's hardening from the
+    consistency condition, Borja & Lee 1990; the loose side's from Wolper 2019's ray), in float64 with brentq
+    (not the shader's bisection): returns the new principal log strains and plastic state (ln J_p, cohesion)."""
+    from scipy.optimize import brentq
+
+    a, c = float(pl[0]), float(pl[1])
+    h = cc_stiff(rec, a)
+    mu, lam = rec[1] * h, rec[2] * h
+    kappa = lam + 2 * mu / 3
+    M, b = rec[8], rec[9] * min(max(c, 0.0), 1.0)
+    p0 = _cc_p0(rec, a)
+    tr = e.sum()
+    ed = e - tr / 3
+    p = -kappa * tr
+    q = math.sqrt(1.5) * 2 * mu * np.linalg.norm(ed)
+    da = dq = 0.0
+    out = e
+    pc = 0.5 * (1 - b) * p0
+    if p < -b * p0:
+        # the tip as it is after the cohesion this opening breaks: kappa trn = beta p0 (c - (tr - trn) / soften)
+        kd = rec[9] * p0 / rec[5]
+        trn = 0.0
+        if kappa > kd:
+            trn = min(max((rec[9] * p0 * min(max(c, 0.0), 1.0) - kd * tr) / (kappa - kd), 0.0), b * p0 / kappa)
+        da = tr - trn
+        out = np.full(3, trn / 3)
+    elif _cc_y(p, q, p0, b, M) > 1e-6 * M * M * p0 * p0 or (p < pc and q > M * (p + b * p0)):
+        if p > pc:
+            dc = brentq(lambda d: p + kappa * d - 0.5 * (1 - b) * _cc_p0(rec, a + d), -p / kappa, 0.0, xtol=1e-14)
+            pn, p0n = p + kappa * dc, _cc_p0(rec, a + dc)
+            if _cc_y(pn, q, p0n, b, M) > 0:
+                da = dc
+                ed = ed * (math.sqrt(max(-M * M * (pn + b * p0n) * (pn - p0n) / (1 + 2 * b), 0.0)) / q)
+            else:
+                da = brentq(lambda d: _cc_y(p + kappa * d, q, _cc_p0(rec, a + d), b, M), dc, 0.0, xtol=1e-14)
+            out = (tr - da) / 3 + ed
+        elif q > 0:
+            qe = math.sqrt(max(-M * M * (p + b * p0) * (p - p0) / (1 + 2 * b), 0.0))
+            qn = min(qe, M * (p + b * p0))  # the friction line through the tension tip (Mohr-Coulomb)
+            out = tr / 3 + ed * (qn / q)
+            dq = (q - qn) / (3 * mu)
+            if _cc_y(p, q, p0, b, M) > 0:
+                dp = p - pc
+                t = M * 0.5 * (1 + b) * p0 / math.sqrt((1 + 2 * b) * q * q + M * M * dp * dp)
+                da = (pc + t * dp - p) / kappa
+            # the stress onto the surface as it is after this step's softening, so a resting state does not yield
+            # (and soften) again every substep under the same load
+            an = min(a + da, rec[15])
+            bn = rec[9] * max(c - (max(da, 0.0) + CC_SHEAR_DAMAGE * dq) / rec[5], 0.0)
+            p0n = _cc_p0(rec, an)
+            qen = math.sqrt(max(-M * M * (p + bn * p0n) * (p - p0n) / (1 + 2 * bn), 0.0))
+            out = tr / 3 + ed * (min(qn, qen, max(M * (p + bn * p0n), 0.0)) / q)
+    a = min(a + da, rec[15])
+    if da > 0 or dq > 0:
+        c = max(c - (max(da, 0.0) + CC_SHEAR_DAMAGE * dq) / rec[5], 0.0)
+    elif p > 0:
+        c = min(c + (1 - c) * min(dt * rec[6], 1.0), 1.0)
+    return out * (h / cc_stiff(rec, a)), (a, c)
+
+
 def plasticity(rec, F, pl, dt):
     kind = int(rec[0])
     if kind == 0:
@@ -45,6 +125,9 @@ def plasticity(rec, F, pl, dt):
     if kind == 1:
         c = np.clip(s, 1 - rec[8], 1 + rec[9])
         return U @ np.diag(c) @ V.T, (pl[0] * np.prod(s) / np.prod(c), pl[1])
+    if kind == 4:
+        e, pl = cc_return(rec, np.log(np.maximum(np.abs(s), 1e-4)), pl, dt)
+        return U @ np.diag(np.exp(e)) @ V.T, pl
     mu, lam = rec[1], rec[2]
     if kind == 2:
         e = np.log(np.maximum(np.abs(s), 1e-4))

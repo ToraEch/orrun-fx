@@ -437,7 +437,11 @@ class Raster:
                                            usage=use, data=rg4)
             t_rc = self.dev.create_texture(format=spy.Format.rgba32_float, width=rc.shape[1], height=rc.shape[0],
                                            usage=use, data=rc)
-            return (t_idx, t_at, t_rg, t_rc)
+            rs = packed.get("rest")
+            rs = np.zeros((1, 1, 1, 4), np.float32) if rs is None else np.ascontiguousarray(rs, np.float32)
+            t_rs = self.dev.create_texture(type=spy.TextureType.texture_3d, format=spy.Format.rgba32_float,
+                                           width=rs.shape[2], height=rs.shape[1], depth=rs.shape[0], usage=use, data=rs)
+            return (t_idx, t_at, t_rg, t_rc, t_rs)
 
         return self.kept("field:%x" % id(packed), (packed,), make)
 
@@ -446,10 +450,12 @@ class Raster:
               look=None) -> None:
         """Trace ``live`` (gl_field.LiveField) over its box: mode 0 Solid, 1 Wire, 2 X-ray, 3 Lit (HDR, the film
         block's light), 4 depth only (``ortho_dir``: parallel rays, the shadow map). ``look`` (Lit): (roughness,
-        mottle scale m, mottle amount, second colour) of the surface's own material; None: the film's roughness."""
+        mottle scale m, mottle amount, second colour[, snow (F0, micro depth m, glints per m^2, micro scale m),
+        wrap rgb]) of the surface's own material; None: the film's roughness. Textures read through the store's rest
+        offsets (MPM) where it has them."""
         spy = self.spy
         pk = live.packed
-        t_idx, t_at, t_rg, t_rc = self._field_textures(pk)
+        t_idx, t_at, t_rg, t_rc, t_rs = self._field_textures(pk)
         lev_lo = [spy.int4(0, 0, 0, 0)] * 8
         lev_dim = [spy.int4(0, 0, 0, 0)] * 8
         for i in range(pk["levels"]):
@@ -463,7 +469,10 @@ class Raster:
              "ortho_dir": spy.float4(*_f4(ortho_dir if ortho_dir is not None else (0, 0, 1))),
              "look": spy.float4(*((float(look[0]), float(look[1]), float(look[2]), 0.0) if look else (-1.0, 0, 0, 0))),
              "look2": spy.float4(*((*map(float, look[3][:3]), 0.0) if look else (0.0, 0.0, 0.0, 0.0))),
-             "index": t_idx,
+             "look3": spy.float4(*(tuple(float(c) for c in look[4][:4]) if look and len(look) > 4 else (0, 0, 0, 0))),
+             "look4": spy.float4(*(tuple(float(c) for c in look[5][:3]) if look and len(look) > 5 else (0, 0, 0)),
+                                 1.0 if pk.get("rest") is not None else 0.0),
+             "index": t_idx, "rest": t_rs,
              "atlas": t_at,
              "ranges": t_rg, "recs": t_rc}
         st = State(blend=state.blend or mode in (1, 2, 3), depth_test=state.depth_test,

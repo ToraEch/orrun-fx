@@ -48,7 +48,7 @@ def make(dev, kind, x, dx, size, ground_mu=0.6, wall_mu=0.0, gravity=(0, 0, -G),
     return MpmCore(np.full(3, -3 * dx), dx, nb, M.record(m, (dx / 2) ** 3)[None], x,
                    np.zeros_like(x) if v is None else v, np.zeros(len(x), np.uint32),
                    np.tile(np.asarray(M.plastic_start(m), np.float32), (len(x), 1)), [M.wave_speed(m)],
-                   [m.kind == "snow"], gravity=gravity, ground=0.0, ground_mu=ground_mu, wall_mu=wall_mu, dev=dev)
+                   [m.kind in M.SNOW_KINDS], gravity=gravity, ground=0.0, ground_mu=ground_mu, wall_mu=wall_mu, dev=dev)
 
 
 def settle(core, t_max, dt=1 / 120, still=2e-3, t_min=0.2):

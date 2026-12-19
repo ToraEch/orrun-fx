@@ -31,6 +31,20 @@ def test_studio_look_is_what_lit_showed_before():
     assert s.view == "AgX" and s.working_space == "Rec709"
 
 
+def test_snow_day_look_is_a_clear_winter_noon(tmp_path):
+    """Snow's light (docs/MPM.md "Look"): the real sun disc 35 degrees up, a sky far dimmer than the sun and blue,
+    and it saves and loads like any look."""
+    s = L.LOOKS["snow_day"]()
+    key = s.key()
+    assert key.kind == "sun" and key.size == pytest.approx(0.53)
+    assert math.degrees(math.asin(key.towards()[2])) == pytest.approx(35.0, abs=0.5)
+    up = [1.1 * z + 0.4 * h for z, h in zip(s.world.zenith, s.world.horizon)]  # film.slang ambient() facing up
+    assert 0.1 < math.pi * sum(up) / 3 / (key.power * key.towards()[2]) < 0.3
+    assert up[2] > 1.5 * up[0]
+    s.to_json(tmp_path / "snow.json")
+    assert L.load_look(tmp_path / "snow.json") == s
+
+
 def test_json_round_trip_and_unknown_fields_are_ignored(tmp_path):
     s = L.studio_look()
     s.materials["hero_skin"] = L.material("skin")

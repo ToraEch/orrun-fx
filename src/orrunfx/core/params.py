@@ -155,9 +155,11 @@ SPECS: dict[str, dict[str, ParamSpec]] = {
                               help="Friction of the ground and the domain's sides"),
     },
     "mpm_body": {
-        "material": ParamSpec("Material", choices=("sand", "snow", "mud", "jelly"),
-                              help="sand: dry grains that pile and pour; snow: packs, holds prints, breaks in "
-                                   "clumps; mud: flows once pushed past its yield stress; jelly: springs back"),
+        "material": ParamSpec("Material", choices=("sand", "powder_snow", "packed_snow", "mud", "jelly"),
+                              help="sand: dry grains that pile and pour; powder snow: fresh and light, boots sink "
+                                   "in and it puffs apart; packed snow: snowballs and trodden snow, holds prints and "
+                                   "breaks in clumps; mud: flows once pushed past its yield stress; jelly: springs "
+                                   "back"),
         "shape": ParamSpec("Shape", choices=("box", "sphere"), help="Fill the box, or the ball inside it"),
         "lo": ParamSpec("Min corner", "m", -10_000.0, 10_000.0, -2.0, 2.0, 0.01, vector=True,
                         help="Lower corner of the body"),
@@ -179,10 +181,11 @@ SPECS: dict[str, dict[str, ParamSpec]] = {
         "flow_index": ParamSpec("Flow index", "", 0.0, 2.0, 0.0, 1.5, 0.05, 2,
                                 help="Mud: 1 flows evenly (Bingham), below 1 thins the faster it flows; 0: 1"),
         "hardening": ParamSpec("Hardening", "", 0.0, 30.0, 0.0, 20.0, 0.5, 1,
-                               help="Snow: how much stiffer it gets as it packs; 0: 10"),
+                               help="Snow: how fast it gets harder as it packs (xi); 0: the snow's own (4.5)"),
         "seed": ParamSpec("Seed", "", 0, 2**31 - 1, 0, 100, 1, 0, integer=True,
                           help="Jitter of the particles' places (different grains, same body)"),
     },
+
     "gas_domain": {
         "lo": ParamSpec("Min corner", **_POS, help="Lower corner of the box of air"),
         "hi": ParamSpec("Max corner", **_POS, help="Upper corner of the box of air"),
@@ -314,6 +317,16 @@ SPECS: dict[str, dict[str, ParamSpec]] = {
         "gravity": ParamSpec("Gravity", "m/s²", -100.0, 100.0, -20.0, 20.0, 0.1, 2, vector=True,
                              help="Z is up. Earth is (0, 0, -9.81)"),
     },
+}
+
+# MPM Body version 1: "snow" is Stomakhin et al. 2013's snow (kept for scenes made with it)
+MPM_BODY_V1 = {
+    **SPECS["mpm_body"],
+    "material": ParamSpec("Material", choices=("sand", "snow", "mud", "jelly"),
+                          help="sand: dry grains that pile and pour; snow: packs, holds prints, breaks in "
+                               "clumps; mud: flows once pushed past its yield stress; jelly: springs back"),
+    "hardening": ParamSpec("Hardening", "", 0.0, 30.0, 0.0, 20.0, 0.5, 1,
+                           help="Snow: how much stiffer it gets as it packs; 0: 10"),
 }
 
 

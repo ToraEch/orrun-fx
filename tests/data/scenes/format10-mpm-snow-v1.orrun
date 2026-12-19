@@ -1,0 +1,194 @@
+{
+ "format": {
+  "name": "orrun-scene",
+  "version": 10,
+  "app": "0.1.0-rc.1"
+ },
+ "settings": {
+  "fps": 24.0,
+  "gravity": [
+   0.0,
+   0.0,
+   -9.81
+  ],
+  "seed": 0,
+  "device": null,
+  "cloth_backend": "auto",
+  "repeatable": false,
+  "sleep": true
+ },
+ "tank": null,
+ "rigid_boxes": [],
+ "breakables": [],
+ "metal_sheets": [],
+ "fluids": [],
+ "garments": [],
+ "straps": [],
+ "hardware": [],
+ "animated_boxes": [],
+ "mesh_colliders": [],
+ "field_colliders": [],
+ "snaps": [],
+ "gas_domains": [],
+ "gas_sources": [],
+ "mpm_domains": [
+  {
+   "name": "snow_box",
+   "lo": [
+    -0.5,
+    -0.5,
+    0.0
+   ],
+   "hi": [
+    0.5,
+    0.5,
+    1.0
+   ],
+   "cell": 0.04,
+   "ground": true,
+   "friction": 0.5,
+   "solver": "mpm"
+  }
+ ],
+ "mpm_bodies": [
+  {
+   "name": "snowball",
+   "material": "snow",
+   "shape": "sphere",
+   "lo": [
+    -0.1,
+    -0.1,
+    0.3
+   ],
+   "hi": [
+    0.1,
+    0.1,
+    0.5
+   ],
+   "velocity": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "density": 0.0,
+   "stiffness": 0.0,
+   "poisson": 0.0,
+   "friction_angle": 0.0,
+   "yield_stress": 0.0,
+   "viscosity": 0.0,
+   "flow_index": 0.0,
+   "hardening": 0.0,
+   "seed": 0,
+   "solver": "mpm"
+  }
+ ],
+ "characters": [],
+ "hair": [],
+ "attachments": [],
+ "joints": [],
+ "coupling": [],
+ "markers": [],
+ "node_layout": {},
+ "bricks": [],
+ "graph": {
+  "nodes": {
+   "snow_box": {
+    "type": "mpm_domain",
+    "version": 1,
+    "params": {
+     "lo": [
+      -0.5,
+      -0.5,
+      0.0
+     ],
+     "hi": [
+      0.5,
+      0.5,
+      1.0
+     ],
+     "cell": 0.04,
+     "ground": true,
+     "friction": 0.5
+    },
+    "pos": [
+     0.0,
+     0.0
+    ]
+   },
+   "mpm_solver": {
+    "type": "mpm_solver",
+    "version": 1,
+    "params": {},
+    "pos": [
+     260.0,
+     0.0
+    ]
+   },
+   "output": {
+    "type": "output",
+    "version": 1,
+    "params": {},
+    "pos": [
+     520.0,
+     0.0
+    ]
+   },
+   "snowball": {
+    "type": "mpm_body",
+    "version": 1,
+    "params": {
+     "material": "snow",
+     "shape": "sphere",
+     "lo": [
+      -0.1,
+      -0.1,
+      0.3
+     ],
+     "hi": [
+      0.1,
+      0.1,
+      0.5
+     ],
+     "velocity": [
+      0.0,
+      0.0,
+      0.0
+     ],
+     "density": 0.0,
+     "stiffness": 0.0,
+     "poisson": 0.0,
+     "friction_angle": 0.0,
+     "yield_stress": 0.0,
+     "viscosity": 0.0,
+     "flow_index": 0.0,
+     "hardening": 0.0,
+     "seed": 0
+    },
+    "pos": [
+     0.0,
+     62.0
+    ]
+   }
+  },
+  "links": [
+   {
+    "from": "mpm_solver",
+    "out": "state",
+    "to": "output",
+    "in": "solvers"
+   },
+   {
+    "from": "snow_box",
+    "out": "objects",
+    "to": "mpm_solver",
+    "in": "objects"
+   },
+   {
+    "from": "snowball",
+    "out": "objects",
+    "to": "mpm_solver",
+    "in": "objects"
+   }
+  ]
+ }
+}

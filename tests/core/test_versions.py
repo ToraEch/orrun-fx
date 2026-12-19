@@ -16,7 +16,8 @@ CORPUS = sorted((Path(__file__).parent.parent / "data" / "scenes").glob("*.orrun
 # corpus files saved on purpose with an older node version (that node keeps cooking with its old code)
 OUTDATED = {"format2-hair-sim-v1.orrun": ["sim"], "format2-hair-sim-v2.orrun": ["sim"],
             "format2-scatter-v1.orrun": ["pebbles"], "format5-gas-maccormack.orrun": ["box", "torch"],
-            "format6-hair-object-v1.orrun": ["mane"], "format10-gas-domain-v2.orrun": ["box", "torch"]}
+            "format6-hair-object-v1.orrun": ["mane"], "format10-gas-domain-v2.orrun": ["box", "torch"],
+            "format10-mpm-snow-v1.orrun": ["snowball"]}
 
 
 # -- the scene file format ---------------------------------------------------------------------------
@@ -40,6 +41,16 @@ def test_every_scene_in_the_corpus_opens_and_builds(path):
     assert out["outdated_nodes"] == OUTDATED.get(path.name, [])
     if e.scene.rigid_boxes or e.scene.fluids:
         e.build()
+
+
+def test_mpm_body_v1_snow_keeps_the_first_snow():
+    """MPM Body version 1's snow is Stomakhin 2013's; upgrading makes it packed snow (Cam-Clay, version 2)."""
+    e = Engine()
+    e.load_scene(str(Path(__file__).parent.parent / "data" / "scenes" / "format10-mpm-snow-v1.orrun"))
+    assert [b.material for b in e.scene.mpm_bodies] == ["snow"]
+    up = e.upgrade_node("snowball")
+    assert (up["from_version"], up["version"]) == (1, 2) and up["params"]["material"] == "packed_snow"
+    assert [b.material for b in e.scene.mpm_bodies] == ["packed_snow"]
 
 
 def test_migration_from_format_0_marks_nodes_version_1():

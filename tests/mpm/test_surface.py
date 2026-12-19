@@ -71,3 +71,31 @@ def test_ball_surface():
     shell = 4 * np.pi * rad ** 2 / (8 * st.cell) ** 2  # bricks a one-brick-thick shell needs
     assert len(st.levels[0]) < 2.5 * shell
     core.close()
+
+
+def test_rest_offsets_follow_the_material(tmp_path):
+    """The rest offsets (a moving least-squares affine map from the particles' places to their places at rest): a
+    ball moved 7 cm and spun 30 degrees reads, at its surface, the places that surface had at rest within a
+    seventh of a spacing (so a texture read there sticks to the material); the store carries them as a channel."""
+    from orrunfx.mpm.surface import REST_CHANNEL, ParticleSurface
+
+    core, sp, rad, n = _ball(_device(), first_pad=20)
+    x = core.read("x")
+    c, t = np.array([0.0, 0.0, 0.1 + rad]), np.array([0.07, 0.0, 0.0])
+    a = np.radians(30.0)
+    R = np.array([[np.cos(a), -np.sin(a), 0], [np.sin(a), np.cos(a), 0], [0, 0, 1]])
+    moved = x.copy()
+    moved[20:] = (x[20:] - c) @ R.T + c + t
+    core.write("x", moved)
+    ps = ParticleSurface(core, (-0.9, -0.9, -0.1), (0.9, 0.9, 1.0), sp, first=20, count=n)
+    st = ps.store("g", rest=True)  # (builds the grid)
+    assert REST_CHANNEL in st.voxel_channels and st.levels[0].voxels[REST_CHANNEL].shape[0] == len(st.levels[0])
+    d = np.random.default_rng(0).normal(size=(500, 3))
+    pts = c + t + d / np.linalg.norm(d, axis=1)[:, None] * rad
+    err = np.linalg.norm(pts + ps.rest_offsets(pts) - ((pts - c - t) @ R + c), axis=1)
+    assert np.percentile(err, 90) < 0.15 * sp, np.percentile(err, 90) / sp
+    assert all(REST_CHANNEL in L.voxels for L in st.levels)  # every level holds it: the store saves and loads
+    from orrunfx.unified import bricks as B
+
+    back = B.open_store(B.save(st, tmp_path / "snow"))
+    assert np.array_equal(back.levels[0].voxels[REST_CHANNEL], st.levels[0].voxels[REST_CHANNEL])

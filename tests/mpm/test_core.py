@@ -27,12 +27,12 @@ def _device():
 
 
 def _scene(rng):
-    kinds = ["jelly", "snow", "sand", "mud"]
+    kinds = ["jelly", "snow", "sand", "mud", "powder_snow", "packed_snow"]
     mats = [M.resolve(k) for k in kinds]
     recs = np.stack([M.record(m, SP ** 3) for m in mats])
     xs, ms = [], []
     for j, _ in enumerate(kinds):
-        g = np.mgrid[0:4, 0:4, 0:4].reshape(3, -1).T * SP + [0.35 + 0.3 * (j % 2), 0.35 + 0.3 * (j // 2), 0.1]
+        g = np.mgrid[0:4, 0:4, 0:4].reshape(3, -1).T * SP + [0.25 + 0.2 * (j % 3), 0.35 + 0.3 * (j // 3), 0.1]
         xs.append(g + rng.uniform(-0.2, 0.2, g.shape) * SP)
         ms.append(np.full(len(g), j))
     x = np.concatenate(xs)
@@ -79,7 +79,9 @@ def test_gpu_substep_matches_numpy_twin():
     assert np.abs(gx - ref.x).max() < 1e-6
     assert np.abs(gv - ref.v).max() < 2e-4 * max(1.0, np.abs(ref.v).max())
     assert np.abs(gF - ref.F).max() < 2e-4
-    assert np.abs(core.read("plast") - ref.pl).max() < 2e-4
+    dpl = np.abs(core.read("plast") - ref.pl)
+    assert dpl[:, 0].max() < 2e-4
+    assert dpl[:, 1].max() < 2e-3  # Cam-Clay cohesion: ln J_p's float32 noise over a 1-2 % softening strain
     imp = core.box_impulses()
     assert np.abs(ref.box_imp).max() > 0  # the box did push material
     assert np.allclose(imp, ref.box_imp, rtol=2e-3, atol=1e-6 * np.abs(ref.box_imp).max() + 1e-9)

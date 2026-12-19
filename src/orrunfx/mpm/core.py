@@ -99,7 +99,8 @@ class MpmCore:
         dev = self.dev
         n = max(self.n, 1)
         self.bufs = {name: buffer(dev, 4 * n * w) for name, w in (("x", 3), ("v", 3), ("C", 9), ("F", 9),
-                                                                  ("plast", 2), ("mat", 1), ("saved", SAVED))}
+                                                                  ("plast", 2), ("mat", 1), ("saved", SAVED),
+                                                                  ("x0", 3))}
         self.bufs["mats"] = buffer(dev, 0, self.mats)
         self.bufs["table"] = buffer(dev, 4 * int(np.prod(self.nb)))
         self.bufs["counts"] = buffer(dev, 64)
@@ -134,7 +135,7 @@ class MpmCore:
         x, v, mat, plast = self._x0
         n = max(self.n, 1)
         F = np.tile(np.eye(3, dtype=np.float32).reshape(1, 9), (n, 1))
-        for name, arr in (("x", x), ("v", v), ("mat", mat), ("plast", plast), ("F", F[: self.n]),
+        for name, arr in (("x", x), ("x0", x), ("v", v), ("mat", mat), ("plast", plast), ("F", F[: self.n]),
                           ("C", np.zeros((self.n, 9), np.float32))):
             if len(arr):
                 self.bufs[name].copy_from_numpy(np.ascontiguousarray(arr).view(np.uint8).ravel())

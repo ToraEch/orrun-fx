@@ -82,7 +82,9 @@ def mpm_view(m, cap: int = 0) -> tuple[dict, float]:
     for b, mat in zip(m.bodies, m.materials, strict=True):
         a, e = m.ranges[b.name]
         out[b.name] = (x[a:e:step].copy(), np.linalg.norm(v[a:e:step], axis=1).astype(np.float32),
-                       np.asarray(mat.colour, np.float32), np.asarray(mat.colour2, np.float32), float(mat.roughness))
+                       np.asarray(mat.colour, np.float32), np.asarray(mat.colour2, np.float32), float(mat.roughness),
+                       {"mottle": tuple(mat.mottle), "f0": float(mat.f0), "micro": tuple(mat.micro),
+                        "glints": float(mat.glints), "wrap": tuple(mat.wrap)})
     return out, float(m.particle_radius()) * (step ** (1.0 / 3.0))
 
 

@@ -16,7 +16,9 @@
 //   mpm_g2p     velocities and affine C back, move, F update, plasticity (return mapping per material)
 // Materials (kind): 0 jelly (fixed corotated), 1 snow (Stomakhin et al. 2013), 2 sand (Drucker-Prager on Hencky
 // strain, Klar et al. 2016, with the volume correction of Tampubolon et al. 2017), 3 mud (Herschel-Bulkley
-// viscoplastic, Yue et al. 2015).
+// viscoplastic, Yue et al. 2015), 4 snow (cohesive non-associative Cam-Clay on Hencky strain: Gaume et al. 2018
+// eq. 3-4, Wolper et al. 2019, with its own hardening modulus, stiffening with density, cohesion lost to dilation
+// and healed under pressure; orrunfx/mpm/materials.py and docs/MPM.md "Snow").
 import scatter;
 import svd3;
 import bvh;
@@ -25,6 +27,8 @@ import bricks;
 static const uint NONE = 0xFFFFFFFFu;
 static const uint CLAIM = 0xFFFFFFFEu;
 static const int MAT = 16;       // floats per material
+static const float CC_SHEAR_DAMAGE = 0.25;  // Cam-Clay: plastic shear strain on the friction line counts this much
+                                           // of dilation towards breaking bonds
 static const int BOX = 24;       // floats per box collider
 static const int PART = 24;      // floats per field part
 // counts[]: 0 active blocks, 1 overflow, 2 blocks used last reset, 3 -, 4 max particle speed (float key),
@@ -37,7 +41,7 @@ struct MpmSim
     float* v;           // 3
     float* C;           // 9 (row major)
     float* F;           // 9
-    float* plast;       // 2: plastic state (snow: J_p; sand: log J volume correction)
+    float* plast;       // 2: plastic state (snow: J_p; sand: log J volume correction; Cam-Clay: ln J_p, cohesion)
     uint* mat;          // material slot per particle
     float* mats;        // MAT per material
     uint* table;        // per domain block: its slot, NONE, or CLAIM (claimed past the capacity)
@@ -141,7 +145,13 @@ float3x3 kirchhoff(MpmSim s, uint m, float3x3 F, float2 pl)
         return 0.5 * kappa * (J * J - 1.0) * I + mu * (b - tr * I);
     }
     Svd3 d = svd3(F);
-    if (kind == 2)  // sand: Hencky, tau = U (2 mu eps + lambda tr(eps)) U^T
+    if (kind == 4)  // Cam-Clay snow: Hencky, stiffer as it packs
+    {
+        float h = cc_stiff(s, m, pl.x);
+        mu *= h;
+        lam *= h;
+    }
+    if (kind == 2 || kind == 4)  // Hencky, tau = U (2 mu eps + lambda tr(eps)) U^T
     {
         float3 e = log(max(abs(d.s), float3(1.0e-4)));
         float3 t = 2.0 * mu * e + lam * (e.x + e.y + e.z);
@@ -156,6 +166,129 @@ float3x3 kirchhoff(MpmSim s, uint m, float3x3 F, float2 pl)
     float J = d.s.x * d.s.y * d.s.z;
     float3x3 R = mul(d.U, transpose(d.V));
     return 2.0 * mu * mul(F - R, transpose(F)) + lam * (J - 1.0) * J * I;
+}
+
+// Cam-Clay snow: how much stiffer than at rest at plastic state ln J_p = a (Scapozza 2004: E ~ exp(0.0149 rho);
+// rho = rho0 exp(a0 - a)), within [min, max] (the max is a cost cap)
+float cc_stiff(MpmSim s, uint m, float a)
+{
+    float k = mat_f(s, m, 12), a0 = mat_f(s, m, 13);
+    return clamp(exp(min(k * (exp(a0 - a) - 1.0), 20.0)), mat_f(s, m, 7), mat_f(s, m, 14));
+}
+
+// consolidation pressure p0 at ln J_p = a (Gaume 2018 eq. 4 with the hardening modulus K_h for the bulk modulus;
+// the argument capped so float32 sinh cannot overflow; a floor so p0 = 0 is never a single point)
+float cc_p0(MpmSim s, uint m, float a)
+{
+    float kh = mat_f(s, m, 11);
+    return kh * max(sinh(min(mat_f(s, m, 10) * max(-a, 0.0), 20.0)), 1.0e-4);
+}
+
+// The Cam-Clay yield function (Gaume 2018 eq. 3) at pressure p, shear q, cap p0, cohesion b
+float cc_y(float p, float q, float p0, float b, float M)
+{
+    return (1.0 + 2.0 * b) * q * q + M * M * (p + b * p0) * (p - p0);
+}
+
+// The Cam-Clay return on principal Hencky strains e (Gaume 2018 eq. 3: y = (1 + 2b) q^2 + M^2 (p + b p0)(p - p0),
+// q = sqrt(3/2) |dev tau|, p = -kappa tr(e), p0 = K_h sinh(xi max(-ln J_p, 0)) with cohesion b = beta * pl.y).
+// - Pulled past the tension tip (p < -b p0): the strain goes to the tip, the extra volume to ln J_p (softens).
+// - Dense side (p above the ellipse's centre, or past the cap): the snow packs. The plastic volume change
+//   (ln J_p) is solved so that the trial shear sits on the surface it hardens to, the shear kept: the
+//   consistency condition of a hardening return (Borja & Lee 1990), not a projection to the cap's tip, which
+//   would wipe the shear each time it packs (lateral stress = vertical, so packed snow flowed aside like a
+//   liquid under a boot). Past the most the surface can grow there (its centre), the shear is scaled back.
+// - Loose side: the shear is scaled back at the same p (non-associative) to the surface, or to the friction line
+//   q = M (p + b p0) through the tension tip where that is lower. Without the line, the ellipse's vertical
+//   tangent at low pressure is a strength broken snow does not have: snow with no cohesion stood as a 20 cm
+//   wall. The line is Mohr-Coulomb with cohesion M b p0 (intact powder holds a wall; broken snow, b = 0, has
+//   friction only and runs to a heap). Past the ellipse ln J_p takes the change to where the ray from the
+//   ellipse's centre through the trial state meets it (Wolper 2019): it dilates and softens.
+// Dilation breaks bonds: cohesion pl.y loses dV / soften strain (shear on the friction line alone does not:
+// counting it too shattered a packed block dropped 30 cm, where real ones hold); packing heals it over the heal
+// time, whenever it is pressed and not breaking (resting debris sinters too).
+float3 cc_return(MpmSim s, uint m, float3 e, inout float2 pl, float dt)
+{
+    float h = cc_stiff(s, m, pl.x);
+    float mu = mat_f(s, m, 1) * h, lam = mat_f(s, m, 2) * h;
+    float kappa = lam + 2.0 / 3.0 * mu;
+    float M = mat_f(s, m, 8);
+    float b = mat_f(s, m, 9) * clamp(pl.y, 0.0, 1.0);
+    float p0 = cc_p0(s, m, pl.x);
+    float tr = e.x + e.y + e.z;
+    float3 ed = e - tr / 3.0;
+    float p = -kappa * tr;
+    float q = 2.449489743 * mu * length(ed);  // sqrt(3/2) * 2 mu |dev e|
+    float da = 0.0, dq = 0.0;  // plastic volume change (ln J_p), plastic shear strain on the loose side
+    float3 out = e;
+    float pc = 0.5 * (1.0 - b) * p0;  // the ellipse's centre
+    if (p < -b * p0)  // pulled past what it holds in tension
+    {
+        // the tip as it is after the cohesion this opening breaks: kappa trn = beta p0 (c - (tr - trn) / soften)
+        float kd = mat_f(s, m, 9) * p0 / mat_f(s, m, 5);
+        float trn = 0.0;  // (kappa <= kd: any opening breaks all of it)
+        if (kappa > kd) trn = min(max((mat_f(s, m, 9) * p0 * clamp(pl.y, 0.0, 1.0) - kd * tr) / (kappa - kd), 0.0), b * p0 / kappa);
+        da = tr - trn;
+        out = float3(trn / 3.0);
+    }
+    else if (cc_y(p, q, p0, b, M) > 1.0e-6 * M * M * p0 * p0 || (p < pc && q > M * (p + b * p0)))
+    {
+        if (p > pc)  // dense side: pack
+        {
+            // the centre: where p - kappa da meets the centre of the surface hardened by da (da < 0)
+            float lo = -p / kappa, hi = 0.0;
+            for (int it = 0; it < 24; it++)
+            {
+                float mid = 0.5 * (lo + hi);
+                if (p + kappa * mid - 0.5 * (1.0 - b) * cc_p0(s, m, pl.x + mid) > 0.0) hi = mid; else lo = mid;
+            }
+            float dc = hi;
+            float pn = p + kappa * dc, p0n = cc_p0(s, m, pl.x + dc);
+            if (cc_y(pn, q, p0n, b, M) > 0.0)  // even the centre cannot hold this shear: pack to it, scale back
+            {
+                da = dc;
+                float qn = sqrt(max(-M * M * (pn + b * p0n) * (pn - p0n) / (1.0 + 2.0 * b), 0.0));
+                ed *= qn / q;
+            }
+            else
+            {
+                lo = dc; hi = 0.0;
+                for (int it = 0; it < 24; it++)
+                {
+                    float mid = 0.5 * (lo + hi);
+                    if (cc_y(p + kappa * mid, q, cc_p0(s, m, pl.x + mid), b, M) > 0.0) hi = mid; else lo = mid;
+                }
+                da = lo;
+            }
+            out = (tr - da) / 3.0 + ed;
+        }
+        else if (q > 0.0)  // loose side: scale the shear back (to the ellipse, or the friction line), dilate
+        {
+            float qe = sqrt(max(-M * M * (p + b * p0) * (p - p0) / (1.0 + 2.0 * b), 0.0));
+            float qn = min(qe, M * (p + b * p0));
+            out = tr / 3.0 + ed * (qn / q);
+            dq = (q - qn) / (3.0 * mu);
+            if (cc_y(p, q, p0, b, M) > 0.0)
+            {
+                float dp = p - pc;
+                float t = M * 0.5 * (1.0 + b) * p0 / sqrt((1.0 + 2.0 * b) * q * q + M * M * dp * dp);
+                da = (pc + t * dp - p) / kappa;
+            }
+            // the stress onto the surface as it is after this step's softening, so a resting state does not
+            // yield (and soften) again every substep under the same load
+            float an = min(pl.x + da, mat_f(s, m, 15));
+            float bn = mat_f(s, m, 9) * max(clamp(pl.y, 0.0, 1.0) - (max(da, 0.0) + CC_SHEAR_DAMAGE * dq) / mat_f(s, m, 5), 0.0);
+            float p0n = cc_p0(s, m, an);
+            float qen = sqrt(max(-M * M * (p + bn * p0n) * (p - p0n) / (1.0 + 2.0 * bn), 0.0));
+            out = tr / 3.0 + ed * (min(min(qn, qen), max(M * (p + bn * p0n), 0.0)) / q);
+        }
+    }
+    pl.x = min(pl.x + da, mat_f(s, m, 15));  // never looser than its loosest (broken snow keeps some cap)
+    if (da > 0.0 || dq > 0.0) pl.y = max(pl.y - (max(da, 0.0) + CC_SHEAR_DAMAGE * dq) / mat_f(s, m, 5), 0.0);
+    else if (p > 0.0) pl.y = min(pl.y + (1.0 - pl.y) * min(dt * mat_f(s, m, 6), 1.0), 1.0);  // sinters
+    // the stiffness follows ln J_p: scale the elastic strain so the stress does not jump with it (else packing
+    // snow would gain energy from nothing)
+    return out * (h / cc_stiff(s, m, pl.x));
 }
 
 // Herschel-Bulkley return: the deviatoric stress norm x in (k, sn] with x + c ((x - k) / eta)^(1/n) = sn
@@ -183,6 +316,12 @@ void plasticity(MpmSim s, uint m, inout float3x3 F, inout float2 pl, float dt)
         float3 c = clamp(d.s, float3(1.0 - mat_f(s, m, 8)), float3(1.0 + mat_f(s, m, 9)));
         pl.x *= (d.s.x * d.s.y * d.s.z) / (c.x * c.y * c.z);
         F = usv(d.U, c, d.V);
+        return;
+    }
+    if (kind == 4)
+    {
+        float3 e = cc_return(s, m, log(max(abs(d.s), float3(1.0e-4))), pl, dt);
+        F = usv(d.U, exp(e), d.V);
         return;
     }
     float mu = mat_f(s, m, 1), lam = mat_f(s, m, 2);
@@ -550,9 +689,12 @@ void mpm_g2p(uint3 t: SV_DispatchThreadID)
     s.plast[2 * i] = pl.x;
     s.plast[2 * i + 1] = pl.y;
     atomic_max_f((Atomic<uint>*)(s.counts + C_SPEED), length(v));
-    if (int(mat_f(s, m, 0)) == 1)
+    int kind = int(mat_f(s, m, 0));
+    if (kind == 1)
         atomic_max_f((Atomic<uint>*)(s.counts + C_STIFF),
                      clamp(exp(mat_f(s, m, 10) * (1.0 - pl.x)), mat_f(s, m, 12), mat_f(s, m, 11)));
+    else if (kind == 4)
+        atomic_max_f((Atomic<uint>*)(s.counts + C_STIFF), cc_stiff(s, m, pl.x));
 }
 
 // --- once per call: a copy of the particles (a call that overflows the block pool is redone from it), the

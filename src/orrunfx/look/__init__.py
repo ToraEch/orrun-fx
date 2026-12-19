@@ -374,10 +374,34 @@ def studio_look() -> Look:
     )
 
 
+def snow_day_look() -> Look:
+    """A clear winter noon for snow: a small hard sun (0.53 degrees, the real disc) 35 degrees up, a blue sky
+    giving about a sixth of the sun's irradiance on flat snow (clear-sky diffuse/direct ratio at that height), a bright snow
+    ground for bounce, and exposure set so sunlit snow (albedo ~0.95) sits near 0.85 on screen, not clipped."""
+    key = Light(
+        "sun",
+        "sun",
+        color=(1.0, 0.985, 0.955),
+        power=3.0,
+        direction=(-0.47, 0.67, -0.574),  # 35 degrees above the horizon
+        size=0.53,
+    )
+    sky = World(zenith=(0.035, 0.055, 0.11), horizon=(0.09, 0.10, 0.125), ground=(0.10, 0.10, 0.104))
+    return Look(
+        exposure=2.6,
+        lights=[key],
+        world=sky,
+        floor=_matte("snow_floor", (0.86, 0.87, 0.89), 0.9),
+    )
+
+
+LOOKS = {"studio": studio_look, "snow_day": snow_day_look}
+
 __all__ = [
     "BLENDER_INPUTS",
     "LIBRARY",
     "LIGHT_KINDS",
+    "LOOKS",
     "NEUTRAL",
     "VIEWS",
     "WORKING_SPACES",
@@ -391,6 +415,7 @@ __all__ = [
     "look_from_dict",
     "material",
     "srgb_to_linear",
+    "snow_day_look",
     "studio_look",
     "to_working",
 ]

@@ -693,7 +693,7 @@ def _mpm_domain(ctx, inputs, p):
 
 
 @node("mpm_body", "MPM Body", "source", "geometry", outputs=[OBJ_OUT], makes="mpm_body",
-      params=P.SPECS["mpm_body"], defaults=_MPM_BODY_DEFAULTS,
+      params=P.MPM_BODY_V1, defaults=_MPM_BODY_DEFAULTS,
       summary="A {shape} of {material}")
 def _mpm_body(ctx, inputs, p):
     """A body of sand, snow, mud or jelly filling a box (or the ball inside it), named after the node. Every
@@ -701,6 +701,23 @@ def _mpm_body(ctx, inputs, p):
     _check_box(ctx, p["lo"], p["hi"])
     b = MpmBody(ctx.node_id, **p)
     return {"objects": Bundle(mpm_bodies=(b,), makers=((ctx.node_id, ctx.node_id),))}
+
+
+def _mpm_body_v1_to_v2(p: dict) -> dict:
+    """Version 1's snow (Stomakhin 2013) becomes packed snow (Cam-Clay); its hardening meant something else."""
+    if p.get("material") != "snow":
+        return dict(p)
+    return {**p, "material": "packed_snow", "hardening": 0.0}
+
+
+@node("mpm_body", "MPM Body", "source", "geometry", outputs=[OBJ_OUT], makes="mpm_body", version=2,
+      upgrade=_mpm_body_v1_to_v2, params=P.SPECS["mpm_body"], defaults=_MPM_BODY_DEFAULTS)
+def _mpm_body_v2(ctx, inputs, p):
+    """A body of sand, powder snow, packed snow, mud or jelly filling a box (or the ball inside it), named after
+    the node. Every value left at 0 comes from the material. Snow is cohesive Cam-Clay (docs/MPM.md "Snow"):
+    powder that boots sink into and that puffs apart, packed snow that holds prints and breaks in clumps
+    (version 1's snow was Stomakhin et al. 2013's)."""
+    return _mpm_body(ctx, inputs, p)
 
 
 # -- solvers and output -------------------------------------------------------------------------
@@ -1819,7 +1836,13 @@ def graph_from_scene(scene: Scene) -> dict:
     for d in getattr(scene, "mpm_domains", []):
         g.add_node("mpm_domain", d.name, {f: getattr(d, f) for f in P.SPECS["mpm_domain"]}, [0.0, 0.0])
     for b in getattr(scene, "mpm_bodies", []):
-        g.add_node("mpm_body", b.name, {f: getattr(b, f) for f in P.SPECS["mpm_body"]}, [0.0, 0.0])
+        vals = {f: getattr(b, f) for f in P.SPECS["mpm_body"]}
+        if b.material == "snow":  # the first snow (Stomakhin 2013) lives on in MPM Body version 1
+            nid = g.add_node("mpm_body", b.name, {**vals, "material": "sand"}, [0.0, 0.0])
+            g.nodes[nid]["version"] = 1
+            g.nodes[nid]["params"]["material"] = "snow"
+        else:
+            g.add_node("mpm_body", b.name, vals, [0.0, 0.0])
     tank = g.add_node("tank", free("tank"), {"lo": scene.tank.lo, "hi": scene.tank.hi}, [0.0, 0.0]) if scene.tank else None
     gas = (*scene.gas_domains, *scene.gas_sources)
     mpm = (*getattr(scene, "mpm_domains", []), *getattr(scene, "mpm_bodies", []))

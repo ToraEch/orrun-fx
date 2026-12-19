@@ -1804,6 +1804,40 @@
    "yield_stress": 0.0
   }
  },
+ "mpm_body@2": {
+  "inputs": [],
+  "outputs": [
+   "objects"
+  ],
+  "params": {
+   "density": 0.0,
+   "flow_index": 0.0,
+   "friction_angle": 0.0,
+   "hardening": 0.0,
+   "hi": [
+    0.2,
+    0.2,
+    0.4
+   ],
+   "lo": [
+    -0.2,
+    -0.2,
+    0.0
+   ],
+   "material": "sand",
+   "poisson": 0.0,
+   "seed": 0,
+   "shape": "box",
+   "stiffness": 0.0,
+   "velocity": [
+    0.0,
+    0.0,
+    0.0
+   ],
+   "viscosity": 0.0,
+   "yield_stress": 0.0
+  }
+ },
  "mpm_domain@1": {
   "inputs": [],
   "outputs": [
