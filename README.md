@@ -23,7 +23,7 @@ Better than Houdini for simulation and better than Marvelous Designer for garmen
 | Engine | Python + [NVIDIA Warp](https://github.com/NVIDIA/warp) kernels + [Newton](https://github.com/newton-physics/newton) solvers, shipped as its own library (`orrunfx`) |
 | Agent API | MCP server over the same command API the UI uses |
 | Front end | Standalone Qt 6 app (PySide6) with our own node editor and GPU viewport, built to studio standard from day one. Not a Blender add-on or fork |
-| Rendering | Export USD + VDB and render in Blender Cycles; Blender code may be reused under the GPL |
+| Rendering | Orrun Render (own Slang/Vulkan path tracer, film and viewport); USD + VDB export for Blender compositing; Blender code may be reused under the GPL |
 | Formats | OpenUSD scenes, OpenVDB / NanoVDB volumes, Alembic and OpenEXR caches |
 | License | GPL-3.0-or-later |
 

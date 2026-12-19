@@ -95,7 +95,7 @@ instances move a view after it is made; the Field Views node). The solvers don't
 
 ## Rendering
 
-*Today:* caches export USD + VDB and render in Blender Cycles; `orrunfx-blender` does this ([RENDERING.md](RENDERING.md)). *Target:* final frames come from Orrun Render, the path tracer in `experimental/orrun-render` (isolated there until it is promoted), as multilayer EXR with Blender pass names; Blender is used only for compositing.
+*Today:* final frames come from Orrun Render (Slang/Vulkan, film and viewport) as multilayer EXR with Blender pass names; Blender is used only for compositing, and Cycles stays a reference renderer in tests ([RENDERING.md](RENDERING.md)).
 
 ## Language split
 

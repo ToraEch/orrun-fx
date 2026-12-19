@@ -111,7 +111,7 @@ EXPORT = {  # File > Export (app/export.py)
                    "folder for Blender (orrunfx-blender), Houdini or any renderer. Written by the bake, so the "
                    "scene here is not stepped",
     "hair": "Hair (USD)…",
-    "hair_tip": "The selected hair node's fibres as USD curves for Cycles; a simulated groom writes the play range",
+    "hair_tip": "The selected hair node's fibres as USD curves for Orrun Render; a simulated groom writes the play range",
     "textured": "Textured Mesh (glTF, USD, MaterialX)…",
     "textured_tip": "The displayed field as clean quads with UVs and its surface textures baked to maps (colour, "
                     "roughness/metal, normal, emission, opacity, coat, height): one glTF, a USD file and an OpenPBR "

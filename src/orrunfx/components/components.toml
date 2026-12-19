@@ -284,13 +284,13 @@ modules = ["orrunfx.audio.foley.render"]
 "orrunfx.updates" = "Help > Check for Updates: reads this repository's GitHub release list to say whether a newer Orrun FX is out; downloads nothing"
 
 # ---------------------------------------------------------------------------------------------------
-# Blender renders Orrun FX caches (orrunfx-blender) and hosts the InsideOut add-on. A Blender the user
+# Blender is optional: compositing, the reference renderer (Cycles) in tests, `orrunfx-blender` and hosts the InsideOut add-on. A Blender the user
 # installed themselves is found (locate) and used as it is; setup only downloads Blender when there is none.
 
 [[component]]
 id = "blender"
 name = "Blender"
-purpose = "Renders Orrun FX caches in Cycles and runs the InsideOut character add-on. Found if you already have it."
+purpose = "Optional. Used for compositing, as a reference renderer in tests and to run the InsideOut character add-on; Orrun FX renders its own final frames with Orrun Render. Found if you already have it."
 group = "Tools"
 product = "orrun-fx"
 required = false
