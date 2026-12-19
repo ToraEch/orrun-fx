@@ -18,7 +18,8 @@ from . import features as F
 
 EDIT_COMMANDS = ("field_pick", "field_select", "field_features", "field_edit_op", "field_edit_ops", "field_edit_set",
                  "field_edit_repair", "field_edit_key", "field_edit_expand", "field_edit_collapse", "field_measure",
-                 "field_to_cage", "field_cage_import", "field_import", "field_export")  # fmt: skip
+                 "field_to_cage", "field_cage_import", "field_import", "field_export", "field_import_scan",
+                 "field_skin_adjust")  # fmt: skip
 EDIT_READS = ("field_pick", "field_select", "field_features", "field_edit_ops", "field_measure", "field_export")
 EXPORT_FORMATS = ("gltf", "usd", "mtlx")
 HOW = ("loop", "ring", "grow", "shrink", "similar", "linked", "all")
@@ -329,6 +330,83 @@ class FieldEditCommands:
 
         self._edit(f"import {os.path.basename(path)}", change)
         return out
+
+    def field_import_scan(self, path: str, name: str = "", scale: float = 1.0, cell: float = 0.2, face: bool = True,
+                          flip_v: str = "auto") -> dict:
+        """Bring a scan in as a Scan Skin Import node and show it: an .obj (with its .mtl and colour map) or a
+        .gltf/.glb. Its colour map is fitted to the layered skin model now (minutes for an 8k head, then cached):
+        melanin, blood, epidermis thickness, hair cover and roughness become maps on the field, so the skin can be
+        tanned, flushed or aged with ``field_skin_adjust`` and still renders as skin. ``scale`` turns the file's units
+        into metres; ``cell`` is the brick cell in mm (0.2 keeps pores); ``face``: a head (T-zone gloss); ``flip_v``:
+        "auto" (decided from the UV seams), "off" or "on". One undo step."""
+        import os
+
+        from ..core import scan_skin_nodes as SN
+
+        if not isinstance(path, str) or not path.strip():
+            raise _err("path must be an .obj, .gltf or .glb scan")
+        path = os.path.abspath(os.path.expanduser(path.strip()))
+        if not path.lower().endswith(SN.EXTS) or not os.path.isfile(path):
+            raise _err(f"path must be an existing .obj, .gltf or .glb file, got {path}")
+        if flip_v not in ("auto", "off", "on"):
+            raise _err("flip_v must be 'auto', 'off' or 'on'")
+        for k, v, lo, hi in (("scale", scale, 1e-4, 1e4), ("cell", cell, 0.05, 2.0)):
+            if not (isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi):
+                raise _err(f"{k} must be a number from {lo:g} to {hi:g}")
+        base = os.path.basename(path)
+        try:
+            st, _key = SN.import_scan_store(path, float(scale), float(cell), bool(face), flip_v)
+        except (OSError, ValueError, KeyError, IndexError) as e:
+            raise _err(f"{base}: {e}") from None
+        nid = name or os.path.splitext(base)[0].replace(" ", "_").replace(".", "_") or "scan"
+        info = getattr(st, "scan_info", {})
+        out: dict = {"bricks": len(st.levels[0]), "tiles": st.levels[0].ntiles, "uv_flipped": info.get("flipped_v"),
+                     "hair_share": round(float(info.get("hair_share", 0.0)), 4),
+                     "thin_epidermis_share": round(float(info.get("thin_share", 0.0)), 4)}
+
+        def change(gr):
+            nn = gr.add_node("scan_skin_import", gr.unique_id(nid, numbered=False),
+                             {"path": path, "scale": float(scale), "cell": float(cell), "face": int(bool(face)),
+                              "flip_v": ("auto", "off", "on").index(flip_v)})
+            gr.data["display"] = nn
+            out.update(node=nn)
+
+        self._edit(f"import scan {base}", change)
+        return out
+
+    def field_skin_adjust(self, node: str, tan: float = 0.0, flush: float = 0.0, age: float = 0.0, gloss: float = 0.0,
+                          hair: float = 1.0) -> dict:
+        """Tan, flush, age, gloss or shave a scanned skin: sets the Skin Adjust node after ``node`` (one is put there
+        on first use; a Skin Adjust node itself is set in place). ``tan`` and ``flush`` -1..1 (melanin; blood and
+        oxygen), ``age`` 0..1 (thinner epidermis, less blood, patchy melanin, rougher), ``gloss`` -1..1, ``hair``
+        0..2 (scale of the scan's stubble and brows). One undo step."""
+        from ..core.nodegraph import NODE_TYPES
+        from .commands import _insert_after
+
+        g0 = self.scene.graph
+        if not isinstance(node, str) or node not in g0["nodes"]:
+            raise _err(f"no node {node!r}")
+        vals = {"tan": tan, "flush": flush, "age": age, "gloss": gloss, "hair": hair}
+        for k, (lo, hi) in {"tan": (-1, 1), "flush": (-1, 1), "age": (0, 1), "gloss": (-1, 1), "hair": (0, 2)}.items():
+            v = vals[k]
+            if not (isinstance(v, (int, float)) and not isinstance(v, bool) and lo <= v <= hi):
+                raise _err(f"{k} must be a number from {lo} to {hi}")
+        if g0["nodes"][node]["type"] != "skin_adjust":
+            if "field" not in [s.type for s in NODE_TYPES[g0["nodes"][node]["type"]].outputs]:
+                raise _err(f"node {node!r} has no field")
+        out: dict = {}
+
+        def change(gr):
+            h = node if gr.nodes[node]["type"] == "skin_adjust" else None
+            if h is None:
+                h = gr.add_node("skin_adjust", gr.unique_id(f"{node}_skin", numbered=False), {})
+                _insert_after(gr, node, h, "field")
+            for k, v in vals.items():
+                gr.set_param(h, k, float(v))
+            out["node"] = h
+
+        self._edit(f"adjust skin of {node}", change)
+        return {"node": out["node"], **{k: float(v) for k, v in vals.items()}}
 
     # -- the op list ----------------------------------------------------------------------------------------
     def _edit_node(self, node: str) -> str | None:

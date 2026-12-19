@@ -2127,6 +2127,19 @@
   ],
   "params": {}
  },
+ "scan_skin_import@1": {
+  "inputs": [],
+  "outputs": [
+   "field"
+  ],
+  "params": {
+   "cell": 0.2,
+   "face": 1,
+   "flip_v": 0,
+   "path": "",
+   "scale": 1.0
+  }
+ },
  "scatter@1": {
   "inputs": [
    "geometry"
@@ -2207,6 +2220,21 @@
    "objects"
   ],
   "params": {}
+ },
+ "skin_adjust@1": {
+  "inputs": [
+   "field"
+  ],
+  "outputs": [
+   "field"
+  ],
+  "params": {
+   "age": 0.0,
+   "flush": 0.0,
+   "gloss": 0.0,
+   "hair": 1.0,
+   "tan": 0.0
+  }
  },
  "sound_material@1": {
   "inputs": [

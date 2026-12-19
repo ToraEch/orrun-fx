@@ -1892,4 +1892,5 @@ from . import brick_nodes  # noqa: E402,F401  (registers Field Views and Field Q
 from . import sculpt_nodes  # noqa: E402,F401  (registers Character Body and Sculpt Layer)
 from . import import_nodes  # noqa: E402,F401  (registers Field Import: textured props as fields)
 from . import paint_nodes  # noqa: E402,F401  (registers Field Paint: layer stacks on surface tiles)
+from . import scan_skin_nodes  # noqa: E402,F401  (registers Scan Skin Import + Skin Adjust: scanned skin as editable maps)
 from ..rig import nodes as _rig_nodes  # noqa: E402,F401  (registers the Rig and Pose node types)

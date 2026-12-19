@@ -722,6 +722,9 @@ class MainWindow(QMainWindow):
         self.act_import_prop = A("Import Textured Prop…", lambda: self.import_prop(), None, "import",
                                  tip="A glTF or GLB prop in as a field with its textures as surface tiles (Rendered "
                                      "shows them)")
+        self.act_import_scan = A("Import Scanned Skin…", lambda: self.import_scan_skin(), None, "import",
+                                 tip="A scan (OBJ or glTF) in as a field whose colour map is fitted to melanin, "
+                                     "blood, hair and roughness maps, so its skin can be tanned, flushed or aged")
         self.act_new_character = A("New Character…", self.new_character, "Ctrl+Shift+N", "outliner_ob_armature",
                                    tip="Make a character from the base body: shape it, then use it as Poly or Splat")
         self.act_new_character.setEnabled(self.can_create)
@@ -763,7 +766,7 @@ class MainWindow(QMainWindow):
             self.add_mpm_menu.setToolTip("Needs the GPU sim kit (SlangPy), which this install does not have")
         self.add_menu = menu("Add", [self.act_add_box, self.act_add_fluid, self.act_add_sheet, self.act_add_wall,
                                      self.add_pyro_menu, self.add_mpm_menu, None, self.add_node_menu, None,
-                                     self.act_import_character, self.act_import_prop, self.act_marker])
+                                     self.act_import_character, self.act_import_prop, self.act_import_scan, self.act_marker])
         self.add_menu.aboutToShow.connect(lambda: QTimer.singleShot(0, self.add_menu, lambda: _light_first(self.add_menu)))
         self.act_move = A("Move", lambda: self.set_tool("move"), None, "empty_arrows", tip="Move tool  (G)")
         self.act_delete = A("Delete", self.delete_selected, None, "trash", tip="Delete the selection  (X)")
@@ -930,7 +933,7 @@ class MainWindow(QMainWindow):
         self.export_menu = EX.build_menu(self, self)
         self.file_menu = menu("File", [self.act_new, self.act_open, self.act_save_quick, self.act_save, None, self.export_menu,
                                        None, self.act_new_character,
-                                       self.act_import_character, self.act_import_prop, None, self.act_quit])
+                                       self.act_import_character, self.act_import_prop, self.act_import_scan, None, self.act_quit])
         menu("Edit", [self.act_undo, self.act_redo, None, self.act_search])
         self._build_scene_menus(menu)
         self.preset_actions: dict[str, QAction] = {}
@@ -3985,6 +3988,8 @@ class MainWindow(QMainWindow):
                   hint="A low-poly mesh in as a poly cage; OBJ groups name its faces"),
             Entry("Import Textured Prop…", "File", lambda: self.import_prop(),
                   hint="A glTF or GLB prop in as a field with its textures; Rendered shows them"),
+            Entry("Import Scanned Skin…", "File", lambda: self.import_scan_skin(),
+                  hint="A scan in as a field whose skin is melanin, blood, hair and roughness maps"),
             Entry("Delete selected", "Action", self.delete_selected, "X", enabled=self.selected is not None),
             Entry("Maximize viewport", "View", self.toggle_maximize, "Ctrl+Space"),
             Entry(f"{'Hide' if self.handles_on else 'Show'} handles", "View", self.act_handles.toggle, "Ctrl+`"),
@@ -4324,6 +4329,9 @@ class MainWindow(QMainWindow):
         if name == "field_import" and isinstance(result, dict) and result.get("node"):
             self.notice(f"Imported {result['node']}: {result['bricks']:,} bricks, {result['tiles']:,} surface tiles "
                         "(Rendered shows its textures)", 8000)
+        if name == "field_import_scan" and isinstance(result, dict) and result.get("node"):
+            self.notice(f"Imported {result['node']} as skin: hair on {result['hair_share']:.1%} of it; "
+                        "Skin Adjust tans, flushes or ages it", 8000)
         if name == "import_character":
             self.character_info[result["name"]] = result
             self._refresh_scene()
@@ -5861,6 +5869,19 @@ class MainWindow(QMainWindow):
 
             self.notice(f"Importing {_P(path).name}: the first import bakes its textures into tiles", 6000)
             self.send("field_import", path=path)
+
+    def import_scan_skin(self, path: str | None = None) -> None:
+        """Import Scanned Skin: an OBJ or glTF scan in as a Scan Skin Import node. Its colour map is fitted to
+        melanin, blood, hair and roughness maps (minutes for an 8k head; cached for the next open)."""
+        if path is None:
+            path, _ = QFileDialog.getOpenFileName(self, "Import Scanned Skin", "",
+                                                  "Scans (*.obj *.gltf *.glb)")
+        if path:
+            from pathlib import Path as _P
+
+            self.notice(f"Importing {_P(path).name}: fitting skin to its colour map (the first import takes "
+                        "minutes)", 8000)
+            self.send("field_import_scan", path=path)
 
     def repeat_displayed_field(self, kind: str) -> None:
         """Mirror (X), array (4 along X, a part's width apart) or radially repeat (6 round Z) the displayed field."""

@@ -82,6 +82,7 @@ def build_scene(lives, look, colour, camera, width: int, height: int, gas: dict 
     lin = tuple(float(c) ** 2.2 for c in colour)
     sc.materials = [Material(albedo=lin)]  # textured stores: their colour tiles replace it
     sets: dict[int, object] = {}  # one BrickSet a store, shared by its instances
+    skin = None  # the scanned skins' material
     tiled = None  # the textured stores' material: Principled, whose colour, roughness and metal the tiles replace
     for i, live in enumerate(lives):
         parts = textured(live)
@@ -91,6 +92,13 @@ def build_scene(lives, look, colour, camera, width: int, height: int, gas: dict 
         for j, (st, m) in enumerate(parts):
             if id(st) not in sets:
                 sets[id(st)] = brickset_from_store(st)
+            from ...render.orrun import is_scan_skin, scan_skin_material
+
+            if is_scan_skin(st):  # a scanned skin: the skin walk on its tiles (the final render also grows its hair)
+                if skin is None:
+                    skin = scan_skin_material(sc)
+                sc.add_field(f"field{i}.{j}", sets[id(st)], material=skin, matrix=m)
+                continue
             if tiled is None:
                 from orrunrender.principled import Principled
 

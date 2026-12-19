@@ -350,14 +350,63 @@ def _character_bricks(b: _Builder, name: str, bricks: dict) -> None:
     b._grow(bricks["shell"].posed_shell())
 
 
+def is_scan_skin(store) -> bool:
+    """A store with fitted skin tiles (``character.scan_skin``)."""
+    ch = getattr(store, "tile_channels", None) or {}
+    return "skin_epi" in ch and "skin_derm" in ch
+
+
+def scan_skin_material(sc, name: str = "scan skin") -> int:
+    """The material of a scanned skin: the layered skin walk reading the store's skin tiles (melanin, blood,
+    thickness), a coat for the oily sheen and the tiles' roughness (the head check's, judged on three scans). The
+    walk runs only with a subsurface weight: at 0 the tiles would be skipped for a flat albedo."""
+    from orrunrender.principled import Principled
+    from orrunrender.skin import SkinParams
+
+    return sc.add_material(albedo=(0.8, 0.6, 0.5), subsurface=1.0, skin=SkinParams(), name=name,
+                           bsdf=Principled(roughness=0.45, ior=1.44, coat_weight=0.25, coat_roughness=0.3,
+                                           coat_ior=1.44))
+
+
+def _scan_hair(b: _Builder, st, matrix) -> None:
+    """The hair a scan's skin fit found (stubble; brows on a face), grown as strands on the store."""
+    from orrunrender.strands import Strands, vellus
+
+    from ..character.scan_skin import hair_plan
+
+    hc = getattr(st, "hair_cov", None)
+    info = getattr(st, "scan_info", None) or {}
+    if hc is None or not len(hc[0]):
+        return
+    plan = hair_plan(hc, info.get("eye_c"), brows=bool(info.get("face")))
+    key = (id(st), True)
+    if key not in b.sets:
+        b.sets[key] = brickset_from_store(st, tiles=True)
+    parts = []
+    for h in plan:
+        parts.append(vellus(b.sets[key], 0, seed=h["seed"], matrix=matrix, length=h["length"],
+                            radius_root=h["radius_root"], radius_tip=h["radius_tip"], lift_deg=h["lift_deg"],
+                            flow=h["flow"], melanin=0.85, redness=0.25, roughness=0.3,
+                            points=5 if h["name"] == "stubble" else 7, roots=h["roots"]))
+    if parts:
+        b.sc.add_strands(Strands.concat(parts))
+        b.notes.append(f"scanned skin: {sum(len(p) for p in parts):,} hairs grown where the scan has hair")
+
+
 def _fields(b: _Builder) -> None:
     from orrunrender.principled import Principled
 
     for f in b.shot.fields:
         if f.parts is not None:
             mat = b.sc.add_material(albedo=_linear(f.colour), name=f"{f.name}.tiles", bsdf=Principled())
+            skin = None
             for j, (st, m) in enumerate(f.parts):
-                b.field(f"{f.name}.{j}", st, mat, matrix=m, tiles=True)
+                if is_scan_skin(st):  # a scanned skin (Scan Skin Import): the biophysical skin walk, plus its hair
+                    skin = skin if skin is not None else scan_skin_material(b.sc, f"{f.name}.skin")
+                    b.field(f"{f.name}.{j}", st, skin, matrix=m, tiles=True)
+                    _scan_hair(b, st, m)
+                else:
+                    b.field(f"{f.name}.{j}", st, mat, matrix=m, tiles=True)
             continue
         mat = b.material(f.material or "clay", colour=None if f.material else _linear(f.colour),
                          roughness=f.roughness)

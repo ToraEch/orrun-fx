@@ -113,3 +113,28 @@ def write_prop(folder: Path, glb: bool = False, size: float = 0.2, res: int = 64
     out = folder / "prop.gltf"
     out.write_text(json.dumps(g))
     return out
+
+
+def write_scan(folder: Path, res: int = 96, n: int = 14, size: float = 0.025) -> Path:
+    """A small OBJ scan with its .mtl and a skin-coloured, mottled colour map (Scan Skin Import's test input): a
+    gently curved sheet, +Z up in the file's Y-up space."""
+    folder = Path(folder)
+    folder.mkdir(parents=True, exist_ok=True)
+    rng = np.random.default_rng(5)
+    yy, xx = np.mgrid[0:res, 0:res] / (res - 1)
+    base = np.array([205.0, 150.0, 125.0])
+    tex = base[None, None, :] * (1.0 + 0.08 * np.sin(xx * 9)[..., None] * np.cos(yy * 7)[..., None])
+    tex = np.clip(tex + rng.normal(0, 3, tex.shape), 0, 255).astype(np.uint8)
+    (folder / "scan.png").write_bytes(_png(tex))
+    xs = np.linspace(-size, size, n)
+    lines = ["mtllib scan.mtl", "usemtl skin"]
+    for y in xs:
+        lines += [f"v {x:.5f} {y:.5f} {0.02 * (x * x + y * y) / size**2:.5f}" for x in xs]
+    lines += [f"vt {(x + size) / (2 * size):.5f} {1 - (y + size) / (2 * size):.5f}" for y in xs for x in xs]
+    for j in range(n - 1):
+        for i in range(n - 1):
+            a, b, c, d = j * n + i + 1, j * n + i + 2, (j + 1) * n + i + 1, (j + 1) * n + i + 2
+            lines += [f"f {a}/{a} {b}/{b} {c}/{c}", f"f {b}/{b} {d}/{d} {c}/{c}"]
+    (folder / "scan.obj").write_text("\n".join(lines))
+    (folder / "scan.mtl").write_text("newmtl skin\nmap_Kd scan.png\n")
+    return folder / "scan.obj"

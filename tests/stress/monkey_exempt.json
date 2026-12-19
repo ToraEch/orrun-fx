@@ -8,6 +8,7 @@
   "main_window:act_components": "opens the components dialog, which can start downloads",
   "main_window:act_import_character": "opens a modal file dialog",
   "main_window:act_import_prop": "opens a modal file dialog (the monkey's 'prop' step imports a test prop by path)",
+  "main_window:act_import_scan": "opens a modal file dialog (the monkey's 'scan' step imports a test scan by path)",
   "main_window:act_new_character": "opens a modal dialog",
   "main_window:act_rename_marker": "opens a modal text prompt",
   "main_window:act_save_image": "opens a modal file dialog",

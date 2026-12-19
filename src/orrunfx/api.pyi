@@ -1872,6 +1872,28 @@ def field_export(node: str, path: str, faces: int = 5000, size: int = 2048, form
     [group: edit; reads only]
     """
 
+def field_import_scan(path: str, name: str = '', scale: float = 1.0, cell: float = 0.2, face: bool = True, flip_v: str = 'auto') -> dict:
+    """
+    Bring a scan in as a Scan Skin Import node and show it: an .obj (with its .mtl and colour map) or a
+    .gltf/.glb. Its colour map is fitted to the layered skin model now (minutes for an 8k head, then cached):
+    melanin, blood, epidermis thickness, hair cover and roughness become maps on the field, so the skin can be
+    tanned, flushed or aged with ``field_skin_adjust`` and still renders as skin. ``scale`` turns the file's units
+    into metres; ``cell`` is the brick cell in mm (0.2 keeps pores); ``face``: a head (T-zone gloss); ``flip_v``:
+    "auto" (decided from the UV seams), "off" or "on". One undo step.
+
+    [group: edit; changes the scene (undoable)]
+    """
+
+def field_skin_adjust(node: str, tan: float = 0.0, flush: float = 0.0, age: float = 0.0, gloss: float = 0.0, hair: float = 1.0) -> dict:
+    """
+    Tan, flush, age, gloss or shave a scanned skin: sets the Skin Adjust node after ``node`` (one is put there
+    on first use; a Skin Adjust node itself is set in place). ``tan`` and ``flush`` -1..1 (melanin; blood and
+    oxygen), ``age`` 0..1 (thinner epidermis, less blood, patchy melanin, rougher), ``gloss`` -1..1, ``hair``
+    0..2 (scale of the scan's stubble and brows). One undo step.
+
+    [group: edit; changes the scene (undoable)]
+    """
+
 
 # --- sculpt ----------------------------------------------------------------------------------------------
 

@@ -406,12 +406,25 @@ def _test_prop() -> Path:
     return _PROP[0]
 
 
+_SCAN: list = []
+
+
+def _test_scan() -> Path:
+    """A small OBJ scan (orrunfx_gltf.write_scan), written once per run; its fit uses the coarse skin grid."""
+    if not _SCAN:
+        from orrunfx_gltf import write_scan
+
+        os.environ["ORRUNFX_SCAN_SKIN_GRID"] = "coarse"
+        _SCAN.append(write_scan(Path(tempfile.mkdtemp(prefix="monkey-scan-"))))
+    return _SCAN[0]
+
+
 def a_window(r, w):
     op = r.choice(["resize", "workspace", "workspace_key", "show", "character", "view", "display", "maximize",
                    "maximize_dock", "pin", "palette", "dock", "repeatable", "components", "updates", "shading",
                    "view_mode_options", "create", "start", "menus", "shelf",
                    "wedge", "save", "solid", "groom", "shader_check", "field_physical", "field_hardware", "field_collider", "field_pick",
-                   "stage", "bake", "grab", "tab_menu", "export", "prop"])
+                   "stage", "bake", "grab", "tab_menu", "export", "prop", "scan"])
     if op == "grab":  # G: the selection follows the mouse; a click places it, Esc puts it back
         w.grab_selected()
         if w.viewport._grabbing:
@@ -627,6 +640,11 @@ def a_window(r, w):
         w.show_buttons[r.choice(list(w.show_buttons))].click()
     elif op == "prop":  # File > Import Textured Prop with a small textured glTF (no dialog: the path is given)
         w.import_prop(str(_test_prop()))
+    elif op == "scan":  # File > Import Scanned Skin with a small OBJ scan, then Skin Adjust on it (no dialog)
+        w.import_scan_skin(str(_test_scan()))
+        if r.random() < 0.7:  # queued behind the import; a refusal (no node yet) lands in the log
+            w.send("field_skin_adjust", node="scan", tan=r.uniform(-1, 1), flush=r.uniform(-1, 1),
+                   age=r.random(), gloss=r.uniform(-1, 1), hair=r.uniform(0, 2))
     elif op == "character":  # import the test character (once per name), or pick one in the Character area
         if r.random() < 0.5 and HAVE_USD and "TestBody" not in w.engine.scene.object_names():
             w.import_character(str(TEST_BODY))
@@ -1811,6 +1829,20 @@ def test_many_nodes(app, window, errors):
     settle(app, w)
     assert not errors.items, "\n".join(errors.items)
     assert len(w.engine.scene.rigid_boxes) == 43
+    check_consistent(w)
+
+
+def test_scan_skin_import_and_adjust_in_the_window(app, window, errors):
+    """File > Import Scanned Skin (path given) and then Skin Adjust on it, through the window's own queue."""
+    w = window
+    w.import_scan_skin(str(_test_scan()))
+    settle(app, w)
+    w.send("field_skin_adjust", node="scan", tan=0.5, age=0.4)
+    settle(app, w)
+    assert not errors.items, "\n".join(errors.items)
+    nodes = w.engine.scene.graph["nodes"]
+    assert nodes["scan"]["type"] == "scan_skin_import"
+    assert any(n["type"] == "skin_adjust" for n in nodes.values())
     check_consistent(w)
 
 
